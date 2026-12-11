@@ -64,7 +64,96 @@ fn resolve_uri(base_url: &str, candidate: &str) -> String {
     }
 }
 
-/// Parse a clear, muxed VOD MPEG-TS media playlist per RFC 8216 subset rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedVodPlaylist {
+    pub init_map_url: Option<String>,
+    pub segments: Vec<HlsSegment>,
+}
+
+/// Parse a clear VOD HLS media playlist (supports both MPEG-TS and fMP4 `#EXT-X-MAP:URI="..."`).
+pub fn parse_vod_playlist(playlist_url: &str, body: &str) -> Result<ParsedVodPlaylist, HlsFallbackReason> {
+    let mut has_endlist = false;
+    let mut media_seq: u64 = 0;
+    let mut next_dur_us: Option<i64> = None;
+    let mut cur_us: i64 = 0;
+    let mut init_map_url: Option<String> = None;
+    let mut segs = Vec::new();
+
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("#EXT-X-KEY") && !line.contains("METHOD=NONE") {
+            return Err(HlsFallbackReason::Encrypted);
+        }
+        if line.starts_with("#EXT-X-DISCONTINUITY") {
+            return Err(HlsFallbackReason::Discontinuity);
+        }
+        if line.starts_with("#EXT-X-BYTERANGE") {
+            return Err(HlsFallbackReason::ByteRange);
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
+            if let Some(uri_start) = rest.find("URI=\"") {
+                let after = &rest[uri_start + 5..];
+                if let Some(uri_end) = after.find('"') {
+                    init_map_url = Some(resolve_uri(playlist_url, &after[..uri_end]));
+                }
+            }
+            continue;
+        }
+        if line.starts_with("#EXT-X-MEDIA:") || line.starts_with("#EXT-X-STREAM-INF:") {
+            return Err(HlsFallbackReason::SeparateAudio);
+        }
+        if line == "#EXT-X-ENDLIST" {
+            has_endlist = true;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            if let Ok(seq) = rest.trim().parse::<u64>() {
+                media_seq = seq;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let secs = rest
+                .split(',')
+                .next()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if secs.is_finite() && secs > 0.0 {
+                next_dur_us = Some((secs * 1_000_000.0).round() as i64);
+            }
+            continue;
+        }
+        if !line.starts_with('#')
+            && let Some(dur_us) = next_dur_us.take()
+        {
+            let seq = media_seq + segs.len() as u64;
+            segs.push(HlsSegment {
+                sequence: seq,
+                url: resolve_uri(playlist_url, line),
+                start_us: cur_us,
+                duration_us: dur_us,
+            });
+            cur_us += dur_us;
+        }
+    }
+
+    if !has_endlist {
+        return Err(HlsFallbackReason::LivePlaylist);
+    }
+    if segs.is_empty() {
+        return Err(HlsFallbackReason::EmptyOrInvalid);
+    }
+    Ok(ParsedVodPlaylist {
+        init_map_url,
+        segments: segs,
+    })
+}
+
+/// Parse a clear, muxed VOD MPEG-TS media playlist per RFC 8216 subset rules (strictly rejects `#EXT-X-MAP`).
+#[allow(dead_code)]
 pub fn parse_vod_ts_playlist(playlist_url: &str, body: &str) -> Result<Vec<HlsSegment>, HlsFallbackReason> {
     let mut has_endlist = false;
     let mut media_seq: u64 = 0;
@@ -156,15 +245,93 @@ pub fn select_overlapping_segments(segs: &[HlsSegment], req_start_us: i64, req_e
     (selected, origin)
 }
 
-/// Validate that a downloaded payload looks like valid MPEG-TS (contains 0x47 sync byte at 0 and 188 if >= 189 bytes).
-fn is_valid_mpeg_ts(bytes: &[u8]) -> bool {
-    if bytes.len() < 188 || bytes[0] != 0x47 {
+/// Validate that a downloaded payload is a valid media segment (MPEG-TS, fMP4 box, or ADTS AAC)
+/// and NOT an HTML/JSON error page from a CDN.
+fn is_valid_media_segment(bytes: &[u8]) -> bool {
+    if bytes.len() < 16 {
         return false;
     }
-    if bytes.len() >= 376 && bytes[188] != 0x47 {
+    // Reject obvious HTML/XML/JSON error bodies immediately
+    let head = &bytes[..bytes.len().min(32)];
+    if head.starts_with(b"<") || head.starts_with(b"{") || head.starts_with(b"<!") {
         return false;
     }
-    true
+    // MPEG-TS sync byte 0x47
+    if bytes.len() >= 188 && bytes[0] == 0x47 && (bytes.len() < 376 || bytes[188] == 0x47) {
+        return true;
+    }
+    // ISO BMFF / fMP4 box header (4-byte size + 4-byte ASCII FourCC: ftyp, styp, moof, moov, sidx, mdat, free, prft)
+    let fourcc = &bytes[4..8];
+    if matches!(
+        fourcc,
+        b"ftyp" | b"styp" | b"moof" | b"moov" | b"sidx" | b"mdat" | b"free" | b"prft" | b"emsg"
+    ) {
+        return true;
+    }
+    // ADTS AAC frame sync (0xFFFx) or RFC 8216 Packed Audio ID3 timestamp header ("ID3")
+    if (bytes[0] == 0xFF && (bytes[1] & 0xF0) == 0xF0) || bytes.starts_with(b"ID3") {
+        return true;
+    }
+    false
+}
+
+/// Download an optional `#EXT-X-MAP` initialization segment to `dest`.
+pub async fn download_init_map(url: &str, dest: &Path) -> AppResult<PathBuf> {
+    let http = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
+    let resp = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| DomainError::Tool(format!("init map fetch failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(DomainError::Tool(format!("init map HTTP {}", resp.status())));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| DomainError::Tool(format!("init map body error: {e}")))?;
+    if !is_valid_media_segment(&bytes) {
+        return Err(DomainError::Tool("invalid HLS init map payload".into()));
+    }
+    tokio::fs::write(dest, &bytes).await?;
+    Ok(dest.to_path_buf())
+}
+
+/// Write a local `.m3u8` playlist referencing downloaded segments (and optional `init.seg`) for FFmpeg `-c copy`.
+pub fn write_local_m3u8(
+    work_dir: &Path,
+    playlist_name: &str,
+    init_path: Option<&Path>,
+    segs: &[HlsSegment],
+    seg_paths: &[PathBuf],
+) -> AppResult<PathBuf> {
+    let max_dur = segs
+        .iter()
+        .map(|s| ((s.duration_us as f64) / 1_000_000.0).ceil() as u64)
+        .max()
+        .unwrap_or(6)
+        .max(1);
+    let mut out = format!(
+        "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:{max_dur}\n#EXT-X-MEDIA-SEQUENCE:0\n"
+    );
+    if let Some(init) = init_path
+        && let Some(name) = init.file_name().and_then(|n| n.to_str())
+    {
+        out.push_str(&format!("#EXT-X-MAP:URI=\"{name}\"\n"));
+    }
+    for (seg, path) in segs.iter().zip(seg_paths.iter()) {
+        let secs = (seg.duration_us as f64) / 1_000_000.0;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("seg.ts");
+        out.push_str(&format!("#EXTINF:{secs:.6},\n{name}\n"));
+    }
+    out.push_str("#EXT-X-ENDLIST\n");
+    let m3u8_path = work_dir.join(playlist_name);
+    std::fs::write(&m3u8_path, out)?;
+    Ok(m3u8_path)
 }
 
 /// Bounded worker-pool downloader for HLS MPEG-TS segments.
@@ -195,7 +362,7 @@ pub async fn download_segments_to_dir(
         .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
 
     let total = segs.len();
-    let worker_count = total.clamp(1, 12);
+    let worker_count = total.clamp(1, 16);
     let cursor = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
     let total_bytes = Arc::new(AtomicUsize::new(0));
@@ -225,8 +392,8 @@ pub async fn download_segments_to_dir(
                 if cancel.load(Ordering::Relaxed) || abort_flag.load(Ordering::Relaxed) {
                     return Ok::<(), DomainError>(());
                 }
-                // Adaptive admission: when throttled, workers 6..12 retire immediately so active concurrency drops to 6.
-                if throttled.load(Ordering::Relaxed) && worker_id >= 6 {
+                // Adaptive admission: when throttled, workers 8..16 retire immediately so active concurrency drops to 8.
+                if throttled.load(Ordering::Relaxed) && worker_id >= 8 {
                     return Ok(());
                 }
                 let idx = cursor.fetch_add(1, Ordering::Relaxed);
@@ -250,7 +417,7 @@ pub async fn download_segments_to_dir(
                     match http.get(&seg.url).send().await {
                         Ok(resp) if resp.status().is_success() => {
                             if let Ok(bytes) = resp.bytes().await {
-                                if is_valid_mpeg_ts(&bytes) {
+                                if is_valid_media_segment(&bytes) {
                                     tokio::fs::write(&part_path, &bytes).await?;
                                     tokio::fs::rename(&part_path, &final_path).await?;
                                     let done = completed.fetch_add(1, Ordering::Relaxed) + 1;

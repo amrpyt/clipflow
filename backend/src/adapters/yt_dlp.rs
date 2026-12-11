@@ -341,7 +341,8 @@ impl MediaSourcePort for YtDlpAdapter {
     }
 }
 
-/// Adaptive parallel HLS section downloader backed by strict [`crate::adapters::hls`].
+/// Adaptive parallel HLS section downloader (supports BOTH single muxed HLS and YouTube Dual-Stream
+/// video + audio HLS v6 with `#EXT-X-MAP`).
 async fn try_parallel_hls_download(
     yt_dlp: &Path,
     ffmpeg: &Path,
@@ -349,14 +350,16 @@ async fn try_parallel_hls_download(
     cancel: Arc<AtomicBool>,
     on_progress: Arc<dyn Fn(f32, String) + Send + Sync>,
 ) -> AppResult<Result<AcquisitionResult, String>> {
-    use crate::adapters::hls::{download_segments_to_dir, parse_vod_ts_playlist, select_overlapping_segments};
+    use crate::adapters::hls::{
+        download_init_map, download_segments_to_dir, parse_vod_playlist, select_overlapping_segments, write_local_m3u8,
+    };
 
     let yt = yt_dlp.to_path_buf();
     let url = req.url.clone();
     let fmt = req.quality.format_arg().to_string();
     let cookies = effective_cookies(req.cookies_file.as_deref());
 
-    let m3u8_url = tokio::task::spawn_blocking(move || {
+    let stream_urls: Vec<String> = tokio::task::spawn_blocking(move || {
         let mut cmd = bg_command(&yt);
         cmd.args(["--no-playlist", "--no-warnings", "-g", "-f", &fmt]);
         apply_js_runtime(&mut cmd);
@@ -369,15 +372,25 @@ async fn try_parallel_hls_download(
             return None;
         }
         let s = String::from_utf8_lossy(&out.stdout);
-        s.lines().map(str::trim).find(|l| l.starts_with("http")).map(str::to_string)
+        Some(
+            s.lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("http"))
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        )
     })
     .await
     .ok()
-    .flatten();
+    .flatten()
+    .unwrap_or_default();
 
-    let Some(m3u8_url) = m3u8_url.filter(|u| u.contains("m3u8") || u.contains("hls")) else {
+    if stream_urls.is_empty()
+        || stream_urls.len() > 2
+        || !stream_urls.iter().all(|u| u.contains("m3u8") || u.contains("hls"))
+    {
         return Ok(Err("no HLS m3u8 stream available".into()));
-    };
+    }
 
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -385,26 +398,60 @@ async fn try_parallel_hls_download(
         .build()
         .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
 
-    let playlist_text = match http.get(&m3u8_url).send().await {
-        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
-        Ok(r) => return Ok(Err(format!("playlist fetch HTTP {}", r.status()))),
-        Err(e) => return Ok(Err(format!("playlist fetch error: {e}"))),
-    };
-
-    let all_segs = match parse_vod_ts_playlist(&m3u8_url, &playlist_text) {
-        Ok(s) => s,
-        Err(reason) => return Ok(Err(reason.to_string())),
-    };
-
     let req_start_us = (req.start_sec.max(0.0) * 1_000_000.0).round() as i64;
     let req_end_us = (req.end_sec.max(0.0) * 1_000_000.0).round() as i64;
-    let (selected, media_origin_us) = select_overlapping_segments(&all_segs, req_start_us, req_end_us);
-    if selected.is_empty() {
+    let work_dir = std::env::temp_dir().join(format!("clipflow-hls-{}", uuid::Uuid::new_v4()));
+    let v_dir = work_dir.join("v");
+    let a_dir = work_dir.join("a");
+
+    // 1. Fetch & parse primary (video or muxed) m3u8
+    let v_text = match http.get(&stream_urls[0]).send().await {
+        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+        Ok(r) => return Ok(Err(format!("video playlist HTTP {}", r.status()))),
+        Err(e) => return Ok(Err(format!("video playlist error: {e}"))),
+    };
+    let v_parsed = match parse_vod_playlist(&stream_urls[0], &v_text) {
+        Ok(p) => p,
+        Err(reason) => return Ok(Err(reason.to_string())),
+    };
+    let (v_selected, media_origin_us) = select_overlapping_segments(&v_parsed.segments, req_start_us, req_end_us);
+    if v_selected.is_empty() {
         return Ok(Err("requested interval outside HLS playlist duration".into()));
     }
 
-    let work_dir = std::env::temp_dir().join(format!("clipflow-hls-{}", uuid::Uuid::new_v4()));
-    let seg_paths = match download_segments_to_dir(&selected, &work_dir, cancel.clone(), on_progress.clone()).await {
+    // 2. If Dual-Stream HLS, also fetch & parse audio m3u8 aligned to video origin
+    let audio_plan = if stream_urls.len() == 2 {
+        let a_text = match http.get(&stream_urls[1]).send().await {
+            Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+            Ok(r) => return Ok(Err(format!("audio playlist HTTP {}", r.status()))),
+            Err(e) => return Ok(Err(format!("audio playlist error: {e}"))),
+        };
+        let a_parsed = match parse_vod_playlist(&stream_urls[1], &a_text) {
+            Ok(p) => p,
+            Err(reason) => return Ok(Err(format!("audio {reason}"))),
+        };
+        let (a_selected, _) = select_overlapping_segments(&a_parsed.segments, req_start_us, req_end_us);
+        if a_selected.is_empty() {
+            return Ok(Err("requested interval outside audio HLS duration".into()));
+        }
+        Some((a_parsed.init_map_url, a_selected))
+    } else {
+        None
+    };
+
+    std::fs::create_dir_all(&v_dir)?;
+    let v_init = match &v_parsed.init_map_url {
+        Some(u) => match download_init_map(u, &v_dir.join("init.seg")).await {
+            Ok(p) => Some(p),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&work_dir);
+                return Ok(Err(e.to_string()));
+            }
+        },
+        None => None,
+    };
+
+    let v_seg_paths = match download_segments_to_dir(&v_selected, &v_dir, cancel.clone(), on_progress.clone()).await {
         Ok(p) => p,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&work_dir);
@@ -414,25 +461,53 @@ async fn try_parallel_hls_download(
             return Ok(Err(e.to_string()));
         }
     };
+    let v_m3u8 = write_local_m3u8(&v_dir, "video.m3u8", v_init.as_deref(), &v_selected, &v_seg_paths)?;
+
+    let a_m3u8 = if let Some((a_init_url, a_selected)) = audio_plan {
+        std::fs::create_dir_all(&a_dir)?;
+        let a_init = match &a_init_url {
+            Some(u) => match download_init_map(u, &a_dir.join("init.seg")).await {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    return Ok(Err(e.to_string()));
+                }
+            },
+            None => None,
+        };
+        let noop_cb: Arc<dyn Fn(f32, String) + Send + Sync> = Arc::new(|_, _| {});
+        let a_seg_paths = match download_segments_to_dir(&a_selected, &a_dir, cancel.clone(), noop_cb).await {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&work_dir);
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+                return Ok(Err(e.to_string()));
+            }
+        };
+        Some(write_local_m3u8(&a_dir, "audio.m3u8", a_init.as_deref(), &a_selected, &a_seg_paths)?)
+    } else {
+        None
+    };
 
     std::fs::create_dir_all(&req.output_dir)?;
-    let list_path = work_dir.join("segs.txt");
-    let mut manifest = String::with_capacity(seg_paths.len() * 64);
-    for p in &seg_paths {
-        let esc = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-        manifest.push_str(&format!("file '{esc}'\n"));
-    }
-    std::fs::write(&list_path, manifest)?;
-
     let out_mp4 = req.output_dir.join(format!("raw-{}.mp4", uuid::Uuid::new_v4()));
     let ff = ffmpeg.to_path_buf();
     let out_clone = out_mp4.clone();
-    let list_clone = list_path.clone();
+    let v_m3u8_clone = v_m3u8.clone();
+    let a_m3u8_clone = a_m3u8.clone();
+
     let mux_ok = tokio::task::spawn_blocking(move || {
-        bg_command(&ff)
-            .args(["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"])
-            .arg(&list_clone)
-            .args(["-c", "copy", "-movflags", "+faststart"])
+        let mut cmd = bg_command(&ff);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-allowed_extensions", "ALL", "-i"])
+            .arg(&v_m3u8_clone);
+        if let Some(am) = &a_m3u8_clone {
+            cmd.args(["-allowed_extensions", "ALL", "-i"])
+                .arg(am)
+                .args(["-map", "0:v:0", "-map", "1:a:0", "-shortest"]);
+        }
+        cmd.args(["-c", "copy", "-movflags", "+faststart"])
             .arg(&out_clone)
             .status()
             .map(|s| s.success())

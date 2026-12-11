@@ -1040,3 +1040,25 @@ fn per_item_template_and_channel_isolation_in_bulk_jobs() {
     assert_eq!(loaded_a.composition_snapshot.unwrap().canvas.width, 1920);
     assert_eq!(loaded_b.composition_snapshot.unwrap().canvas.width, 1080);
 }
+
+#[test]
+fn parses_hls_v6_playlist_with_ext_x_map_init_segment() {
+    use crate::adapters::hls::parse_vod_playlist;
+
+    let body = "\
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-TARGETDURATION:6
+#EXT-X-MAP:URI=\"https://cdn.example.com/init.seg\"
+#EXTINF:5.138,
+https://cdn.example.com/seg0.ts
+#EXTINF:5.138,
+https://cdn.example.com/seg1.ts
+#EXT-X-ENDLIST
+";
+    let parsed = parse_vod_playlist("https://cdn.example.com/index.m3u8", body).unwrap();
+    assert_eq!(parsed.init_map_url.as_deref(), Some("https://cdn.example.com/init.seg"));
+    assert_eq!(parsed.segments.len(), 2);
+    assert_eq!(parsed.segments[1].start_us, 5_138_000);
+}

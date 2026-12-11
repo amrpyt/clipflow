@@ -15,20 +15,22 @@ pub enum QualityPreset {
 }
 
 impl QualityPreset {
-    /// Format selector preferring HLS (`m3u8`) first so `--download-sections` runs at 10x–20x+
-    /// speed instead of YouTube-throttled single-connection HTTPS seeking (~0.5x).
+    /// Format selector preferring muxed or dual-stream HLS (`m3u8`) first so our parallel segment
+    /// downloader runs at 10x–20x+ speed instead of YouTube-throttled single-connection HTTPS (~1x).
     pub fn format_arg(self) -> &'static str {
         match self {
             Self::Mp41080 => {
-                "b[height<=1080][protocol^=m3u8]/b[width<=1080][protocol^=m3u8]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"
+                "b[height<=1080][protocol^=m3u8]/bv*[height<=1080][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=1080][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"
             }
             Self::Mp4720 => {
-                "b[height<=720][protocol^=m3u8]/b[width<=720][protocol^=m3u8]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b"
+                "b[height<=720][protocol^=m3u8]/bv*[height<=720][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=720][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b"
             }
             Self::Mp4480 => {
-                "b[height<=480][protocol^=m3u8]/b[width<=480][protocol^=m3u8]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b"
+                "b[height<=480][protocol^=m3u8]/bv*[height<=480][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=480][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b"
             }
-            Self::Best => "b[protocol^=m3u8]/bv*+ba/b",
+            Self::Best => {
+                "b[protocol^=m3u8]/bv*[vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[protocol^=m3u8]+ba[protocol^=m3u8]/bv*+ba/b"
+            }
         }
     }
 }
