@@ -180,7 +180,7 @@ pub fn build_concat_audio_manifest(input_video: &Path, segs: &[KeptSegment]) -> 
     for s in segs {
         let start = s.start_sec.max(0.0);
         let end = s.end_sec.max(start + 0.01);
-        out.push_str(&format!("file '{escaped}'\ninpoint {start:.4}\noutpoint {end:.4}\n"));
+        out.push_str(&format!("file '{escaped}'\ninpoint {start:.6}\noutpoint {end:.6}\n"));
     }
     out
 }
@@ -663,7 +663,17 @@ impl VideoCompositorPort for FfmpegCompositor {
                     wav_cmd.args(["-t", &format!("{:.3}", max_end_sec + 1.0)]);
                 }
                 let wav_ok = wav_cmd
-                    .args(["-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"])
+                    .args([
+                        "-vn",
+                        "-af",
+                        "aresample=async=1:first_pts=0",
+                        "-ac",
+                        "2",
+                        "-ar",
+                        "48000",
+                        "-c:a",
+                        "pcm_s16le",
+                    ])
                     .arg(&wav_path)
                     .status()
                     .map(|s| s.success())

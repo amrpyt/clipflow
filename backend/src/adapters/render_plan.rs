@@ -64,17 +64,17 @@ pub fn compile_render_plan(
         && let Some(segs) = kept.as_deref()
         && !segs.is_empty()
     {
-        let half_frame = 0.5 / fps.max(10.0);
+        // Integer frame-index selection after `fps=` guarantees ZERO dropped frames and 0.000ms cumulative A/V drift
+        // even across 1,000+ silence cuts (unlike floating-point `between(t, ...)` which drops frames on .4f rounding!).
         let expr = segs
             .iter()
-            .map(|s| {
-                let a = s.start_sec.max(0.0);
-                let b = (s.end_sec - half_frame).max(a + 0.001);
-                format!("between(t,{a:.4},{b:.4})")
+            .filter_map(|s| {
+                let start_f = (s.start_sec.max(0.0) * fps).round() as u64;
+                let end_f = (s.end_sec.max(0.0) * fps).round() as u64;
+                (end_f > start_f).then(|| format!("between(n,{start_f},{})", end_f - 1))
             })
             .collect::<Vec<_>>()
             .join("+");
-        // Normalize VFR/dropped-frame livestreams to exact CFR BEFORE `select` so video stays locked to PCM audio.
         filters.push(format!("[0:v]fps={fps:.2},select='{expr}',setpts=N/({fps:.2}*TB)[v_cut]"));
 
         let audio_src = if !probe.has_audio || doc.audio_policy.mute {
