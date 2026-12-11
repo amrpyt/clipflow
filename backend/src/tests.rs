@@ -722,6 +722,8 @@ fn snapshot_isolation_preserves_original_revision_after_template_edit() {
         quality: QualityPreset::Mp41080,
         template_id: Some("tpl-snap".into()),
         composition_snapshot: Some(rev1.clone()),
+        local_source_path: None,
+        silence_override: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -855,4 +857,106 @@ fn self_update_semver_comparison_handles_v_prefix_and_ordering() {
     assert!(is_newer_version("2.1.0", "2.0.9"));
     assert!(!is_newer_version("v2.0.1", "2.0.1"));
     assert!(!is_newer_version("v1.9.9", "2.0.1"));
+}
+
+#[tokio::test]
+async fn local_video_silence_cut_preserves_original_file() {
+    use std::sync::Arc;
+    use crate::adapters::auto_editor::AutoEditorAdapter;
+    use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+    use crate::adapters::sqlite_store::SqliteStore;
+    use crate::adapters::tool_locator::ToolPaths;
+    use crate::adapters::youtube_api::YoutubeApiAdapter;
+    use crate::adapters::yt_dlp::YtDlpAdapter;
+    use crate::domain::clip::QualityPreset;
+    use crate::domain::job::{BulkJob, JobStage};
+    use crate::domain::template::SilenceConfig;
+    use crate::ports::media_source::MediaSourcePort;
+    use crate::ports::repository::StorePort;
+    use crate::services::worker_pool::PipelineService;
+
+    let tools = ToolPaths::discover();
+    let (Some(ffmpeg), Some(_), Some(_)) = (&tools.ffmpeg, &tools.ffprobe, &tools.auto_editor) else {
+        return;
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let local_input = dir.path().join("my_original_recording.mp4");
+    let out_dir = dir.path().join("out");
+
+    // Generate 6s synthetic local recording: 2s tone -> 2s silence -> 2s tone
+    let gen_out = tokio::process::Command::new(ffmpeg)
+        .args([
+            "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=6",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo:d=2",
+            "-f", "lavfi", "-i", "sine=frequency=660:duration=2",
+            "-filter_complex", "[1:a][2:a][3:a]concat=n=3:v=0:a=1[aout]",
+            "-map", "0:v", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+            local_input.to_str().unwrap(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(gen_out.status.success());
+    let orig_size = std::fs::metadata(&local_input).unwrap().len();
+
+    let store = Arc::new(SqliteStore::open(&dir.path().join("local.db")).unwrap());
+    let mut settings = store.get_settings().unwrap();
+    settings.output_dir = out_dir.to_string_lossy().into_owned();
+    store.save_settings(&settings).unwrap();
+
+    let media = Arc::new(YtDlpAdapter::new(tools.clone()));
+    let silence = Arc::new(AutoEditorAdapter::new(tools.clone()));
+    let compositor = Arc::new(FfmpegCompositor::new(tools.clone()));
+    let publisher = Arc::new(YoutubeApiAdapter::new());
+    let pipeline = PipelineService::new(store.clone(), media.clone(), silence, compositor, publisher);
+
+    let job = BulkJob {
+        id: "local-job-1".into(),
+        url: String::new(),
+        title: "تسجيل محلي".into(),
+        start_sec: 0.0,
+        end_sec: 0.0,
+        quality: QualityPreset::Mp4720,
+        template_id: None,
+        composition_snapshot: None,
+        local_source_path: Some(local_input.to_string_lossy().into_owned()),
+        silence_override: Some(SilenceConfig { enabled: true, ..SilenceConfig::default() }),
+        stage: JobStage::Queued,
+        progress: 0.0,
+        status_message: String::new(),
+        raw_file_path: None,
+        output_file_path: None,
+        youtube_video_id: None,
+        youtube_url: None,
+        error: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    pipeline.enqueue(job).unwrap();
+
+    // Wait for background pipeline to finish (<= 30s)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let final_job = loop {
+        let j = store.get_job("local-job-1").unwrap().unwrap();
+        if matches!(j.stage, JobStage::Ready | JobStage::Failed) {
+            break j;
+        }
+        assert!(std::time::Instant::now() < deadline, "local job timed out in stage {:?}", j.stage);
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    };
+
+    assert_eq!(final_job.stage, JobStage::Ready, "local job failed: {:?}", final_job.error);
+    let out_path = std::path::PathBuf::from(final_job.output_file_path.unwrap());
+    assert!(out_path.is_file(), "rendered output must exist");
+
+    // CRITICAL SAFETY CHECK: original local file MUST remain untouched on disk!
+    assert!(local_input.is_file(), "original local video MUST NOT be deleted!");
+    assert_eq!(std::fs::metadata(&local_input).unwrap().len(), orig_size);
+
+    // Silence must have been removed (~4s instead of 6s)
+    let out_dur = media.probe_duration(&out_path).await.unwrap();
+    assert!(out_dur > 2.5 && out_dur < 5.3, "expected silence-cut duration ~4s, got {out_dur:.2}s");
 }

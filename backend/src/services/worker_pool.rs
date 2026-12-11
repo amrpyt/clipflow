@@ -188,7 +188,9 @@ impl PipelineService {
                     let _ = self.publisher.set_thumbnail(&acc, &info.video_id, bytes, &mime).await;
                 }
                 if req.delete_local_after_upload {
-                    if let Some(raw) = &job.raw_file_path {
+                    if job.local_source_path.is_none()
+                        && let Some(raw) = &job.raw_file_path
+                    {
                         let _ = std::fs::remove_file(raw);
                     }
                     let _ = std::fs::remove_file(&out_path);
@@ -253,8 +255,33 @@ impl PipelineService {
         std::fs::create_dir_all(&out_dir)?;
         std::fs::create_dir_all(&temp_dir)?;
 
-        // 1. Bounded concurrent partial download
-        let acq = {
+        // 1. Source acquisition: either local file on disk (zero download) or bounded parallel YouTube download.
+        let is_local_source = job
+            .local_source_path
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+        let acq = if let Some(local_str) = job
+            .local_source_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let local_path = PathBuf::from(local_str);
+            if !local_path.is_file() {
+                return Err(DomainError::NotFound(format!(
+                    "الملف المحلي غير موجود: {}",
+                    local_path.display()
+                )));
+            }
+            self.update_progress(job_id, JobStage::Downloading, 0.38, "جاري تجهيز الملف المحلي...".into());
+            crate::ports::media_source::AcquisitionResult {
+                file_path: local_path,
+                media_origin_us: 0,
+                requested_start_us: (job.start_sec.max(0.0) * 1_000_000.0).round() as i64,
+                requested_end_us: (job.end_sec.max(0.0) * 1_000_000.0).round() as i64,
+                fallback_reason: None,
+            }
+        } else {
             let sem = self
                 .dl_sem
                 .read()
@@ -283,8 +310,10 @@ impl PipelineService {
         };
         let raw_path = acq.file_path.clone();
 
-        job.raw_file_path = Some(raw_path.to_string_lossy().into_owned());
-        self.store.upsert_job(&job)?;
+        if !is_local_source {
+            job.raw_file_path = Some(raw_path.to_string_lossy().into_owned());
+            self.store.upsert_job(&job)?;
+        }
 
         let composition = if let Some(snap) = job.composition_snapshot.clone() {
             Some(snap)
@@ -294,10 +323,11 @@ impl PipelineService {
             None
         };
 
-        // 2. Independent silence policy: runs even when no visual template is selected.
-        let silence_cfg = composition
-            .as_ref()
-            .map(|c| c.silence.clone())
+        // 2. Independent silence policy: per-job override > template silence > default.
+        let silence_cfg = job
+            .silence_override
+            .clone()
+            .or_else(|| composition.as_ref().map(|c| c.silence.clone()))
             .unwrap_or_default();
 
         let fallback_dur = if job.end_sec > job.start_sec {
@@ -379,8 +409,10 @@ impl PipelineService {
                 .await?
         };
 
-        // Remove intermediate raw file immediately to keep disk footprint tiny.
-        let _ = std::fs::remove_file(&raw_path);
+        // Remove intermediate YouTube temp file immediately — NEVER delete user's original local source!
+        if !is_local_source {
+            let _ = std::fs::remove_file(&raw_path);
+        }
 
         let final_dur = self.media.probe_duration(&rendered_path).await.ok();
 

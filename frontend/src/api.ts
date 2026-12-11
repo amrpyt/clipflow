@@ -10,6 +10,7 @@ import type {
   PublicYoutubeAccount,
   PublishRequest,
   QualityPreset,
+  SilenceConfig,
   TranscriptSegment,
   VideoMetadata,
   VideoTemplate,
@@ -42,6 +43,14 @@ export interface BootstrapState {
   step: string;
   missing: string[];
   error: string | null;
+}
+
+export interface LocalVideoInfo {
+  cancelled: boolean;
+  filePath?: string;
+  fileName?: string;
+  durationSec?: number;
+  peaks?: number[];
 }
 
 export interface UpdateInfo {
@@ -115,6 +124,14 @@ export const api = {
     request<{ srt: string; cueCount: number }>("/api/videos/srt", {
       method: "POST",
       body: JSON.stringify({ segments, startSec, endSec }),
+    }),
+
+  pickLocalVideo: () =>
+    request<LocalVideoInfo>("/api/local/pick-video", { method: "POST" }),
+  inspectLocalVideo: (filePath: string) =>
+    request<LocalVideoInfo>("/api/local/inspect", {
+      method: "POST",
+      body: JSON.stringify({ filePath }),
     }),
 
   jobWaveform: (id: string) =>
@@ -222,13 +239,14 @@ export const api = {
 
   listJobs: () => request<BulkJob[]>("/api/jobs"),
   enqueueBulk: (
-    clips: { url: string; title: string; startSec: number; endSec: number }[],
+    clips: { url: string; localSourcePath?: string | null; title: string; startSec: number; endSec: number }[],
     quality: QualityPreset,
     templateId: string | null,
+    silenceOverride?: SilenceConfig | null,
   ) =>
     request<BulkJob[]>("/api/jobs/bulk", {
       method: "POST",
-      body: JSON.stringify({ clips, quality, templateId }),
+      body: JSON.stringify({ clips, quality, templateId, silenceOverride: silenceOverride ?? null }),
     }),
   cancelJob: (id: string) => request<void>(`/api/jobs/${id}/cancel`, { method: "POST" }),
   retryJob: (id: string) => request<BulkJob>(`/api/jobs/${id}/retry`, { method: "POST" }),

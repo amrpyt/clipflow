@@ -5,6 +5,8 @@ import {
   CopyPlus,
   FileText,
   Film,
+  FolderOpen,
+  HardDrive,
   Loader2,
   Play,
   Plus,
@@ -14,6 +16,7 @@ import {
   Trash2,
   Upload,
   X,
+  Youtube,
 } from "lucide-react";
 import { api } from "../api";
 import { Timeline, peaksFromTranscript } from "../editor/Timeline";
@@ -22,9 +25,28 @@ import {
   type ChannelBinding,
   type CompositionDocument,
   type QualityPreset,
+  type SilenceConfig,
   type TranscriptSegment,
   type VideoMetadata,
 } from "../types";
+
+const SILENCE_MODES: { id: string; label: string; cfg: SilenceConfig }[] = [
+  {
+    id: "auto",
+    label: "تلقائي (موصى به)",
+    cfg: { enabled: true, thresholdDb: -32, marginBefore: 0.15, marginAfter: 0.15, minCut: 0.25, minClip: 0.2 },
+  },
+  {
+    id: "fast",
+    label: "قص قوي وسريع",
+    cfg: { enabled: true, thresholdDb: -24, marginBefore: 0.06, marginAfter: 0.1, minCut: 0.15, minClip: 0.08 },
+  },
+  {
+    id: "off",
+    label: "بدون قص سكتات",
+    cfg: { enabled: false, thresholdDb: -32, marginBefore: 0.15, marginAfter: 0.15, minCut: 0.25, minClip: 0.2 },
+  },
+];
 
 interface Props {
   compositions: CompositionDocument[];
@@ -36,7 +58,13 @@ interface Props {
 
 interface ClipRow {
   id: string;
+  sourceKind: "youtube" | "local";
   url: string;
+  localFilePath: string;
+  localFileName: string;
+  localDurationSec: number;
+  localPeaks: number[];
+  pickingLocal?: boolean;
   mode: "range" | "full";
   fromText: string;
   toText: string;
@@ -51,7 +79,12 @@ interface ClipRow {
 function makeRow(url = ""): ClipRow {
   return {
     id: `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    sourceKind: "youtube",
     url,
+    localFilePath: "",
+    localFileName: "",
+    localDurationSec: 0,
+    localPeaks: [],
     mode: "range",
     fromText: "",
     toText: "",
@@ -82,6 +115,7 @@ export const DiscoverPage: React.FC<Props> = ({
 }) => {
   const [rows, setRows] = useState<ClipRow[]>(() => [makeRow()]);
   const [quality, setQuality] = useState<QualityPreset>("mp41080");
+  const [silenceModeId, setSilenceModeId] = useState<string>("auto");
   const [templateId, setTemplateId] = useState<string>(compositions[0]?.templateId ?? "");
   const [resolvedReason, setResolvedReason] = useState<string | null>(null);
   const [enqueuing, setEnqueuing] = useState(false);
@@ -129,6 +163,12 @@ export const DiscoverPage: React.FC<Props> = ({
       const idx = prev.findIndex((r) => r.id === source.id);
       const clone: ClipRow = {
         ...makeRow(source.url),
+        sourceKind: source.sourceKind,
+        localFilePath: source.localFilePath,
+        localFileName: source.localFileName,
+        localDurationSec: source.localDurationSec,
+        localPeaks: source.localPeaks,
+        timelineOpen: source.sourceKind === "local" && source.localDurationSec > 0,
         meta: source.meta ?? null,
         segments: source.segments,
       };
@@ -136,7 +176,36 @@ export const DiscoverPage: React.FC<Props> = ({
       next.splice(idx + 1, 0, clone);
       return next;
     });
-    onNotify("تم فتح خانة جديدة بنفس رابط الفيديو — اكتب التوقيت الجديد بس!");
+    onNotify("تم فتح خانة جديدة بنفس الفيديو — اكتب التوقيت الجديد بس!");
+  }
+
+  async function handlePickLocalFile(rowId: string) {
+    setError(null);
+    updateRow(rowId, { pickingLocal: true });
+    try {
+      const info = await api.pickLocalVideo();
+      if (info.cancelled || !info.filePath) {
+        updateRow(rowId, { pickingLocal: false });
+        return;
+      }
+      const dur = info.durationSec ?? 0;
+      updateRow(rowId, {
+        pickingLocal: false,
+        sourceKind: "local",
+        localFilePath: info.filePath,
+        localFileName: info.fileName ?? "video.mp4",
+        localDurationSec: dur,
+        localPeaks: info.peaks ?? [],
+        mode: "full",
+        fromText: fmtTime(0),
+        toText: dur > 0 ? fmtTime(dur) : "",
+        timelineOpen: dur > 0,
+      });
+      onNotify(`تم اختيار "${info.fileName}" واستخراج التايم لاين الصوتي!`);
+    } catch (err) {
+      updateRow(rowId, { pickingLocal: false });
+      setError(err instanceof Error ? err.message : "تعذر اختيار الملف المحلي");
+    }
   }
 
   function removeRow(id: string) {
@@ -202,8 +271,7 @@ export const DiscoverPage: React.FC<Props> = ({
     }
     const fallbackUrl = rows.find((r) => r.url.trim())?.url.trim() ?? "";
     const importedRows: ClipRow[] = parsed.map((c) => ({
-      id: makeRow().id,
-      url: c.url || fallbackUrl,
+      ...makeRow(c.url || fallbackUrl),
       mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
       fromText: c.endSec > c.startSec ? fmtTime(c.startSec) : "",
       toText: c.endSec > c.startSec ? fmtTime(c.endSec) : "",
@@ -221,17 +289,31 @@ export const DiscoverPage: React.FC<Props> = ({
 
   async function handleStartAll() {
     setError(null);
-    const validClips: { url: string; title: string; startSec: number; endSec: number }[] = [];
+    const validClips: {
+      url: string;
+      localSourcePath?: string | null;
+      title: string;
+      startSec: number;
+      endSec: number;
+    }[] = [];
 
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      const url = r.url.trim();
-      if (!url) continue;
+      const isLocal = r.sourceKind === "local";
+      const url = isLocal ? "" : r.url.trim();
+      const localPath = isLocal ? r.localFilePath.trim() : "";
+      if (!url && !localPath) continue;
+
+      const baseTitle =
+        r.title.trim() ||
+        (isLocal ? r.localFileName.replace(/\.[^.]+$/, "") : r.meta?.title) ||
+        `مقطع #${i + 1}`;
 
       if (r.mode === "full") {
         validClips.push({
           url,
-          title: r.title.trim() || r.meta?.title || `فيديو #${i + 1}`,
+          localSourcePath: localPath || null,
+          title: baseTitle,
           startSec: 0,
           endSec: 0,
         });
@@ -239,10 +321,10 @@ export const DiscoverPage: React.FC<Props> = ({
         const s = parseTimeInput(r.fromText);
         const e = parseTimeInput(r.toText);
         if (s === null && e === null) {
-          // If both time fields are empty, treat cleanly as full video instead of failing!
           validClips.push({
             url,
-            title: r.title.trim() || r.meta?.title || `فيديو #${i + 1}`,
+            localSourcePath: localPath || null,
+            title: baseTitle,
             startSec: 0,
             endSec: 0,
           });
@@ -252,9 +334,8 @@ export const DiscoverPage: React.FC<Props> = ({
         } else {
           validClips.push({
             url,
-            title:
-              r.title.trim() ||
-              (r.meta?.title ? `${r.meta.title.slice(0, 45)} (${fmtTime(s)}-${fmtTime(e)})` : `مقطع #${i + 1} (${fmtTime(s)} - ${fmtTime(e)})`),
+            localSourcePath: localPath || null,
+            title: r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtTime(s)} - ${fmtTime(e)})`,
             startSec: s,
             endSec: e,
           });
@@ -263,17 +344,19 @@ export const DiscoverPage: React.FC<Props> = ({
     }
 
     if (validClips.length === 0) {
-      setError("الصق رابط فيديو واحد على الأقل عشان نبدأ.");
+      setError("أضف رابط فيديو أو اختر ملف من جهازك عشان نبدأ.");
       return;
     }
 
+    const silenceOverride = SILENCE_MODES.find((m) => m.id === silenceModeId)?.cfg ?? SILENCE_MODES[0].cfg;
+
     setEnqueuing(true);
     try {
-      await api.enqueueBulk(validClips, quality, templateId || null);
+      await api.enqueueBulk(validClips, quality, templateId || null, silenceOverride);
       setRows([makeRow()]);
       onJobsQueued();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذر بدء التحميل");
+      setError(err instanceof Error ? err.message : "تعذر بدء المعالجة");
     } finally {
       setEnqueuing(false);
     }
@@ -314,7 +397,9 @@ export const DiscoverPage: React.FC<Props> = ({
     setWatchingDownloads(false);
   }
 
-  const filledCount = rows.filter((r) => r.url.trim().length > 0).length;
+  const filledCount = rows.filter((r) =>
+    r.sourceKind === "local" ? r.localFilePath.trim().length > 0 : r.url.trim().length > 0,
+  ).length;
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -397,11 +482,40 @@ export const DiscoverPage: React.FC<Props> = ({
             >
               {/* Card Header */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-violet-100 text-xs font-extrabold text-violet-700">
                     {idx + 1}
                   </span>
                   <span className="text-sm font-bold text-slate-900">مقطع #{idx + 1}</span>
+                  {/* Source switch: YouTube vs Local File */}
+                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5">
+                    <button
+                      type="button"
+                      data-testid={`row-source-yt-${idx}`}
+                      onClick={() => updateRow(row.id, { sourceKind: "youtube" })}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                        row.sourceKind === "youtube"
+                          ? "bg-white text-red-600 shadow-sm"
+                          : "text-slate-500 hover:text-slate-900"
+                      }`}
+                    >
+                      <Youtube className="h-3 w-3" />
+                      يوتيوب
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`row-source-local-${idx}`}
+                      onClick={() => updateRow(row.id, { sourceKind: "local" })}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                        row.sourceKind === "local"
+                          ? "bg-white text-violet-700 shadow-sm"
+                          : "text-slate-500 hover:text-slate-900"
+                      }`}
+                    >
+                      <HardDrive className="h-3 w-3" />
+                      ملف من الجهاز
+                    </button>
+                  </div>
                   {durSec !== null && row.mode === "range" && (
                     <span
                       dir="ltr"
@@ -413,7 +527,7 @@ export const DiscoverPage: React.FC<Props> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {row.url.trim() && (
+                  {(row.sourceKind === "youtube" ? row.url.trim() : row.localFilePath.trim()) && (
                     <button
                       type="button"
                       data-testid={`same-video-btn-${idx}`}
@@ -438,43 +552,85 @@ export const DiscoverPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* URL Field + Paste + Optional Timeline Button */}
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <div className="relative flex flex-1 items-center">
-                  <input
-                    type="url"
-                    dir="ltr"
-                    data-testid={`row-url-${idx}`}
-                    value={row.url}
-                    onChange={(e) => updateRow(row.id, { url: e.target.value })}
-                    placeholder="https://www.youtube.com/watch?v=..."
-                    className="w-full rounded-2xl border border-slate-300 bg-slate-50/70 py-2.5 pr-4 pl-20 text-left font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none"
-                  />
+              {/* Source Input: YouTube URL OR Local File Picker */}
+              {row.sourceKind === "youtube" ? (
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <div className="relative flex flex-1 items-center">
+                    <input
+                      type="url"
+                      dir="ltr"
+                      data-testid={`row-url-${idx}`}
+                      value={row.url}
+                      onChange={(e) => updateRow(row.id, { url: e.target.value })}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      className="w-full rounded-2xl border border-slate-300 bg-slate-50/70 py-2.5 pr-4 pl-20 text-left font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => pasteIntoRow(row.id)}
+                      className="absolute left-2 inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                    >
+                      <ClipboardPaste className="h-3 w-3" />
+                      لصق
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => pasteIntoRow(row.id)}
-                    className="absolute left-2 inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                    data-testid={`row-timeline-btn-${idx}`}
+                    disabled={row.analyzing || !row.url.trim()}
+                    onClick={() => openRowTimeline(row)}
+                    className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
                   >
-                    <ClipboardPaste className="h-3 w-3" />
-                    لصق
+                    {row.analyzing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-600" />
+                    ) : (
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-violet-600" />
+                    )}
+                    التايم لاين
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  data-testid={`row-timeline-btn-${idx}`}
-                  disabled={row.analyzing || !row.url.trim()}
-                  onClick={() => openRowTimeline(row)}
-                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
-                >
-                  {row.analyzing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-600" />
+              ) : (
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <button
+                    type="button"
+                    data-testid={`pick-local-btn-${idx}`}
+                    disabled={row.pickingLocal}
+                    onClick={() => handlePickLocalFile(row.id)}
+                    className="inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {row.pickingLocal ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-4 w-4" />
+                    )}
+                    {row.localFilePath ? "تغيير الفيديو" : "اختيار فيديو من الجهاز"}
+                  </button>
+                  {row.localFilePath ? (
+                    <div className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-emerald-950">{row.localFileName}</p>
+                        <p className="text-[11px] text-emerald-700">
+                          المدة {fmtTime(row.localDurationSec)} • ملفك الأصلي محمي ولن يُمسح
+                        </p>
+                      </div>
+                      {row.localDurationSec > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateRow(row.id, { timelineOpen: !row.timelineOpen })}
+                          className="shrink-0 rounded-xl border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50"
+                        >
+                          {row.timelineOpen ? "إخفاء التايم لاين" : "عرض التايم لاين"}
+                        </button>
+                      )}
+                    </div>
                   ) : (
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-violet-600" />
+                    <span className="text-xs text-slate-500">
+                      يدعم MP4 / MKV / MOV / WebM — بيفتح فوراً بدون نسخ ولا رفع!
+                    </span>
                   )}
-                  التايم لاين
-                </button>
-              </div>
+                </div>
+              )}
 
               {/* Mode + From / To + Optional Title */}
               <div className="grid gap-3 sm:grid-cols-12">
@@ -554,8 +710,27 @@ export const DiscoverPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Optional Interactive Timeline & Transcript Drawer */}
-              {row.timelineOpen && row.meta && (
+              {/* Real FFmpeg Audio Waveform Timeline for Local Video */}
+              {row.sourceKind === "local" && row.timelineOpen && row.localDurationSec > 0 && (
+                <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <Timeline
+                    durationSec={row.localDurationSec}
+                    startSec={parsedFrom ?? 0}
+                    endSec={parsedTo ?? row.localDurationSec}
+                    peaks={row.localPeaks.length > 0 ? row.localPeaks : [0.25, 0.5, 0.3, 0.6]}
+                    onChangeRange={(s, e) =>
+                      updateRow(row.id, {
+                        mode: "range",
+                        fromText: fmtTime(s),
+                        toText: fmtTime(e),
+                      })
+                    }
+                  />
+                </div>
+              )}
+
+              {/* Optional Interactive Timeline & Transcript Drawer (YouTube) */}
+              {row.sourceKind === "youtube" && row.timelineOpen && row.meta && (
                 <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
@@ -648,8 +823,8 @@ export const DiscoverPage: React.FC<Props> = ({
         إضافة فيديو أو مقطع آخر
       </button>
 
-      {/* Clean Bottom Action Bar (Quality + Template + Single Primary Start CTA) */}
-      <section className="grid gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-3">
+      {/* Clean Bottom Action Bar (Quality + Silence Cut + Template + Single Primary Start CTA) */}
+      <section className="grid gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-4">
         <div>
           <label className="mb-1 block text-xs font-semibold text-slate-600">الجودة</label>
           <select
@@ -660,6 +835,22 @@ export const DiscoverPage: React.FC<Props> = ({
             <option value="mp41080">عالية 1080p (موصى به)</option>
             <option value="mp4720">متوسطة 720p (سريعة)</option>
             <option value="mp4480">خفيفة 480p</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-600">قص السكتات</label>
+          <select
+            data-testid="silence-mode-select"
+            value={silenceModeId}
+            onChange={(e) => setSilenceModeId(e.target.value)}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900"
+          >
+            {SILENCE_MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
           </select>
         </div>
 

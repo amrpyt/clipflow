@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::clip::QualityPreset;
 use super::composition::CompositionDocument;
+use super::template::SilenceConfig;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +33,12 @@ pub struct BulkJob {
     /// Immutable composition revision captured at enqueue time (never altered by later template edits).
     #[serde(default)]
     pub composition_snapshot: Option<CompositionDocument>,
+    /// Optional local video file path on disk (skips yt-dlp download; original file is NEVER deleted).
+    #[serde(default)]
+    pub local_source_path: Option<String>,
+    /// Optional per-job silence removal override (works for both local and YouTube videos, with or without a template).
+    #[serde(default)]
+    pub silence_override: Option<SilenceConfig>,
     pub stage: JobStage,
     pub progress: f32,
     pub status_message: String,

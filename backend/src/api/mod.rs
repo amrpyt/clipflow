@@ -27,7 +27,7 @@ use crate::domain::clip::{
 use crate::domain::composition::{ChannelBinding, CompositionDocument, validate_asset_id};
 use crate::domain::error::DomainError;
 use crate::domain::job::{BulkJob, JobStage};
-use crate::domain::template::{MediaAsset, VideoTemplate};
+use crate::domain::template::{MediaAsset, SilenceConfig, VideoTemplate};
 use crate::services::worker_pool::PipelineService;
 
 #[derive(Embed)]
@@ -68,6 +68,8 @@ pub fn router(state: AppState) -> Router {
         .route("/videos/prompt/seo", post(build_seo_prompt))
         .route("/videos/parse-bulk", post(parse_bulk))
         .route("/videos/srt", post(export_srt))
+        .route("/local/pick-video", post(pick_local_video))
+        .route("/local/inspect", post(inspect_local_video))
         .route("/templates", get(list_templates).post(upsert_template))
         .route("/templates/{id}", put(upsert_template).delete(delete_template))
         .route("/templates/preview", post(preview_template))
@@ -612,8 +614,91 @@ async fn list_jobs(State(st): State<AppState>) -> Result<Json<Vec<BulkJob>>, Dom
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct InspectLocalBody {
+    file_path: String,
+}
+
+async fn pick_local_video(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
+    let picked = tokio::task::spawn_blocking(open_native_video_dialog)
+        .await
+        .map_err(|e| DomainError::Tool(format!("dialog task failed: {e}")))??;
+    let Some(path) = picked else {
+        return Ok(Json(json!({ "cancelled": true })));
+    };
+    inspect_local_path(&st, path).await
+}
+
+async fn inspect_local_video(
+    State(st): State<AppState>,
+    Json(body): Json<InspectLocalBody>,
+) -> Result<Json<Value>, DomainError> {
+    let path = PathBuf::from(body.file_path.trim());
+    inspect_local_path(&st, path).await
+}
+
+async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>, DomainError> {
+    if !path.is_file() {
+        return Err(DomainError::NotFound(format!("الملف غير موجود: {}", path.display())));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("video.mp4")
+        .to_string();
+    let duration_sec = st.pipeline.media.probe_duration(&path).await.unwrap_or(0.0);
+    let peaks = st
+        .pipeline
+        .compositor
+        .extract_waveform_peaks(&path, 140)
+        .await
+        .unwrap_or_else(|_| vec![0.2; 140]);
+    Ok(Json(json!({
+        "cancelled": false,
+        "filePath": path.to_string_lossy(),
+        "fileName": file_name,
+        "durationSec": duration_sec,
+        "peaks": peaks,
+    })))
+}
+
+fn open_native_video_dialog() -> Result<Option<PathBuf>, DomainError> {
+    #[cfg(windows)]
+    {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'اختر فيديو من جهازك — ClipFlow'
+$dlg.Filter = 'Video Files (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v)|*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v|All Files (*.*)|*.*'
+$dlg.Multiselect = $false
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    Write-Output $dlg.FileName
+}
+"#;
+        let out = crate::adapters::tool_locator::bg_command(std::path::Path::new("powershell.exe"))
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+            .map_err(|e| DomainError::Tool(format!("فشل فتح نافذة اختيار الملف: {e}")))?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(text)))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(DomainError::InvalidInput("Native file dialog is supported on Windows".into()))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct BulkClipItem {
+    #[serde(default)]
     url: String,
+    #[serde(default)]
+    local_source_path: Option<String>,
     title: String,
     start_sec: f64,
     end_sec: f64,
@@ -625,6 +710,8 @@ struct EnqueueBulkBody {
     clips: Vec<BulkClipItem>,
     quality: QualityPreset,
     template_id: Option<String>,
+    #[serde(default)]
+    silence_override: Option<SilenceConfig>,
 }
 
 async fn enqueue_bulk(
@@ -651,9 +738,11 @@ async fn enqueue_bulk(
             quality: body.quality,
             template_id: body.template_id.clone(),
             composition_snapshot: snapshot.clone(),
+            local_source_path: item.local_source_path.filter(|s| !s.trim().is_empty()),
+            silence_override: body.silence_override.clone(),
             stage: JobStage::Queued,
             progress: 0.0,
-            status_message: "Queued".into(),
+            status_message: "في الطابور...".into(),
             raw_file_path: None,
             output_file_path: None,
             youtube_video_id: None,
@@ -678,7 +767,9 @@ async fn retry_job(State(st): State<AppState>, Path(id): Path<String>) -> Result
 async fn delete_job(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {
     let _ = st.pipeline.cancel_job(&id);
     if let Some(j) = st.pipeline.store.get_job(&id)? {
-        if let Some(p) = j.raw_file_path {
+        if j.local_source_path.is_none()
+            && let Some(p) = j.raw_file_path
+        {
             let _ = std::fs::remove_file(p);
         }
         if let Some(p) = j.output_file_path {
