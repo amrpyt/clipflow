@@ -57,13 +57,14 @@ impl MediaSourcePort for YtDlpAdapter {
 
         tokio::task::spawn_blocking(move || {
             let mut cmd = bg_command(&bin);
-            cmd.args(["-J", "--no-playlist", "--no-warnings"]);
+            cmd.args(["-J", "--no-playlist", "--no-warnings", "--ignore-no-formats-error"]);
+            apply_js_runtime(&mut cmd);
             if let Some(c) = effective_cookies(cookies.as_deref()) {
                 cmd.args(["--cookies", &c]);
             }
             cmd.arg(&url);
             let out = cmd.output().map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
-            if !out.status.success() {
+            if !out.status.success() && !out.stdout.contains(&b'{') {
                 let err = String::from_utf8_lossy(&out.stderr);
                 return Err(DomainError::Tool(format!("yt-dlp metadata failed: {}", err.trim())));
             }
@@ -97,6 +98,7 @@ impl MediaSourcePort for YtDlpAdapter {
                 "-o",
                 &out_tpl.to_string_lossy(),
             ]);
+            apply_js_runtime(&mut cmd);
             if let Some(c) = effective_cookies(cookies.as_deref()) {
                 cmd.args(["--cookies", &c]);
             }
@@ -207,6 +209,7 @@ impl MediaSourcePort for YtDlpAdapter {
             );
 
             let mut cmd = bg_command(&bin);
+            apply_js_runtime(&mut cmd);
             cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
             let mut child = cmd.spawn().map_err(|e| DomainError::Tool(format!("yt-dlp spawn failed: {e}")))?;
 
@@ -356,6 +359,7 @@ async fn try_parallel_hls_download(
     let m3u8_url = tokio::task::spawn_blocking(move || {
         let mut cmd = bg_command(&yt);
         cmd.args(["--no-playlist", "--no-warnings", "-g", "-f", &fmt]);
+        apply_js_runtime(&mut cmd);
         if let Some(c) = cookies.as_deref() {
             cmd.args(["--cookies", c]);
         }
@@ -715,4 +719,13 @@ fn strip_vtt_tags(s: &str) -> String {
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Tell `yt-dlp` where the auto-bootstrapped `deno.exe` (or `node`) lives so YouTube JS n-challenges work on fresh PCs.
+fn apply_js_runtime(cmd: &mut std::process::Command) {
+    if let Some(deno) = find_tool("deno") {
+        cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
+    } else if let Some(node) = find_tool("node") {
+        cmd.args(["--js-runtimes", &format!("node:{}", node.to_string_lossy())]);
+    }
 }

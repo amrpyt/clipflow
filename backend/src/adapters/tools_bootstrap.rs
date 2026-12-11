@@ -14,6 +14,7 @@ use crate::adapters::tool_locator::{ToolPaths, bg_command, managed_tools_dir};
 const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 const AUTO_EDITOR_URL: &str =
     "https://github.com/WyattBlue/auto-editor/releases/latest/download/auto-editor-windows-x86_64.exe";
+const DENO_URL: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
 const FFMPEG_MIRRORS: &[&str] = &[
     "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
@@ -136,6 +137,7 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
 
     let need_ytdlp = missing.iter().any(|m| m == "yt-dlp");
     let need_ae = missing.iter().any(|m| m == "auto-editor");
+    let need_deno = missing.iter().any(|m| m == "deno");
     let need_ff = missing.iter().any(|m| m == "ffmpeg" || m == "ffprobe");
 
     if need_ytdlp {
@@ -206,6 +208,27 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
 
         let _ = std::fs::remove_file(&zip_path);
         let _ = std::fs::remove_dir_all(&extract_dir);
+    }
+
+    if need_deno {
+        set_progress(&state, 0.91, "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)...");
+        let deno_zip = tools_dir.join("deno.zip");
+        download_file_atomic(
+            &client,
+            DENO_URL,
+            &deno_zip,
+            &state,
+            0.91,
+            0.97,
+            "تحميل مشغل يوتيوب (Deno)...",
+        )
+        .await?;
+        let zip_clone = deno_zip.clone();
+        let tools_clone = tools_dir.clone();
+        tokio::task::spawn_blocking(move || extract_single_binary(&zip_clone, &tools_clone, "deno.exe"))
+            .await
+            .map_err(|e| format!("deno extract join error: {e}"))??;
+        let _ = std::fs::remove_file(&deno_zip);
     }
 
     Ok(())
@@ -298,6 +321,28 @@ fn extract_ffmpeg_binaries(zip_path: &Path, extract_dir: &Path, tools_dir: &Path
     }
     if !found_ffmpeg || !found_ffprobe {
         return Err("ffmpeg.exe or ffprobe.exe missing inside downloaded archive".into());
+    }
+    Ok(())
+}
+
+fn extract_single_binary(zip_path: &Path, tools_dir: &Path, target_name: &str) -> Result<(), String> {
+    let tar_bin = if Path::new(r"C:\Windows\System32\tar.exe").is_file() {
+        PathBuf::from(r"C:\Windows\System32\tar.exe")
+    } else {
+        PathBuf::from("tar")
+    };
+    let out = bg_command(&tar_bin)
+        .args(["-xf"])
+        .arg(zip_path)
+        .args(["-C"])
+        .arg(tools_dir)
+        .output()
+        .map_err(|e| format!("tar extract failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("tar failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    if !tools_dir.join(target_name).is_file() {
+        return Err(format!("{target_name} missing after extract"));
     }
     Ok(())
 }

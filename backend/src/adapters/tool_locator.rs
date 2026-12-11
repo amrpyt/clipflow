@@ -9,6 +9,7 @@ pub struct ToolsStatus {
     pub ffmpeg: Option<String>,
     pub ffprobe: Option<String>,
     pub auto_editor: Option<String>,
+    pub deno: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -17,6 +18,7 @@ pub struct ToolPaths {
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
     pub auto_editor: Option<PathBuf>,
+    pub deno: Option<PathBuf>,
 }
 
 impl ToolPaths {
@@ -26,6 +28,7 @@ impl ToolPaths {
             ffmpeg: find_tool("ffmpeg"),
             ffprobe: find_tool("ffprobe"),
             auto_editor: find_tool("auto-editor"),
+            deno: find_tool("deno"),
         }
     }
 
@@ -35,6 +38,7 @@ impl ToolPaths {
             ffmpeg: self.ffmpeg.as_ref().map(|p| p.to_string_lossy().into_owned()),
             ffprobe: self.ffprobe.as_ref().map(|p| p.to_string_lossy().into_owned()),
             auto_editor: self.auto_editor.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            deno: self.deno.as_ref().map(|p| p.to_string_lossy().into_owned()),
         }
     }
 
@@ -51,6 +55,10 @@ impl ToolPaths {
         }
         if self.auto_editor.is_none() {
             out.push("auto-editor");
+        }
+        // yt-dlp 2026+ requires Deno (or Node) to solve YouTube JS n-challenges for 720p/1080p/4K.
+        if self.deno.is_none() && find_tool("node").is_none() {
+            out.push("deno");
         }
         out
     }
