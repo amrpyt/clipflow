@@ -1,0 +1,99 @@
+//! Portable tool discovery: checks `./tools/` next to `clipflow.exe`, then `PATH`, then `%LOCALAPPDATA%`.
+
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsStatus {
+    pub yt_dlp: Option<String>,
+    pub ffmpeg: Option<String>,
+    pub ffprobe: Option<String>,
+    pub auto_editor: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolPaths {
+    pub yt_dlp: Option<PathBuf>,
+    pub ffmpeg: Option<PathBuf>,
+    pub ffprobe: Option<PathBuf>,
+    pub auto_editor: Option<PathBuf>,
+}
+
+impl ToolPaths {
+    pub fn discover() -> Self {
+        Self {
+            yt_dlp: find_tool("yt-dlp"),
+            ffmpeg: find_tool("ffmpeg"),
+            ffprobe: find_tool("ffprobe"),
+            auto_editor: find_tool("auto-editor"),
+        }
+    }
+
+    pub fn status(&self) -> ToolsStatus {
+        ToolsStatus {
+            yt_dlp: self.yt_dlp.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            ffmpeg: self.ffmpeg.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            ffprobe: self.ffprobe.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            auto_editor: self.auto_editor.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+pub fn find_tool(base_name: &str) -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        format!("{base_name}.exe")
+    } else {
+        base_name.to_string()
+    };
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for cand in [dir.join("tools").join(&exe_name), dir.join(&exe_name)] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(&exe_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        for base in [std::env::var("LOCALAPPDATA").ok(), std::env::var("USERPROFILE").ok()]
+            .into_iter()
+            .flatten()
+        {
+            let candidates = [
+                PathBuf::from(&base).join("Programs").join(base_name).join(&exe_name),
+                PathBuf::from(&base).join(".local").join("bin").join(&exe_name),
+            ];
+            for cand in candidates {
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Create a `std::process::Command` that does not flash a console window on Windows.
+pub fn bg_command(program: &std::path::Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}

@@ -1,0 +1,57 @@
+//! Bulk job state machine & progress events.
+
+use serde::{Deserialize, Serialize};
+
+use super::clip::QualityPreset;
+use super::composition::CompositionDocument;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JobStage {
+    Queued,
+    Downloading,
+    AnalyzingSilence,
+    Rendering,
+    Ready,
+    Uploading,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkJob {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub quality: QualityPreset,
+    pub template_id: Option<String>,
+    /// Immutable composition revision captured at enqueue time (never altered by later template edits).
+    #[serde(default)]
+    pub composition_snapshot: Option<CompositionDocument>,
+    pub stage: JobStage,
+    pub progress: f32,
+    pub status_message: String,
+    pub raw_file_path: Option<String>,
+    pub output_file_path: Option<String>,
+    pub youtube_video_id: Option<String>,
+    pub youtube_url: Option<String>,
+    pub error: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobProgressEvent {
+    pub job_id: String,
+    pub stage: JobStage,
+    pub progress: f32,
+    pub status_message: String,
+    pub output_file_path: Option<String>,
+    pub youtube_video_id: Option<String>,
+    pub youtube_url: Option<String>,
+    pub error: Option<String>,
+}

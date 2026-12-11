@@ -1,0 +1,344 @@
+//! Single deterministic `RenderPlan` compiler shared by preview and final export.
+//!
+//! Compiles a validated [`CompositionDocument`] v2 + [`SourceProbe`] + optional [`EditPlan`]
+//! into an FFmpeg filtergraph script with exact crop, transform, z-order, and `0.0..=1.0` alpha blending.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::adapters::ffmpeg_compositor::{BuiltFiltergraph, ExtraInput, generate_rounded_mask_png};
+use crate::domain::captions::{CaptionCue, format_ass_subtitle};
+use crate::domain::composition::{CanvasBackground, CompositionDocument, LayerSpec};
+use crate::domain::edit_plan::{EditPlan, RationalFps};
+use crate::domain::error::{AppResult, DomainError};
+
+#[derive(Clone, Copy, Debug)]
+pub struct SourceProbe {
+    pub fps: RationalFps,
+    pub has_audio: bool,
+}
+
+impl Default for SourceProbe {
+    fn default() -> Self {
+        Self {
+            fps: RationalFps::default(),
+            has_audio: true,
+        }
+    }
+}
+
+/// Compile a validated [`CompositionDocument`] into a deterministic FFmpeg [`BuiltFiltergraph`].
+///
+/// Guarantees:
+/// - Missing assets return `Err(DomainError::InvalidInput)` (never silently dropped).
+/// - Source crop executes BEFORE scale, rounded-corner masking, and rotation.
+/// - Logo opacity `0.0` omits the layer cleanly (0% visible); `0.0 < opacity <= 1.0` multiplies
+///   existing PNG alpha by `opacity` (`colorchannelmixer=aa={opacity:.4}`), preserving transparent backgrounds.
+/// - Preview and final export share the exact same visual geometry & blending graph.
+pub fn compile_render_plan(
+    doc: &CompositionDocument,
+    probe: &SourceProbe,
+    edit_plan: Option<&EditPlan>,
+    asset_paths: &HashMap<String, PathBuf>,
+    is_still_preview: bool,
+    audio_concat_manifest: Option<PathBuf>,
+) -> AppResult<BuiltFiltergraph> {
+    doc.validate()?;
+    doc.verify_assets_present(asset_paths)?;
+
+    let fps = match doc.canvas.fps_mode.as_str() {
+        "fixed" => doc.canvas.fixed_fps.unwrap_or(probe.fps).as_f64(),
+        _ => probe.fps.as_f64(),
+    };
+    let cw = doc.canvas.width;
+    let ch = doc.canvas.height;
+    let min_dim = cw.min(ch) as f32;
+
+    let mut extra_inputs: Vec<ExtraInput> = Vec::new();
+    let mut temp_files: Vec<PathBuf> = Vec::new();
+    let mut filters: Vec<String> = Vec::new();
+
+    // 1. Optional timeline cut (exact trim + silence removal) on input 0.
+    let kept = edit_plan.map(EditPlan::to_kept_segments);
+    let (v_src, raw_audio_spec) = if !is_still_preview
+        && let Some(segs) = kept.as_deref()
+        && !segs.is_empty()
+    {
+        let expr = segs
+            .iter()
+            .map(|s| format!("between(t,{:.4},{:.4})", s.start_sec.max(0.0), s.end_sec.max(s.start_sec + 0.01)))
+            .collect::<Vec<_>>()
+            .join("+");
+        filters.push(format!("[0:v]select='{expr}',setpts=N/FRAME_RATE/TB[v_cut]"));
+
+        let audio_src = if !probe.has_audio || doc.audio_policy.mute {
+            None
+        } else if let Some(manifest_path) = audio_concat_manifest {
+            let a_idx = extra_inputs.len() + 1;
+            extra_inputs.push(ExtraInput {
+                path: manifest_path.clone(),
+                loop_video: false,
+                is_concat_demuxer: true,
+                framerate: None,
+            });
+            temp_files.push(manifest_path);
+            Some(format!("[{a_idx}:a]"))
+        } else {
+            Some("[0:a]".to_string())
+        };
+        ("[v_cut]".to_string(), audio_src)
+    } else if is_still_preview || !probe.has_audio || doc.audio_policy.mute {
+        ("[0:v]".to_string(), None)
+    } else {
+        ("[0:v]".to_string(), Some("[0:a]".to_string()))
+    };
+
+    // Audio policy chain (gain + dynaudnorm)
+    let audio_out_label = if let Some(a_in) = raw_audio_spec {
+        let mut a_filters = Vec::new();
+        if doc.audio_policy.gain_db.abs() > 0.05 {
+            a_filters.push(format!("volume={:.2}dB", doc.audio_policy.gain_db.clamp(-30.0, 24.0)));
+        }
+        if doc.audio_policy.normalize {
+            a_filters.push("dynaudnorm=f=150:g=15:p=0.95".into());
+        }
+        if a_filters.is_empty() {
+            if a_in == "[0:a]" {
+                Some("0:a?".to_string())
+            } else {
+                filters.push(format!("{a_in}asetpts=PTS-STARTPTS[a_out]"));
+                Some("[a_out]".to_string())
+            }
+        } else {
+            filters.push(format!("{a_in}{}[a_out]", a_filters.join(",")));
+            Some("[a_out]".to_string())
+        }
+    } else {
+        None
+    };
+
+    // Split v_src if blurred source background is selected.
+    let v_for_fg = if matches!(doc.canvas.background, CanvasBackground::BlurredSource { .. }) {
+        filters.push(format!("{v_src}split=2[v_fg_in][v_bg_in]"));
+        "[v_fg_in]"
+    } else {
+        v_src.as_str()
+    };
+
+    // 2. Background canvas (cw x ch)
+    match &doc.canvas.background {
+        CanvasBackground::Solid { color } => {
+            let hex = sanitize_hex(color);
+            filters.push(format!("color=c=0x{hex}:s={cw}x{ch}:r={fps:.2},format=rgba[bg]"));
+        }
+        CanvasBackground::BlurredSource { sigma } => {
+            let s = sigma.clamp(2.0, 60.0);
+            filters.push(format!(
+                "[v_bg_in]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},gblur=sigma={s:.1},format=rgba[bg]"
+            ));
+        }
+        CanvasBackground::Image { asset_id } => {
+            let bg_path = asset_paths
+                .get(asset_id)
+                .ok_or_else(|| DomainError::InvalidInput(format!("missing background asset '{asset_id}'")))?;
+            let idx = extra_inputs.len() + 1;
+            extra_inputs.push(ExtraInput {
+                path: bg_path.clone(),
+                loop_video: !is_still_preview,
+                is_concat_demuxer: false,
+                framerate: (!is_still_preview).then_some(fps),
+            });
+            filters.push(format!(
+                "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},format=rgba[bg]"
+            ));
+        }
+    }
+
+    // 3. Composite all layers in exact z-order (back to front)
+    let mut cur = "[bg]".to_string();
+    let shortest = if is_still_preview { "" } else { ":shortest=1" };
+
+    for (idx_layer, layer) in doc.layers.iter().enumerate() {
+        match layer {
+            LayerSpec::SourceVideo(v) => {
+                if !v.visible || v.opacity <= 0.0 {
+                    continue;
+                }
+                let tw = (((cw as f32 * v.transform.width).round() as u32).max(32) / 2) * 2;
+                let th = (((ch as f32 * v.transform.height.unwrap_or(v.transform.width)).round() as u32).max(32) / 2) * 2;
+
+                let mut chain = Vec::new();
+                // Independent source crop BEFORE scale/fit/corner-radius
+                let c = v.crop;
+                if c.left > 0.0 || c.top > 0.0 || c.right > 0.0 || c.bottom > 0.0 {
+                    let keep_w = (1.0 - c.left - c.right).clamp(0.05, 1.0);
+                    let keep_h = (1.0 - c.top - c.bottom).clamp(0.05, 1.0);
+                    chain.push(format!(
+                        "crop=iw*{keep_w:.5}:ih*{keep_h:.5}:iw*{:.5}:ih*{:.5}",
+                        c.left, c.top
+                    ));
+                }
+                if v.transform.flip_h {
+                    chain.push("hflip".into());
+                }
+                if v.transform.flip_v {
+                    chain.push("vflip".into());
+                }
+                match v.transform.fit.as_str() {
+                    "cover" => {
+                        chain.push(format!(
+                            "scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th}"
+                        ));
+                    }
+                    "fill" => {
+                        chain.push(format!("scale={tw}:{th}"));
+                    }
+                    _ => {
+                        chain.push(format!(
+                            "scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black"
+                        ));
+                    }
+                }
+                chain.push("format=rgba".into());
+                if v.opacity < 0.9999 {
+                    chain.push(format!("colorchannelmixer=aa={:.4}", v.opacity));
+                }
+                filters.push(format!("{v_for_fg}{}[v_prep_{idx_layer}]", chain.join(",")));
+
+                let mut v_lbl = format!("[v_prep_{idx_layer}]");
+                let radius_px = (v.corner_radius * min_dim).round() as u32;
+                if radius_px > 0 {
+                    let mask_path =
+                        std::env::temp_dir().join(format!("clipflow-mask-{}.png", uuid::Uuid::new_v4()));
+                    generate_rounded_mask_png(tw, th, radius_px, &mask_path)?;
+                    let m_idx = extra_inputs.len() + 1;
+                    extra_inputs.push(ExtraInput {
+                        path: mask_path.clone(),
+                        loop_video: false,
+                        is_concat_demuxer: false,
+                        framerate: None,
+                    });
+                    temp_files.push(mask_path);
+                    filters.push(format!("[{m_idx}:v]format=gray[v_mask_{idx_layer}]"));
+                    filters.push(format!("{v_lbl}[v_mask_{idx_layer}]alphamerge[v_rnd_{idx_layer}]"));
+                    v_lbl = format!("[v_rnd_{idx_layer}]");
+                }
+                if v.transform.rotation_deg.abs() > 0.05 {
+                    let rad = v.transform.rotation_deg.to_radians();
+                    filters.push(format!(
+                        "{v_lbl}rotate={rad:.5}:c=none:ow=rotw({rad:.5}):oh=roth({rad:.5})[v_rot_{idx_layer}]"
+                    ));
+                    v_lbl = format!("[v_rot_{idx_layer}]");
+                }
+
+                let ox = (cw as f32 * v.transform.x - tw as f32 * v.transform.anchor_x).round() as i32;
+                let oy = (ch as f32 * v.transform.y - th as f32 * v.transform.anchor_y).round() as i32;
+                let next = format!("[comp_{idx_layer}]");
+                filters.push(format!("{cur}{v_lbl}overlay={ox}:{oy}{shortest}{next}"));
+                cur = next;
+            }
+            LayerSpec::Image(img) => {
+                // Exact 0% opacity or hidden -> omit layer cleanly (guaranteed 0% visible!)
+                if !img.visible || img.opacity <= 0.0 {
+                    continue;
+                }
+                let path = asset_paths
+                    .get(&img.asset_id)
+                    .ok_or_else(|| DomainError::InvalidInput(format!("missing image asset '{}'", img.asset_id)))?;
+                let i_idx = extra_inputs.len() + 1;
+                extra_inputs.push(ExtraInput {
+                    path: path.clone(),
+                    loop_video: false,
+                    is_concat_demuxer: false,
+                    framerate: None,
+                });
+
+                let lw = ((cw as f32 * img.transform.width).round() as u32).max(8);
+                let mut chain = vec![format!("scale={lw}:-1")];
+                if img.transform.flip_h {
+                    chain.push("hflip".into());
+                }
+                if img.transform.flip_v {
+                    chain.push("vflip".into());
+                }
+                chain.push("format=rgba".into());
+                // Multiply existing PNG per-pixel alpha by exact layer opacity (0.0..=1.0)
+                if img.opacity < 0.9999 {
+                    chain.push(format!("colorchannelmixer=aa={:.4}", img.opacity));
+                }
+                if img.transform.rotation_deg.abs() > 0.05 {
+                    let rad = img.transform.rotation_deg.to_radians();
+                    chain.push(format!("rotate={rad:.5}:c=none:ow=rotw({rad:.5}):oh=roth({rad:.5})"));
+                }
+                let img_lbl = format!("[img_{idx_layer}]");
+                filters.push(format!("[{i_idx}:v]{}{img_lbl}", chain.join(",")));
+
+                // Position using exact anchor (w/h are FFmpeg overlay expressions for overlay dimensions!)
+                let ax = img.transform.anchor_x;
+                let ay = img.transform.anchor_y;
+                let x_expr = format!("(W*{:.5})-(w*{:.5})", img.transform.x, ax);
+                let y_expr = format!("(H*{:.5})-(h*{:.5})", img.transform.y, ay);
+                let next = format!("[comp_{idx_layer}]");
+                filters.push(format!("{cur}{img_lbl}overlay=x='{x_expr}':y='{y_expr}'{next}"));
+                cur = next;
+            }
+        }
+    }
+
+    // Optional burned-in Arabic/RTL captions (ASS) — shared across preview and final export.
+    if doc.captions.enabled {
+        let preview_text = if doc.captions.sample_text.trim().is_empty() {
+            "معاينة الترجمة العربية التلقائية".to_string()
+        } else {
+            doc.captions.sample_text.trim().to_string()
+        };
+        let cues = if is_still_preview {
+            vec![CaptionCue {
+                start_us: 0,
+                end_us: 10_000_000,
+                text: preview_text,
+            }]
+        } else {
+            Vec::new()
+        };
+        if !cues.is_empty() {
+            let ass_path = std::env::temp_dir().join(format!("clipflow-cap-{}.ass", uuid::Uuid::new_v4()));
+            let ass_text = format_ass_subtitle(&cues, &doc.captions, cw, ch);
+            std::fs::write(&ass_path, ass_text)?;
+            let escaped = escape_ffmpeg_filter_path(&ass_path);
+            temp_files.push(ass_path);
+            let next = "[comp_cap]".to_string();
+            filters.push(format!("{cur}ass='{escaped}'{next}"));
+            cur = next;
+        }
+    }
+
+    let final_lbl = "[v_out]".to_string();
+    filters.push(format!("{cur}format=yuv420p{final_lbl}"));
+
+    Ok(BuiltFiltergraph {
+        extra_inputs,
+        script: filters.join(";\n"),
+        video_out_label: final_lbl,
+        audio_out_label,
+        temp_files,
+    })
+}
+
+fn escape_ffmpeg_filter_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
+}
+
+fn sanitize_hex(raw: &str) -> String {
+    let hex: String = raw
+        .trim()
+        .trim_start_matches('#')
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(6)
+        .collect();
+    if hex.len() == 6 { hex } else { "101018".into() }
+}

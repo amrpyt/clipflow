@@ -1,0 +1,368 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Eye, Grid, ZoomIn, ZoomOut } from "lucide-react";
+import { api } from "../api";
+import type { CompositionDocument, LayerSpec } from "../types";
+import {
+  canvasToViewport,
+  clamp,
+  snapToGuides,
+  viewportDeltaToNormalized,
+} from "./geometry";
+
+interface Props {
+  doc: CompositionDocument;
+  selectedLayerId: string | null;
+  authoritativePreviewUrl: string | null;
+  showAuthoritative: boolean;
+  onToggleAuthoritative: (show: boolean) => void;
+  onSelectLayer: (id: string | null) => void;
+  onBeginInteraction: () => void;
+  onUpdateLayerTransient: (layerId: string, patch: Partial<LayerSpec>) => void;
+  onCommitInteraction: () => void;
+}
+
+type DragMode = "move" | "resize";
+
+export const EditorCanvas: React.FC<Props> = ({
+  doc,
+  selectedLayerId,
+  authoritativePreviewUrl,
+  showAuthoritative,
+  onToggleAuthoritative,
+  onSelectLayer,
+  onBeginInteraction,
+  onUpdateLayerTransient,
+  onCommitInteraction,
+}) => {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
+  const [zoom, setZoom] = useState(1);
+  const [showGuides, setShowGuides] = useState(true);
+  const [activeGuides, setActiveGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
+  const [assetAspects, setAssetAspects] = useState<Record<string, number>>({});
+
+  const dragRef = useRef<{
+    mode: DragMode;
+    layer: LayerSpec;
+    startClientX: number;
+    startClientY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        setStageSize({ width: rect.width, height: rect.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  function handlePointerDown(e: React.PointerEvent, layer: LayerSpec, mode: DragMode) {
+    e.stopPropagation();
+    onSelectLayer(layer.id);
+    if (layer.locked) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    onBeginInteraction();
+    dragRef.current = {
+      mode,
+      layer,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+    };
+  }
+
+  function handlePointerMove(e: React.PointerEvent) {
+    const d = dragRef.current;
+    if (!d) return;
+    const dxPx = e.clientX - d.startClientX;
+    const dyPx = e.clientY - d.startClientY;
+    const { dx, dy } = viewportDeltaToNormalized(dxPx, dyPx, stageSize.width, stageSize.height);
+
+    if (d.mode === "move") {
+      const rawX = clamp(d.layer.transform.x + dx, -0.2, 1.2);
+      const rawY = clamp(d.layer.transform.y + dy, -0.2, 1.2);
+      const snapped = snapToGuides(rawX, rawY, 0.015);
+      setActiveGuides({ x: snapped.guidesX, y: snapped.guidesY });
+      onUpdateLayerTransient(d.layer.id, {
+        transform: { ...d.layer.transform, x: snapped.x, y: snapped.y },
+      });
+    } else {
+      const nextWidth = clamp(d.layer.transform.width + dx, 0.03, 1.6);
+      const nextHeight =
+        d.layer.transform.height != null
+          ? clamp(
+              d.layer.transform.height * (nextWidth / Math.max(0.01, d.layer.transform.width)),
+              0.03,
+              1.6,
+            )
+          : null;
+      onUpdateLayerTransient(d.layer.id, {
+        transform: { ...d.layer.transform, width: nextWidth, height: nextHeight },
+      });
+    }
+  }
+
+  function handlePointerUp() {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    setActiveGuides({ x: [], y: [] });
+    onCommitInteraction();
+  }
+
+  const aspectRatio = `${doc.canvas.width} / ${doc.canvas.height}`;
+  const bg = doc.canvas.background;
+
+  return (
+    <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+      {/* Stage header: Live vs Authoritative toggle + editor-only zoom */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+          <button
+            type="button"
+            data-testid="view-live-btn"
+            onClick={() => onToggleAuthoritative(false)}
+            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              !showAuthoritative ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+            }`}
+          >
+            المحرر التفاعلي
+          </button>
+          <button
+            type="button"
+            data-testid="view-ffmpeg-btn"
+            disabled={!authoritativePreviewUrl}
+            onClick={() => onToggleAuthoritative(true)}
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition disabled:opacity-40 ${
+              showAuthoritative ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600"
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5" />
+            نتيجة FFmpeg
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5" dir="ltr">
+          <button
+            type="button"
+            onClick={() => setShowGuides((v) => !v)}
+            title="Safe area guides"
+            className={`rounded-lg border px-2 py-1 text-xs font-medium ${
+              showGuides
+                ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                : "border-slate-200 bg-white text-slate-500"
+            }`}
+          >
+            <Grid className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => clamp(Number((z - 0.15).toFixed(2)), 0.5, 1.5))}
+            className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <span className="w-11 text-center text-xs font-semibold text-slate-700">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => clamp(Number((z + 0.15).toFixed(2)), 0.5, 1.5))}
+            className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+          <span className="ml-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+            {doc.canvas.width}×{doc.canvas.height}
+          </span>
+        </div>
+      </div>
+
+      {/* Stage viewport */}
+      <div
+        className="relative flex min-h-[380px] items-center justify-center overflow-auto rounded-xl border border-slate-200 bg-slate-100/80 p-4"
+        onClick={() => onSelectLayer(null)}
+      >
+        {showAuthoritative && authoritativePreviewUrl ? (
+          <img
+            data-testid="authoritative-preview-img"
+            src={authoritativePreviewUrl}
+            alt="FFmpeg Preview"
+            style={{ transform: `scale(${zoom})`, transformOrigin: "center" }}
+            className="max-h-[460px] max-w-full rounded-lg border border-slate-300 shadow-md"
+          />
+        ) : (
+          <div
+            ref={stageRef}
+            data-testid="editor-canvas-stage"
+            style={{
+              aspectRatio,
+              width: doc.canvas.height > doc.canvas.width ? "auto" : "100%",
+              height: doc.canvas.height > doc.canvas.width ? "440px" : "auto",
+              maxWidth: "100%",
+              maxHeight: "460px",
+              transform: `scale(${zoom})`,
+              transformOrigin: "center",
+              backgroundColor: bg.kind === "solid" ? bg.color : "#101018",
+            }}
+            className="relative overflow-hidden rounded-lg shadow-lg ring-1 ring-slate-300 select-none"
+          >
+            {/* Background image or blurred video visual cue */}
+            {bg.kind === "image" && (
+              <img
+                src={api.assetFileUrl(bg.assetId)}
+                alt="Background"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+              />
+            )}
+            {bg.kind === "blurredSource" && (
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    "radial-gradient(circle at 30% 30%, #3b4f8c, #18203c 65%, #0e1222)",
+                  filter: `blur(${Math.min(24, bg.sigma / 2)}px)`,
+                }}
+              />
+            )}
+
+            {/* Safe-area guides */}
+            {showGuides && (
+              <div className="pointer-events-none absolute inset-[5%] rounded border border-dashed border-white/25" />
+            )}
+
+            {/* Active snap guide lines */}
+            {activeGuides.x.map((gx) => (
+              <div
+                key={`gx-${gx}`}
+                style={{ left: `${gx * 100}%` }}
+                className="pointer-events-none absolute top-0 bottom-0 z-30 w-px bg-emerald-400"
+              />
+            ))}
+            {activeGuides.y.map((gy) => (
+              <div
+                key={`gy-${gy}`}
+                style={{ top: `${gy * 100}%` }}
+                className="pointer-events-none absolute right-0 left-0 z-30 h-px bg-emerald-400"
+              />
+            ))}
+
+            {/* Layers in paint order */}
+            {doc.layers.map((layer, idx) => {
+              if (!layer.visible) return null;
+              const isSelected = layer.id === selectedLayerId;
+              const fallbackAspect =
+                layer.kind === "image"
+                  ? assetAspects[layer.assetId] ?? 1
+                  : doc.canvas.width / Math.max(1, doc.canvas.height);
+              const rect = canvasToViewport(
+                layer.transform,
+                doc.canvas.width,
+                doc.canvas.height,
+                stageSize.width,
+                stageSize.height,
+                fallbackAspect,
+              );
+              const rot = layer.transform.rotationDeg;
+              const sx = layer.transform.flipH ? -1 : 1;
+              const sy = layer.transform.flipV ? -1 : 1;
+
+              return (
+                <div
+                  key={layer.id}
+                  data-testid={`canvas-layer-${layer.id}`}
+                  onPointerDown={(e) => handlePointerDown(e, layer, "move")}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${rect.left}px`,
+                    top: `${rect.top}px`,
+                    width: `${rect.width}px`,
+                    height: `${rect.height}px`,
+                    zIndex: idx + 1,
+                    transform: `rotate(${rot}deg) scale(${sx}, ${sy})`,
+                  }}
+                  className={`absolute ${layer.locked ? "cursor-not-allowed" : "cursor-move"} ${
+                    isSelected ? "ring-2 ring-indigo-500" : ""
+                  }`}
+                >
+                  {layer.kind === "sourceVideo" ? (
+                    <div
+                      style={{
+                        opacity: layer.opacity,
+                        borderRadius: `${
+                          layer.cornerRadius * Math.min(stageSize.width, stageSize.height)
+                        }px`,
+                        clipPath: `inset(${layer.crop.top * 100}% ${layer.crop.right * 100}% ${
+                          layer.crop.bottom * 100
+                        }% ${layer.crop.left * 100}%)`,
+                        background:
+                          "linear-gradient(135deg, #25365e 0%, #37568a 50%, #4b739c 100%)",
+                      }}
+                      className="flex h-full w-full items-center justify-center overflow-hidden text-white/80 shadow-inner"
+                    >
+                      <span className="rounded-full bg-black/35 px-3 py-1 text-xs font-medium backdrop-blur-sm">
+                        الفيديو الأساسي
+                      </span>
+                    </div>
+                  ) : (
+                    <img
+                      src={api.assetFileUrl(layer.assetId)}
+                      alt="Logo"
+                      draggable={false}
+                      onLoad={(e) => {
+                        const img = e.currentTarget;
+                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                          const ar = img.naturalWidth / img.naturalHeight;
+                          setAssetAspects((prev) =>
+                            prev[layer.assetId] === ar ? prev : { ...prev, [layer.assetId]: ar },
+                          );
+                        }
+                      }}
+                      style={{ opacity: layer.opacity }}
+                      className="pointer-events-none h-full w-full object-contain"
+                    />
+                  )}
+
+                  {/* Resize handle (bottom-right) */}
+                  {isSelected && !layer.locked && (
+                    <div
+                      data-testid={`resize-handle-${layer.id}`}
+                      onPointerDown={(e) => handlePointerDown(e, layer, "resize")}
+                      onPointerMove={handlePointerMove}
+                      onPointerUp={handlePointerUp}
+                      className="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-600 shadow"
+                    />
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Live Arabic Caption Preview Overlay */}
+            {doc.captions?.enabled && (
+              <div
+                data-testid="canvas-caption-preview"
+                dir={doc.captions.rtl ? "rtl" : "ltr"}
+                style={{
+                  top: `${clamp(doc.captions.positionY, 0.1, 0.94) * 100}%`,
+                  transform: "translate(-50%, -50%)",
+                  fontSize: `${Math.max(12, Math.round((doc.captions.fontSize / doc.canvas.height) * stageSize.height))}px`,
+                  color: doc.captions.textColor,
+                  backgroundColor: `${doc.captions.bgColor}${Math.round(clamp(doc.captions.bgOpacity, 0, 1) * 255)
+                    .toString(16)
+                    .padStart(2, "0")}`,
+                }}
+                className="pointer-events-none absolute left-1/2 z-40 max-w-[86%] rounded-lg px-3 py-1 text-center font-bold shadow-sm"
+              >
+                {doc.captions.sampleText?.trim() || "معاينة الترجمة العربية التلقائية"}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

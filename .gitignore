@@ -1,0 +1,26 @@
+# Rust & Frontend build artifacts
+/backend/target/
+/frontend/node_modules/
+/frontend/dist/
+/dist-portable/
+/staging/
+
+# Secrets, cookies, local databases & media
+*.db
+*.db-shm
+*.db-wal
+*cookies*.txt
+client_secret*.json
+.env
+.env.*
+*.mp4
+*.mkv
+*.m4a
+*.wav
+/backend/**/*.ts
+!frontend/**/*.ts
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

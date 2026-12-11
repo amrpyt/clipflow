@@ -1,0 +1,438 @@
+//! Concurrent bulk download & single-pass render worker pool with SSE progress broadcasting.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use tokio::sync::{Semaphore, broadcast};
+
+use crate::domain::auth::PublishRequest;
+use crate::domain::error::{AppResult, DomainError};
+use crate::domain::job::{BulkJob, JobProgressEvent, JobStage};
+use crate::ports::compositor::{RenderRequest, VideoCompositorPort};
+use crate::ports::media_source::{MediaSourcePort, SectionDownloadRequest};
+use crate::ports::repository::StorePort;
+use crate::ports::silence::SilenceAnalyzerPort;
+use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
+
+#[derive(Clone)]
+pub struct PipelineService {
+    pub store: Arc<dyn StorePort>,
+    pub media: Arc<dyn MediaSourcePort>,
+    pub silence: Arc<dyn SilenceAnalyzerPort>,
+    pub compositor: Arc<dyn VideoCompositorPort>,
+    pub publisher: Arc<dyn YoutubePublisherPort>,
+    dl_sem: Arc<RwLock<Arc<Semaphore>>>,
+    render_sem: Arc<Semaphore>,
+    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    events_tx: broadcast::Sender<JobProgressEvent>,
+}
+
+impl PipelineService {
+    pub fn new(
+        store: Arc<dyn StorePort>,
+        media: Arc<dyn MediaSourcePort>,
+        silence: Arc<dyn SilenceAnalyzerPort>,
+        compositor: Arc<dyn VideoCompositorPort>,
+        publisher: Arc<dyn YoutubePublisherPort>,
+    ) -> Self {
+        let settings = store.get_settings().unwrap_or_default();
+        let dl_permits = settings.max_concurrent_downloads.clamp(1, 8);
+        let render_permits = settings.max_concurrent_renders.clamp(1, 4);
+        let (events_tx, _) = broadcast::channel(256);
+
+        // Recover any orphaned active jobs left from a previous app close so they never stay stuck at 5%.
+        if let Ok(existing) = store.list_jobs() {
+            for mut j in existing {
+                if matches!(
+                    j.stage,
+                    JobStage::Queued
+                        | JobStage::Downloading
+                        | JobStage::AnalyzingSilence
+                        | JobStage::Rendering
+                        | JobStage::Uploading
+                ) {
+                    j.stage = JobStage::Cancelled;
+                    j.status_message = "توقفت المهمة عند إغلاق البرنامج — اضغط إعادة المحاولة".into();
+                    let _ = store.upsert_job(&j);
+                }
+            }
+        }
+        Self {
+            store,
+            media,
+            silence,
+            compositor,
+            publisher,
+            dl_sem: Arc::new(RwLock::new(Arc::new(Semaphore::new(dl_permits)))),
+            render_sem: Arc::new(Semaphore::new(render_permits)),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
+            events_tx,
+        }
+    }
+
+    pub fn set_max_concurrent_downloads(&self, n: usize) {
+        let permits = n.clamp(1, 8);
+        if let Ok(mut guard) = self.dl_sem.write() {
+            *guard = Arc::new(Semaphore::new(permits));
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<JobProgressEvent> {
+        self.events_tx.subscribe()
+    }
+
+    pub fn enqueue(&self, job: BulkJob) -> AppResult<BulkJob> {
+        self.store.upsert_job(&job)?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(job.id.clone(), cancel.clone());
+        self.emit(&job);
+
+        let svc = self.clone();
+        let job_id = job.id.clone();
+        tokio::spawn(async move {
+            svc.run_job(job_id, cancel).await;
+        });
+        Ok(job)
+    }
+
+    pub fn cancel_job(&self, job_id: &str) -> AppResult<()> {
+        if let Some(flag) = self
+            .cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(job_id)
+        {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if let Some(mut job) = self.store.get_job(job_id)?
+            && !matches!(job.stage, JobStage::Ready | JobStage::Done | JobStage::Failed)
+        {
+            job.stage = JobStage::Cancelled;
+            job.status_message = "تم الإلغاء".into();
+            self.store.upsert_job(&job)?;
+            self.emit(&job);
+        }
+        Ok(())
+    }
+
+    pub fn retry_job(&self, job_id: &str) -> AppResult<BulkJob> {
+        let mut job = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
+        job.stage = JobStage::Queued;
+        job.progress = 0.0;
+        job.error = None;
+        job.status_message = "في الطابور — جاري إعادة المحاولة...".into();
+        self.enqueue(job)
+    }
+
+    /// Upload a rendered job to YouTube, optionally deleting local temp & rendered files on confirmation.
+    pub async fn publish_job(&self, job_id: &str, req: PublishRequest) -> AppResult<UploadedVideo> {
+        let mut job = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
+        let out_path = job
+            .output_file_path
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .ok_or_else(|| DomainError::InvalidInput("Job output video is not ready on disk".into()))?;
+
+        let settings = self.store.get_settings()?;
+        let raw_acc = self
+            .store
+            .get_account(&req.account_id)?
+            .ok_or_else(|| DomainError::NotFound("YouTube account not found".into()))?;
+        let acc = self
+            .publisher
+            .refresh_if_needed(&settings.google_client_id, &settings.google_client_secret, &raw_acc)
+            .await?;
+        self.store.upsert_account(&acc)?;
+
+        job.stage = JobStage::Uploading;
+        job.progress = 0.05;
+        job.status_message = "Uploading to YouTube…".into();
+        self.store.upsert_job(&job)?;
+        self.emit(&job);
+
+        let svc = self.clone();
+        let jid = job.id.clone();
+        let uploaded = self
+            .publisher
+            .upload_video(
+                &acc,
+                &out_path,
+                &req,
+                Box::new(move |pct, msg| {
+                    svc.update_progress(&jid, JobStage::Uploading, pct, msg);
+                }),
+            )
+            .await;
+
+        match uploaded {
+            Ok(info) => {
+                if let Some(thumb_id) = req.thumbnail_asset_id.as_deref().filter(|s| !s.trim().is_empty())
+                    && let Ok(Some(asset)) = self.store.get_asset(thumb_id)
+                    && let Ok(bytes) = tokio::fs::read(&asset.file_path).await
+                {
+                    let mime = mime_guess::from_path(&asset.file_path)
+                        .first_or_octet_stream()
+                        .to_string();
+                    let _ = self.publisher.set_thumbnail(&acc, &info.video_id, bytes, &mime).await;
+                }
+                if req.delete_local_after_upload {
+                    if let Some(raw) = &job.raw_file_path {
+                        let _ = std::fs::remove_file(raw);
+                    }
+                    let _ = std::fs::remove_file(&out_path);
+                    job.raw_file_path = None;
+                    job.output_file_path = None;
+                }
+                job.stage = JobStage::Done;
+                job.progress = 1.0;
+                job.youtube_video_id = Some(info.video_id.clone());
+                job.youtube_url = Some(info.url.clone());
+                job.status_message = if req.delete_local_after_upload {
+                    "Uploaded to YouTube & cleaned up local files".into()
+                } else {
+                    "Uploaded to YouTube".into()
+                };
+                self.store.upsert_job(&job)?;
+                self.emit(&job);
+                Ok(info)
+            }
+            Err(e) => {
+                job.stage = JobStage::Ready;
+                job.error = Some(e.to_string());
+                job.status_message = format!("Upload failed: {e}");
+                self.store.upsert_job(&job)?;
+                self.emit(&job);
+                Err(e)
+            }
+        }
+    }
+
+    async fn run_job(&self, job_id: String, cancel: Arc<AtomicBool>) {
+        let res = self.execute_pipeline(&job_id, cancel.clone()).await;
+        self.cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&job_id);
+
+        if let Err(e) = res
+            && let Ok(Some(mut job)) = self.store.get_job(&job_id)
+        {
+            if cancel.load(Ordering::Relaxed) {
+                job.stage = JobStage::Cancelled;
+                job.status_message = "Cancelled".into();
+            } else {
+                job.stage = JobStage::Failed;
+                job.error = Some(e.to_string());
+                job.status_message = format!("Error: {e}");
+            }
+            let _ = self.store.upsert_job(&job);
+            self.emit(&job);
+        }
+    }
+
+    async fn execute_pipeline(&self, job_id: &str, cancel: Arc<AtomicBool>) -> AppResult<()> {
+        let mut job = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
+        let settings = self.store.get_settings()?;
+        let out_dir = PathBuf::from(&settings.output_dir);
+        let temp_dir = out_dir.join(".tmp");
+
+        // 1. Bounded concurrent partial download
+        let acq = {
+            let sem = self
+                .dl_sem
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let _permit = sem.acquire_owned().await.map_err(|_| DomainError::Tool("download semaphore closed".into()))?;
+            self.update_progress(job_id, JobStage::Downloading, 0.05, "جاري الاتصال بيوتيوب وبدء التحميل...".into());
+            let svc = self.clone();
+            let jid = job_id.to_string();
+            self.media
+                .download_section(
+                    SectionDownloadRequest {
+                        url: job.url.clone(),
+                        start_sec: job.start_sec,
+                        end_sec: job.end_sec,
+                        quality: job.quality,
+                        output_dir: temp_dir,
+                        cookies_file: (!settings.cookies_file.trim().is_empty()).then(|| settings.cookies_file.clone()),
+                    },
+                    cancel.clone(),
+                    Box::new(move |pct, msg| {
+                        svc.update_progress(&jid, JobStage::Downloading, pct * 0.40, msg);
+                    }),
+                )
+                .await?
+        };
+        let raw_path = acq.file_path.clone();
+
+        job.raw_file_path = Some(raw_path.to_string_lossy().into_owned());
+        self.store.upsert_job(&job)?;
+
+        let composition = if let Some(snap) = job.composition_snapshot.clone() {
+            Some(snap)
+        } else if let Some(tid) = &job.template_id {
+            self.store.get_latest_composition(tid)?
+        } else {
+            None
+        };
+
+        // 2. Independent silence policy: runs even when no visual template is selected.
+        let silence_cfg = composition
+            .as_ref()
+            .map(|c| c.silence.clone())
+            .unwrap_or_default();
+
+        let fallback_dur = if job.end_sec > job.start_sec {
+            job.end_sec - job.start_sec
+        } else {
+            1.0
+        };
+        let media_dur_sec = self.media.probe_duration(&raw_path).await.unwrap_or(fallback_dur);
+        let media_dur_us = (media_dur_sec * 1_000_000.0).round() as i64;
+
+        let speech_intervals: Option<Vec<crate::domain::edit_plan::TimeIntervalUs>> = if silence_cfg.enabled {
+            self.update_progress(job_id, JobStage::AnalyzingSilence, 0.45, "جاري تحليل وقص السكتات...".into());
+            match self.silence.analyze_kept_segments(&raw_path, &silence_cfg).await {
+                Ok(segs) => Some(
+                    segs.into_iter()
+                        .map(|s| crate::domain::edit_plan::TimeIntervalUs {
+                            start_us: (s.start_sec * 1_000_000.0).round() as i64,
+                            end_us: (s.end_sec * 1_000_000.0).round() as i64,
+                        })
+                        .collect(),
+                ),
+                Err(e) => {
+                    tracing::warn!("silence analysis skipped ({e}); keeping exact trimmed interval");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some(reason) = &acq.fallback_reason {
+            tracing::info!("job {job_id} acquisition fallback: {reason}");
+        }
+
+        let edit_plan = crate::domain::edit_plan::EditPlan::build(
+            acq.media_origin_us,
+            acq.requested_start_us,
+            acq.requested_end_us,
+            media_dur_us,
+            speech_intervals.as_deref(),
+        )?;
+        let kept_segments = Some(edit_plan.to_kept_segments());
+
+        // 3. Bounded single-pass FFmpeg render (silence cut + scale + rounded corners + bg + logos)
+        let safe_name = sanitize_filename(&job.title);
+        let final_out = out_dir.join(format!("{safe_name}-{}.mp4", &job.id[..8]));
+        let asset_paths: HashMap<String, PathBuf> = self
+            .store
+            .list_assets()?
+            .into_iter()
+            .map(|a| (a.id, PathBuf::from(a.file_path)))
+            .collect();
+
+        let rendered_path = {
+            let _permit = self
+                .render_sem
+                .acquire()
+                .await
+                .map_err(|_| DomainError::Tool("render semaphore closed".into()))?;
+            self.update_progress(job_id, JobStage::Rendering, 0.50, "Rendering single-pass composite…".into());
+            let svc = self.clone();
+            let jid = job_id.to_string();
+            self.compositor
+                .render_single_pass(
+                    RenderRequest {
+                        input_video: raw_path.clone(),
+                        output_video: final_out,
+                        template: None,
+                        composition,
+                        asset_paths,
+                        kept_segments,
+                        edit_plan: Some(edit_plan),
+                    },
+                    cancel.clone(),
+                    Box::new(move |pct, msg| {
+                        svc.update_progress(&jid, JobStage::Rendering, 0.50 + pct * 0.49, msg);
+                    }),
+                )
+                .await?
+        };
+
+        // Remove intermediate raw file immediately to keep disk footprint tiny.
+        let _ = std::fs::remove_file(&raw_path);
+
+        let final_dur = self.media.probe_duration(&rendered_path).await.ok();
+
+        if let Some(mut finished) = self.store.get_job(job_id)? {
+            finished.raw_file_path = None;
+            finished.output_file_path = Some(rendered_path.to_string_lossy().into_owned());
+            finished.stage = JobStage::Ready;
+            finished.progress = 1.0;
+            finished.status_message = match final_dur {
+                Some(d) => format!("Ready ({}) — preview or upload to YouTube", crate::domain::clip::fmt_time(d)),
+                None => "Ready to preview or upload to YouTube".into(),
+            };
+            self.store.upsert_job(&finished)?;
+            self.emit(&finished);
+        }
+        Ok(())
+    }
+
+    fn update_progress(&self, job_id: &str, stage: JobStage, progress: f32, msg: String) {
+        if let Ok(Some(mut job)) = self.store.get_job(job_id) {
+            job.stage = stage;
+            job.progress = progress.clamp(0.0, 1.0);
+            job.status_message = msg;
+            let _ = self.store.upsert_job(&job);
+            self.emit(&job);
+        }
+    }
+
+    fn emit(&self, job: &BulkJob) {
+        let _ = self.events_tx.send(JobProgressEvent {
+            job_id: job.id.clone(),
+            stage: job.stage,
+            progress: job.progress,
+            status_message: job.status_message.clone(),
+            output_file_path: job.output_file_path.clone(),
+            youtube_video_id: job.youtube_video_id.clone(),
+            youtube_url: job.youtube_url.clone(),
+            error: job.error.clone(),
+        });
+    }
+}
+
+fn sanitize_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "clip".into()
+    } else {
+        trimmed.chars().take(60).collect()
+    }
+}

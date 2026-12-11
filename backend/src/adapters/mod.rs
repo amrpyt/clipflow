@@ -1,0 +1,10 @@
+//! Concrete adapters implementing the domain ports.
+
+pub mod auto_editor;
+pub mod ffmpeg_compositor;
+pub mod hls;
+pub mod render_plan;
+pub mod sqlite_store;
+pub mod tool_locator;
+pub mod youtube_api;
+pub mod yt_dlp;

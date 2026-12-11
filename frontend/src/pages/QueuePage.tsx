@@ -1,0 +1,743 @@
+import React, { useEffect, useState } from "react";
+import {
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  Film,
+  ImagePlus,
+  Loader2,
+  PlayCircle,
+  RotateCcw,
+  Scissors,
+  Sparkles,
+  Trash2,
+  UploadCloud,
+  X,
+  XCircle,
+  Youtube,
+  Zap,
+} from "lucide-react";
+import { api } from "../api";
+import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
+
+interface Props {
+  jobs: BulkJob[];
+  accounts: PublicYoutubeAccount[];
+  onNotify: (msg: string) => void;
+  onConnectYoutube: () => void;
+  onRefresh: () => void;
+}
+
+const STAGE_LABEL: Record<JobStage, { text: string; cls: string }> = {
+  queued: { text: "في الطابور", cls: "bg-slate-100 text-slate-700" },
+  downloading: { text: "جاري التحميل", cls: "bg-sky-100 text-sky-800" },
+  analyzingSilence: { text: "قص السكتات", cls: "bg-amber-100 text-amber-800" },
+  rendering: { text: "تجهيز ورندر GPU", cls: "bg-violet-100 text-violet-800" },
+  ready: { text: "جاهز للنشر!", cls: "bg-emerald-100 text-emerald-800" },
+  uploading: { text: "جاري الرفع ليوتيوب", cls: "bg-indigo-100 text-indigo-800" },
+  done: { text: "تم النشر ✓", cls: "bg-emerald-600 text-white" },
+  failed: { text: "حصلت مشكلة", cls: "bg-rose-100 text-rose-800" },
+  cancelled: { text: "ملغي", cls: "bg-slate-100 text-slate-500" },
+};
+
+const PIPELINE_STEPS: { key: JobStage; label: string; icon: React.ReactNode }[] = [
+  { key: "downloading", label: "التحميل", icon: <Download className="h-3.5 w-3.5" /> },
+  { key: "analyzingSilence", label: "قص السكتات", icon: <Scissors className="h-3.5 w-3.5" /> },
+  { key: "rendering", label: "التمبلت والرندر", icon: <Film className="h-3.5 w-3.5" /> },
+  { key: "ready", label: "جاهز للنشر", icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
+];
+
+function stepIndex(stage: JobStage): number {
+  switch (stage) {
+    case "queued":
+      return -1;
+    case "downloading":
+      return 0;
+    case "analyzingSilence":
+      return 1;
+    case "rendering":
+      return 2;
+    case "ready":
+    case "uploading":
+    case "done":
+      return 3;
+    default:
+      return -1;
+  }
+}
+
+export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnectYoutube, onRefresh }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [publishTarget, setPublishTarget] = useState<BulkJob | null>(null);
+  const [previewJob, setPreviewJob] = useState<BulkJob | null>(null);
+  const [accountId, setAccountId] = useState(accounts[0]?.id ?? "");
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [tagsRaw, setTagsRaw] = useState("");
+  const [privacyStatus, setPrivacyStatus] = useState<"unlisted" | "private" | "public">("unlisted");
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleLocal, setScheduleLocal] = useState("");
+  const [dailyHour, setDailyHour] = useState("20:00");
+  const [thumbFile, setThumbFile] = useState<File | null>(null);
+  const [thumbPreview, setThumbPreview] = useState<string | null>(null);
+  const [deleteLocal, setDeleteLocal] = useState(true);
+  const [publishing, setPublishing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [transcriptModal, setTranscriptModal] = useState<{ title: string; text: string } | null>(null);
+  const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
+
+  const hasActive = jobs.some((j) =>
+    ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage),
+  );
+
+  // Live 1-second ticker for elapsed timer while any job is active
+  useEffect(() => {
+    if (!hasActive) return;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [hasActive]);
+
+  function computeNextSmartSlot(hhmm: string): string {
+    const [h, m] = hhmm.split(":").map((x) => Number(x) || 0);
+    const lastMs = Number(localStorage.getItem("clipflow_last_scheduled_ms") || "0");
+    const base = new Date(Math.max(Date.now(), lastMs));
+    const slot = new Date(base);
+    slot.setHours(h, m, 0, 0);
+    if (slot.getTime() <= Math.max(Date.now() + 5 * 60_000, lastMs)) {
+      slot.setDate(slot.getDate() + 1);
+    }
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${slot.getFullYear()}-${pad(slot.getMonth() + 1)}-${pad(slot.getDate())}T${pad(slot.getHours())}:${pad(slot.getMinutes())}`;
+  }
+
+  function openPublish(job: BulkJob) {
+    setPublishTarget(job);
+    setAccountId(accounts[0]?.id ?? "");
+    setTitle(job.title);
+    setDescription("");
+    setTagsRaw("");
+    setPrivacyStatus("unlisted");
+    setScheduleEnabled(false);
+    setScheduleLocal(computeNextSmartSlot(dailyHour));
+    setThumbFile(null);
+    if (thumbPreview) URL.revokeObjectURL(thumbPreview);
+    setThumbPreview(null);
+    setDeleteLocal(true);
+    setError(null);
+  }
+
+  async function handleCopySeoPrompt(job: BulkJob) {
+    const { prompt } = await api.buildSeoPrompt(
+      job.title,
+      `(فترة الكليب: ${fmtTime(job.startSec)} إلى ${fmtTime(job.endSec)})`,
+    );
+    await navigator.clipboard.writeText(prompt);
+    setCopiedId(job.id);
+    onNotify("تم نسخ برومبت العناوين والصور المصغرة!");
+    setTimeout(() => setCopiedId(null), 2500);
+  }
+
+  async function handlePublishSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!publishTarget) return;
+    const targetAccount = accountId || accounts[0]?.id;
+    if (!targetAccount) {
+      setError("اربط قناتك على يوتيوب الأول من الزرار فوق.");
+      return;
+    }
+    setPublishing(true);
+    setError(null);
+    try {
+      let publishAt: string | null = null;
+      let effectivePrivacy = privacyStatus;
+      if (scheduleEnabled && scheduleLocal) {
+        publishAt = new Date(scheduleLocal).toISOString();
+        effectivePrivacy = "private";
+      }
+      const tags = tagsRaw
+        .split(/[,،\n]/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+
+      let thumbnailAssetId: string | null = null;
+      if (thumbFile) {
+        const uploadedThumb = await api.uploadAsset("thumbnail", thumbFile);
+        thumbnailAssetId = uploadedThumb.id;
+      }
+
+      await api.publishJob(publishTarget.id, {
+        accountId: targetAccount,
+        title: title.trim() || publishTarget.title,
+        description,
+        tags,
+        privacyStatus: effectivePrivacy,
+        publishAt,
+        deleteLocalAfterUpload: deleteLocal,
+        thumbnailAssetId,
+      });
+      if (publishAt) {
+        localStorage.setItem("clipflow_last_scheduled_ms", String(new Date(publishAt).getTime()));
+      }
+      setPublishTarget(null);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "فشل الرفع لليوتيوب");
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function handleGetPublishedTranscript(job: BulkJob) {
+    const target = job.youtubeUrl || job.url;
+    setTranscriptLoadingId(job.id);
+    setError(null);
+    try {
+      const res = await api.fetchTranscript(target);
+      setTranscriptModal({
+        title: job.title,
+        text: res.text || "الترانسكريبت لسه بيتجهز على يوتيوب — جرب بعد دقايق.",
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذر جلب الترانسكريبت");
+    } finally {
+      setTranscriptLoadingId(null);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-4xl space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-xl font-extrabold text-slate-900">المهام والنشر ({jobs.length})</h2>
+          <p className="text-xs text-slate-500">
+            تابع التحميل وقص السكتات والرندر لحظة بلحظة.
+          </p>
+        </div>
+        {hasActive && (
+          <span className="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3.5 py-1.5 text-xs font-bold text-violet-700">
+            <span className="relative flex h-2.5 w-2.5">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-violet-500 opacity-75" />
+              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-violet-600" />
+            </span>
+            شغّال الآن لايف
+          </span>
+        )}
+      </div>
+
+      {error && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
+          {error}
+        </div>
+      )}
+
+      {jobs.length === 0 ? (
+        <div className="rounded-3xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-400 shadow-sm">
+          مفيش فيديوهات قيد التجهيز دلوقتي.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {jobs.map((job) => {
+            const badge = STAGE_LABEL[job.stage] ?? STAGE_LABEL.queued;
+            const pct = Math.round(Math.min(100, Math.max(0, job.progress * 100)));
+            const isActive = ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(
+              job.stage,
+            );
+            const curStep = stepIndex(job.stage);
+            const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(job.createdAt).getTime()) / 1000));
+
+            return (
+              <div
+                key={job.id}
+                className={`space-y-4 rounded-3xl border p-5 shadow-sm transition ${
+                  isActive
+                    ? "border-violet-200 bg-white ring-2 ring-violet-500/10"
+                    : job.stage === "ready" || job.stage === "done"
+                      ? "border-emerald-200 bg-white"
+                      : "border-slate-200 bg-white"
+                }`}
+              >
+                {/* Header row: Title + Big % + Action buttons */}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${badge.cls}`}
+                      >
+                        {isActive && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {badge.text}
+                      </span>
+                      <span dir="ltr" className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs text-slate-600">
+                        {job.startSec === 0 && job.endSec === 0
+                          ? "فيديو كامل"
+                          : `${fmtTime(job.startSec)} → ${fmtTime(job.endSec)}`}
+                      </span>
+                      {isActive && !Number.isNaN(elapsedSec) && (
+                        <span dir="ltr" className="font-mono text-xs text-slate-400">
+                          ⏱ {fmtTime(elapsedSec)}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900">{job.title}</h3>
+                    {job.compositionSnapshot && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
+                          قالب: {job.compositionSnapshot.name}
+                        </span>
+                        <span dir="ltr" className="font-mono text-[10px] text-slate-400">
+                          rev {job.compositionSnapshot.revisionId.slice(0, 8)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Big Live Percentage Pill */}
+                  <div className="flex items-center gap-2">
+                    <div
+                      className={`rounded-2xl px-3.5 py-1.5 text-center font-mono text-lg font-extrabold ${
+                        job.stage === "failed"
+                          ? "bg-rose-50 text-rose-600"
+                          : job.stage === "ready" || job.stage === "done"
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-violet-50 text-violet-700"
+                      }`}
+                    >
+                      {pct}%
+                    </div>
+
+                    {(job.stage === "failed" || job.stage === "cancelled") && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.retryJob(job.id);
+                          onNotify("جاري إعادة المحاولة...");
+                          onRefresh();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        إعادة المحاولة
+                      </button>
+                    )}
+
+                    {isActive && (
+                      <button
+                        type="button"
+                        onClick={() => api.cancelJob(job.id)}
+                        aria-label="إلغاء"
+                        title="إلغاء المهمة"
+                        className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-amber-50 hover:text-amber-600"
+                      >
+                        <XCircle className="h-4 w-4" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteJob(job.id);
+                        onRefresh();
+                      }}
+                      aria-label="حذف"
+                      title="حذف المهمة"
+                      className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Animated Shimmer Progress Bar + Live Telemetry */}
+                <div className="space-y-2">
+                  <div className="relative h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className={`relative h-full rounded-full transition-all duration-500 ${
+                        job.stage === "failed"
+                          ? "bg-rose-500"
+                          : job.stage === "done" || job.stage === "ready"
+                            ? "bg-gradient-to-l from-emerald-500 to-teal-500"
+                            : "bg-gradient-to-l from-violet-600 via-indigo-500 to-sky-500"
+                      }`}
+                      style={{ width: `${Math.max(isActive ? 6 : 0, pct)}%` }}
+                    >
+                      {(job.stage === "failed" || job.stage === "cancelled") && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.retryJob(job.id);
+                          onNotify("جاري إعادة المحاولة...");
+                          onRefresh();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        إعادة المحاولة
+                      </button>
+                    )}
+
+                    {isActive && (
+                        <div className="animate-shimmer absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent" />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Live Status Message */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+                      {isActive && <Zap className="h-3.5 w-3.5 text-amber-500" />}
+                      {job.statusMessage}
+                    </span>
+                    {job.error && <span className="font-semibold text-rose-600">{job.error}</span>}
+                  </div>
+                </div>
+
+                {/* 4-Stage Visual Pipeline Stepper */}
+                {job.stage !== "cancelled" && job.stage !== "failed" && (
+                  <div className="grid grid-cols-4 gap-2 rounded-2xl border border-slate-100 bg-slate-50/80 p-2.5">
+                    {PIPELINE_STEPS.map((st, idx) => {
+                      const done = curStep > idx || job.stage === "ready" || job.stage === "done";
+                      const active = curStep === idx && isActive;
+                      return (
+                        <div
+                          key={st.key}
+                          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[11px] font-bold transition ${
+                            done
+                              ? "bg-emerald-50 text-emerald-700"
+                              : active
+                                ? "bg-violet-600 text-white shadow-sm"
+                                : "text-slate-400"
+                          }`}
+                        >
+                          {done ? <Check className="h-3.5 w-3.5" /> : active ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : st.icon}
+                          <span className="truncate">{st.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Action Buttons when Ready / Published */}
+                {(job.stage === "ready" || job.stage === "done" || job.youtubeUrl) && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    {job.stage === "ready" && job.outputFilePath && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewJob(job)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                      >
+                        <PlayCircle className="h-4 w-4 text-violet-600" />
+                        معاينة الفيديو
+                      </button>
+                    )}
+
+                    {(job.stage === "ready" || job.stage === "done") && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopySeoPrompt(job)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-bold text-violet-700 hover:bg-violet-100"
+                      >
+                        {copiedId === job.id ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+                        {copiedId === job.id ? "تم النسخ!" : "برومبت العناوين والصور"}
+                      </button>
+                    )}
+
+                    {job.stage === "ready" && (
+                      <button
+                        type="button"
+                        onClick={() => openPublish(job)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
+                      >
+                        <UploadCloud className="h-4 w-4" />
+                        انشر على يوتيوب
+                      </button>
+                    )}
+
+                    {job.youtubeUrl && (
+                      <>
+                        <a
+                          href={job.youtubeUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
+                        >
+                          <ExternalLink className="h-4 w-4" />
+                          افتح على يوتيوب
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleGetPublishedTranscript(job)}
+                          disabled={transcriptLoadingId === job.id}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          {transcriptLoadingId === job.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <FileText className="h-4 w-4" />
+                          )}
+                          الترانسكريبت
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Clean Publish Modal */}
+      {publishTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">النشر على قناتك</h3>
+              <button
+                type="button"
+                onClick={() => setPublishTarget(null)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {accounts.length === 0 ? (
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-5 text-center">
+                <p className="text-sm font-medium text-slate-700">اربط قناتك على يوتيوب الأول بضغطة واحدة:</p>
+                <button
+                  type="button"
+                  onClick={onConnectYoutube}
+                  className="inline-flex items-center gap-2 rounded-full bg-red-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-red-700"
+                >
+                  <Youtube className="h-4 w-4" />
+                  تسجيل الدخول بحساب جوجل
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handlePublishSubmit} className="space-y-3 text-xs">
+                {accounts.length > 1 && (
+                  <select
+                    value={accountId || accounts[0].id}
+                    onChange={(e) => setAccountId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                  >
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.channelTitle}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="عنوان الفيديو"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-slate-900"
+                />
+
+                <textarea
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="الوصف (اختياري — الصق وصف ChatGPT / Gemini هنا)"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-slate-900"
+                />
+
+                <input
+                  type="text"
+                  value={tagsRaw}
+                  onChange={(e) => setTagsRaw(e.target.value)}
+                  placeholder="التاجز مفصولة بفواصل (اختياري)"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-slate-900"
+                />
+
+                <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-2.5">
+                  {thumbPreview ? (
+                    <img src={thumbPreview} alt="Thumbnail" className="h-12 w-20 rounded-lg border border-slate-200 object-cover" />
+                  ) : (
+                    <div className="flex h-12 w-20 items-center justify-center rounded-lg bg-slate-200/70 text-slate-400">
+                      <ImagePlus className="h-5 w-5" />
+                    </div>
+                  )}
+                  <div className="flex-1">
+                    <p className="font-semibold text-slate-700">الصورة المصغرة (اختياري)</p>
+                    <p className="text-[11px] text-slate-500">تترفع تلقائياً مع الفيديو على يوتيوب</p>
+                  </div>
+                  <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100">
+                    اختيار صورة
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] ?? null;
+                        setThumbFile(f);
+                        if (thumbPreview) URL.revokeObjectURL(thumbPreview);
+                        setThumbPreview(f ? URL.createObjectURL(f) : null);
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <select
+                    value={privacyStatus}
+                    disabled={scheduleEnabled}
+                    onChange={(e) => setPrivacyStatus(e.target.value as "unlisted" | "private" | "public")}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 disabled:opacity-50"
+                  >
+                    <option value="unlisted">غير مدرج (Unlisted)</option>
+                    <option value="private">خاص (Private)</option>
+                    <option value="public">عام (Public)</option>
+                  </select>
+
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={scheduleEnabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setScheduleEnabled(checked);
+                        if (checked && !scheduleLocal) setScheduleLocal(computeNextSmartSlot(dailyHour));
+                      }}
+                      className="h-4 w-4 accent-violet-600"
+                    />
+                    جدولة ذكية يومياً
+                  </label>
+                </div>
+
+                {scheduleEnabled && (
+                  <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/60 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 font-semibold text-violet-800">
+                        <CalendarClock className="h-3.5 w-3.5" />
+                        ساعة النشر اليومية
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="time"
+                          value={dailyHour}
+                          onChange={(e) => {
+                            setDailyHour(e.target.value);
+                            setScheduleLocal(computeNextSmartSlot(e.target.value));
+                          }}
+                          className="rounded-lg border border-violet-300 bg-white px-2 py-1 font-mono text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setScheduleLocal(computeNextSmartSlot(dailyHour))}
+                          className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
+                        >
+                          أقرب يوم فاضي
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="datetime-local"
+                      required
+                      value={scheduleLocal}
+                      onChange={(e) => setScheduleLocal(e.target.value)}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                    />
+                  </div>
+                )}
+
+                <label className="flex cursor-pointer items-center gap-2 text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={deleteLocal}
+                    onChange={(e) => setDeleteLocal(e.target.checked)}
+                    className="h-4 w-4 accent-emerald-600"
+                  />
+                  امسح الفيديو من اللابتوب تلقائياً بعد اكتمال الرفع لتوفير المساحة
+                </label>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setPublishTarget(null)}
+                    className="rounded-xl border border-slate-300 px-4 py-2 text-slate-700 hover:bg-slate-100"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={publishing}
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
+                    رفع الآن
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* In-App Video Player Preview Modal */}
+      {previewJob && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-3xl space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="truncate text-sm font-bold text-slate-900">معاينة: {previewJob.title}</h3>
+              <button
+                type="button"
+                onClick={() => setPreviewJob(null)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <video
+              controls
+              autoPlay
+              src={api.jobVideoUrl(previewJob.id)}
+              className="aspect-video w-full rounded-2xl bg-black"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Transcript Viewer Modal */}
+      {transcriptModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-2xl space-y-3 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="truncate text-sm font-bold text-slate-900">{transcriptModal.title}</h3>
+              <button
+                type="button"
+                onClick={() => setTranscriptModal(null)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <textarea
+              readOnly
+              rows={12}
+              value={transcriptModal.text}
+              className="w-full rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => navigator.clipboard.writeText(transcriptModal.text)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
+              >
+                <Copy className="h-3.5 w-3.5" /> نسخ النص
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

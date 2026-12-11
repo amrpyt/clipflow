@@ -1,0 +1,278 @@
+export type QualityPreset = "mp41080" | "mp4720" | "mp4480" | "best";
+
+export interface ToolsStatus {
+  ytDlp: string | null;
+  ffmpeg: string | null;
+  ffprobe: string | null;
+  autoEditor: string | null;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  encoder: string;
+  encoderLabel: string;
+  tools: ToolsStatus;
+}
+
+export interface AppSettings {
+  cookiesFile: string;
+  outputDir: string;
+  maxConcurrentDownloads: number;
+  maxConcurrentRenders: number;
+  googleClientId: string;
+  googleClientSecret: string;
+}
+
+export interface TranscriptSegment {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface VideoMetadata {
+  url: string;
+  videoId: string;
+  title: string;
+  channel: string;
+  durationSec: number;
+  thumbnailUrl: string | null;
+  streamUrl: string | null;
+}
+
+export interface ParsedClipRange {
+  url?: string | null;
+  title: string;
+  startSec: number;
+  endSec: number;
+}
+
+export interface LogoOverlay {
+  assetId: string;
+  xPct: number;
+  yPct: number;
+  widthPct: number;
+  opacity: number;
+}
+
+export type BackgroundSpec =
+  | { kind: "solidColor"; hex: string }
+  | { kind: "imageAsset"; assetId: string }
+  | { kind: "blurredVideo"; sigma: number };
+
+export interface FrameStyle {
+  scalePct: number;
+  cornerRadiusPx: number;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+export interface SilenceConfig {
+  enabled: boolean;
+  thresholdDb: number;
+  marginBefore: number;
+  marginAfter: number;
+  minCut: number;
+  minClip: number;
+}
+
+export interface VideoTemplate {
+  id: string;
+  name: string;
+  frame: FrameStyle;
+  background: BackgroundSpec;
+  logos: LogoOverlay[];
+  silence: SilenceConfig;
+  normalizeAudio?: boolean;
+  createdAt: string;
+}
+
+// ─── CompositionDocument v2 ─────────────────────────────────────────────────
+
+export interface RationalFps {
+  num: number;
+  den: number;
+}
+
+export type CanvasBackground =
+  | { kind: "solid"; color: string }
+  | { kind: "image"; assetId: string }
+  | { kind: "blurredSource"; sigma: number };
+
+export interface CanvasSpec {
+  width: number;
+  height: number;
+  fpsMode: "source" | "fixed" | string;
+  fixedFps?: RationalFps | null;
+  background: CanvasBackground;
+}
+
+export interface CropRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface LayerTransform {
+  x: number;
+  y: number;
+  width: number;
+  height?: number | null;
+  anchorX: number;
+  anchorY: number;
+  rotationDeg: number;
+  flipH: boolean;
+  flipV: boolean;
+  fit: "contain" | "cover" | "fill" | string;
+}
+
+export interface BorderStyle {
+  widthPx: number;
+  color: string;
+}
+
+export interface SourceVideoLayer {
+  kind: "sourceVideo";
+  id: string;
+  visible: boolean;
+  locked: boolean;
+  crop: CropRect;
+  transform: LayerTransform;
+  opacity: number;
+  cornerRadius: number;
+  border?: BorderStyle | null;
+}
+
+export interface ImageLayer {
+  kind: "image";
+  id: string;
+  assetId: string;
+  visible: boolean;
+  locked: boolean;
+  transform: LayerTransform;
+  /** Canonical opacity in 0.0..=1.0 (0.0 = invisible, 0.5 = 50%, 1.0 = 100%). */
+  opacity: number;
+}
+
+export type LayerSpec = SourceVideoLayer | ImageLayer;
+
+export interface AudioPolicy {
+  normalize: boolean;
+  gainDb: number;
+  mute: boolean;
+}
+
+export interface ExportPolicy {
+  codec: string;
+  resolutionMode: string;
+  allowUpscale: boolean;
+  qualityMode: string;
+}
+
+export interface CaptionStyle {
+  enabled: boolean;
+  fontSize: number;
+  textColor: string;
+  bgColor: string;
+  bgOpacity: number;
+  positionY: number;
+  maxCharsPerLine: number;
+  rtl: boolean;
+  sampleText: string;
+}
+
+export interface CompositionDocument {
+  schemaVersion: number;
+  templateId: string;
+  revisionId: string;
+  name: string;
+  canvas: CanvasSpec;
+  layers: LayerSpec[];
+  audioPolicy: AudioPolicy;
+  silence: SilenceConfig;
+  exportPolicy: ExportPolicy;
+  captions?: CaptionStyle;
+  createdAt: string;
+}
+
+export interface ChannelBinding {
+  channelKey: string;
+  templateId: string;
+  updatedAt: string;
+}
+
+export interface MediaAsset {
+  id: string;
+  name: string;
+  kind: "logo" | "background" | string;
+  filePath: string;
+  createdAt: string;
+}
+
+export type JobStage =
+  | "queued"
+  | "downloading"
+  | "analyzingSilence"
+  | "rendering"
+  | "ready"
+  | "uploading"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+export interface BulkJob {
+  id: string;
+  url: string;
+  title: string;
+  startSec: number;
+  endSec: number;
+  quality: QualityPreset;
+  templateId: string | null;
+  compositionSnapshot?: CompositionDocument | null;
+  stage: JobStage;
+  progress: number;
+  statusMessage: string;
+  rawFilePath: string | null;
+  outputFilePath: string | null;
+  youtubeVideoId: string | null;
+  youtubeUrl: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface JobProgressEvent {
+  jobId: string;
+  stage: JobStage;
+  progress: number;
+  statusMessage: string;
+  outputFilePath: string | null;
+  youtubeVideoId: string | null;
+  youtubeUrl: string | null;
+  error: string | null;
+}
+
+export interface PublicYoutubeAccount {
+  id: string;
+  channelId: string;
+  channelTitle: string;
+}
+
+export interface PublishRequest {
+  accountId: string;
+  title: string;
+  description: string;
+  tags: string[];
+  privacyStatus: "unlisted" | "private" | "public";
+  publishAt: string | null;
+  deleteLocalAfterUpload: boolean;
+  thumbnailAssetId?: string | null;
+}
+
+export function fmtTime(secs: number): string {
+  const total = Math.max(0, Math.floor(secs));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}

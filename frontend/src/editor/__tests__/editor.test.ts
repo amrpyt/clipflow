@@ -1,0 +1,157 @@
+import { describe, expect, test } from "bun:test";
+import {
+  canvasToViewport,
+  clampCrop,
+  layerRectInCanvas,
+  opacityToPct,
+  pctToOpacity,
+  snapToGuides,
+  viewportDeltaToNormalized,
+} from "../geometry";
+import {
+  createDefaultComposition,
+  createInitialEditorState,
+  editorReducer,
+} from "../editorState";
+
+describe("editor geometry", () => {
+  test("maps canvas coordinates to viewport and back at arbitrary zoom", () => {
+    const rect = canvasToViewport(
+      { x: 0.5, y: 0.5, width: 0.5, height: 0.5, anchorX: 0.5, anchorY: 0.5 },
+      1920,
+      1080,
+      960,
+      540,
+    );
+    expect(rect.left).toBeCloseTo(240, 3);
+    expect(rect.top).toBeCloseTo(135, 3);
+    expect(rect.width).toBeCloseTo(480, 3);
+    expect(rect.height).toBeCloseTo(270, 3);
+
+    const delta = viewportDeltaToNormalized(96, -54, 960, 540);
+    expect(delta.dx).toBeCloseTo(0.1, 4);
+    expect(delta.dy).toBeCloseTo(-0.1, 4);
+  });
+
+  test("preserves top-left anchor (0,0) vs center anchor (0.5,0.5)", () => {
+    const topLeft = layerRectInCanvas(
+      { x: 0.05, y: 0.1, width: 0.2, height: 0.15, anchorX: 0, anchorY: 0 },
+      1000,
+      1000,
+    );
+    expect(topLeft.left).toBeCloseTo(50, 3);
+    expect(topLeft.top).toBeCloseTo(100, 3);
+  });
+
+  test("clamps crop so left+right <= 0.95 and top+bottom <= 0.95", () => {
+    const c = clampCrop({ left: 0.6, top: -0.2, right: 0.6, bottom: 0.99 });
+    expect(c.left + c.right).toBeLessThanOrEqual(0.9501);
+    expect(c.top).toBe(0);
+    expect(c.top + c.bottom).toBeLessThanOrEqual(0.9501);
+  });
+
+  test("snaps near center and safe-area guides within threshold", () => {
+    const snapped = snapToGuides(0.506, 0.494, 0.015);
+    expect(snapped.x).toBe(0.5);
+    expect(snapped.y).toBe(0.5);
+    expect(snapped.guidesX).toContain(0.5);
+    expect(snapped.guidesY).toContain(0.5);
+
+    const unsnapped = snapToGuides(0.32, 0.77, 0.015);
+    expect(unsnapped.x).toBeCloseTo(0.32, 4);
+    expect(unsnapped.guidesX.length).toBe(0);
+  });
+
+  test("converts exact 0-100% opacity without clamping 0% upward", () => {
+    expect(pctToOpacity(0)).toBe(0);
+    expect(pctToOpacity(50)).toBe(0.5);
+    expect(pctToOpacity(100)).toBe(1);
+    expect(pctToOpacity(-10)).toBe(0);
+    expect(pctToOpacity(150)).toBe(1);
+
+    expect(opacityToPct(0)).toBe(0);
+    expect(opacityToPct(0.5)).toBe(50);
+    expect(opacityToPct(1)).toBe(100);
+  });
+});
+
+describe("editor command-history state", () => {
+  test("batches continuous drag into a single undo step and supports redo", () => {
+    const doc = createDefaultComposition("قالب اختبار");
+    let state = createInitialEditorState(doc);
+    const srcId = doc.layers[0].id;
+
+    state = editorReducer(state, { type: "BEGIN_INTERACTION" });
+    state = editorReducer(state, {
+      type: "UPDATE_LAYER_TRANSIENT",
+      layerId: srcId,
+      patch: { transform: { ...doc.layers[0].transform, x: 0.55 } },
+    });
+    state = editorReducer(state, {
+      type: "UPDATE_LAYER_TRANSIENT",
+      layerId: srcId,
+      patch: { transform: { ...doc.layers[0].transform, x: 0.62 } },
+    });
+    state = editorReducer(state, { type: "COMMIT_INTERACTION" });
+
+    expect(state.doc.layers[0].transform.x).toBeCloseTo(0.62, 4);
+    expect(state.past.length).toBe(1);
+    expect(state.dirty).toBe(true);
+
+    // One undo reverts the whole drag
+    state = editorReducer(state, { type: "UNDO" });
+    expect(state.doc.layers[0].transform.x).toBeCloseTo(0.5, 4);
+    expect(state.past.length).toBe(0);
+    expect(state.future.length).toBe(1);
+
+    // Redo restores 0.62
+    state = editorReducer(state, { type: "REDO" });
+    expect(state.doc.layers[0].transform.x).toBeCloseTo(0.62, 4);
+  });
+
+  test("adds logo layers with exact 0% and 50% opacity, respects locked guard, and reorders", () => {
+    const doc = createDefaultComposition("اختبار لوجو");
+    let state = createInitialEditorState(doc);
+
+    state = editorReducer(state, { type: "ADD_IMAGE_LAYER", assetId: "asset-a", opacity: 0.5 });
+    state = editorReducer(state, { type: "ADD_IMAGE_LAYER", assetId: "asset-b", opacity: 0.0 });
+    expect(state.doc.layers.length).toBe(3);
+
+    const logoA = state.doc.layers[1];
+    const logoB = state.doc.layers[2];
+    expect(logoA.opacity).toBe(0.5);
+    expect(logoB.opacity).toBe(0);
+
+    // Lock logoA and verify transform edit is blocked
+    state = editorReducer(state, { type: "UPDATE_LAYER", layerId: logoA.id, patch: { locked: true } });
+    const beforeX = state.doc.layers[1].transform.x;
+    state = editorReducer(state, {
+      type: "UPDATE_LAYER",
+      layerId: logoA.id,
+      patch: { transform: { ...logoA.transform, x: 0.9 } },
+    });
+    expect(state.doc.layers[1].transform.x).toBe(beforeX);
+
+    // Reorder logoB down by 1 (swap with logoA)
+    state = editorReducer(state, { type: "REORDER_LAYER", layerId: logoB.id, direction: "down" });
+    expect(state.doc.layers[1].id).toBe(logoB.id);
+    expect(state.doc.layers[2].id).toBe(logoA.id);
+  });
+
+  test("updates Arabic captions state and supports undo/redo", () => {
+    const doc = createDefaultComposition("قالب ترجمة");
+    let state = createInitialEditorState(doc);
+    expect(state.doc.captions?.enabled).toBe(false);
+
+    state = editorReducer(state, {
+      type: "UPDATE_CAPTIONS",
+      patch: { enabled: true, sampleText: "أهلاً بكم في كليب فلو", fontSize: 54 },
+    });
+    expect(state.doc.captions?.enabled).toBe(true);
+    expect(state.doc.captions?.sampleText).toBe("أهلاً بكم في كليب فلو");
+    expect(state.doc.captions?.fontSize).toBe(54);
+
+    state = editorReducer(state, { type: "UNDO" });
+    expect(state.doc.captions?.enabled).toBe(false);
+  });
+});

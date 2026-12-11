@@ -1,0 +1,436 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Clapperboard,
+  FolderOpen,
+  Layers,
+  Loader2,
+  Palette,
+  Settings,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+  Youtube,
+  Zap,
+} from "lucide-react";
+import { api } from "./api";
+import { DiscoverPage } from "./pages/DiscoverPage";
+import { QueuePage } from "./pages/QueuePage";
+import { TemplateStudioPage } from "./pages/TemplateStudioPage";
+import type {
+  AppSettings,
+  BulkJob,
+  ChannelBinding,
+  CompositionDocument,
+  MediaAsset,
+  PublicYoutubeAccount,
+} from "./types";
+
+type Tab = "discover" | "templates" | "queue";
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>("discover");
+  const [compositions, setCompositions] = useState<CompositionDocument[]>([]);
+  const [bindings, setBindings] = useState<ChannelBinding[]>([]);
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [jobs, setJobs] = useState<BulkJob[]>([]);
+  const [accounts, setAccounts] = useState<PublicYoutubeAccount[]>([]);
+
+  // Minimal Settings Modal (only Output Folder, Cookies, Connected Channels)
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    const [c, b, a, j, acc, st] = await Promise.allSettled([
+      api.listCompositions(),
+      api.listBindings(),
+      api.listAssets(),
+      api.listJobs(),
+      api.listAccounts(),
+      api.getSettings(),
+    ]);
+    if (c.status === "fulfilled") setCompositions(c.value);
+    if (b.status === "fulfilled") setBindings(b.value);
+    if (a.status === "fulfilled") setAssets(a.value);
+    if (j.status === "fulfilled") setJobs(j.value);
+    if (acc.status === "fulfilled") setAccounts(acc.value);
+    if (st.status === "fulfilled") setSettings(st.value);
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    const unsub = api.subscribeJobEvents((ev) => {
+      setJobs((prev) => {
+        const idx = prev.findIndex((j) => j.id === ev.jobId);
+        if (idx === -1) {
+          api.listJobs().then(setJobs).catch(() => {});
+          return prev;
+        }
+        const next = [...prev];
+        next[idx] = {
+          ...next[idx],
+          stage: ev.stage,
+          progress: ev.progress,
+          statusMessage: ev.statusMessage,
+          outputFilePath: ev.outputFilePath ?? next[idx].outputFilePath,
+          youtubeVideoId: ev.youtubeVideoId ?? next[idx].youtubeVideoId,
+          youtubeUrl: ev.youtubeUrl ?? next[idx].youtubeUrl,
+          error: ev.error,
+        };
+        if (ev.stage === "ready" && prev[idx].stage !== "ready") {
+          notify(`جاهز للنشر: ${next[idx].title}`);
+        }
+        return next;
+      });
+    });
+    return unsub;
+  }, [notify]);
+
+  async function handleConnectYoutube() {
+    setConnecting(true);
+    try {
+      const { url } = await api.getYoutubeAuthUrl();
+      window.open(url, "_blank", "width=560,height=700");
+      // Poll accounts briefly so the UI updates automatically after Google sign-in
+      const deadline = Date.now() + 90_000;
+      const beforeCount = accounts.length;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 2500));
+        const fresh = await api.listAccounts().catch(() => accounts);
+        if (fresh.length > beforeCount) {
+          setAccounts(fresh);
+          break;
+        }
+      }
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  const activeJobs = jobs.filter((j) =>
+    ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage),
+  );
+  const activeJobsCount = activeJobs.length;
+  const leadActivePct =
+    activeJobs.length > 0 ? Math.round(Math.min(100, Math.max(0, activeJobs[0].progress * 100))) : 0;
+
+  useEffect(() => {
+    if (activeJobs.length > 0) {
+      document.title = `(${leadActivePct}%) ClipFlow`;
+    } else if (jobs.some((j) => j.stage === "ready")) {
+      document.title = "✓ جاهز للنشر — ClipFlow";
+    } else {
+      document.title = "ClipFlow — YouTube Clipping & Automation Studio";
+    }
+  }, [activeJobs.length, leadActivePct, jobs]);
+
+  const navItems: { id: Tab; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: "discover", label: "الكليبس", icon: <Sparkles className="h-4 w-4" /> },
+    { id: "templates", label: "شكل الفيديو", icon: <Palette className="h-4 w-4" /> },
+    {
+      id: "queue",
+      label: "المهام والنشر",
+      icon: <Layers className="h-4 w-4" />,
+      badge: activeJobsCount || jobs.length || undefined,
+    },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm">
+              <Clapperboard className="h-5 w-5" />
+            </div>
+            <span className="text-lg font-bold tracking-tight text-slate-900">ClipFlow</span>
+          </div>
+
+          {/* 3 Simple Tabs */}
+          <nav className="flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100/80 p-1">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium transition ${
+                  tab === item.id
+                    ? "bg-white text-violet-700 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${
+                      tab === item.id ? "bg-violet-100 text-violet-700" : "bg-slate-200 text-slate-700"
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+
+          {/* Right: Live Active Pill + 1-click YouTube Channel Connect + Minimal Settings gear */}
+          <div className="flex items-center gap-2">
+            {activeJobsCount > 0 && tab !== "queue" && (
+              <button
+                type="button"
+                onClick={() => setTab("queue")}
+                className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-700 hover:bg-violet-100"
+              >
+                <Zap className="h-3.5 w-3.5 animate-pulse text-amber-500" />
+                <span>{leadActivePct}%</span>
+              </button>
+            )}
+            {accounts.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                <span className="max-w-[140px] truncate">{accounts[0].channelTitle}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleConnectYoutube}
+                disabled={connecting}
+                className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-red-700 disabled:opacity-60"
+              >
+                {connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Youtube className="h-4 w-4" />}
+                ربط قناتي
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsMsg(null);
+                setSettingsOpen(true);
+              }}
+              aria-label="الإعدادات"
+              className="rounded-full border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-4 py-6">
+        {tab === "discover" && (
+          <DiscoverPage
+            compositions={compositions}
+            bindings={bindings}
+            onNotify={notify}
+            onRefreshBindings={() => api.listBindings().then(setBindings).catch(() => {})}
+            onJobsQueued={() => {
+              api.listJobs().then(setJobs).catch(() => {});
+              notify("تمت الإضافة للطابور — جاري التجهيز الآن!");
+              setTab("queue");
+            }}
+          />
+        )}
+        {tab === "templates" && (
+          <TemplateStudioPage compositions={compositions} assets={assets} onNotify={notify} onRefresh={loadAll} />
+        )}
+        {tab === "queue" && (
+          <QueuePage
+            jobs={jobs}
+            accounts={accounts}
+            onNotify={notify}
+            onConnectYoutube={handleConnectYoutube}
+            onRefresh={() => api.listJobs().then(setJobs).catch(() => {})}
+          />
+        )}
+      </main>
+
+      {toast && (
+        <div className="fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
+          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* Clean Minimal Settings Modal */}
+      {settingsOpen && settings && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">الحساب والإعدادات السريعة</h2>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                aria-label="إغلاق"
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {settingsMsg && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                {settingsMsg}
+              </div>
+            )}
+
+            {/* Connected YouTube Channels */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">قنوات اليوتيوب المربوطة</p>
+              {accounts.length === 0 ? (
+                <p className="text-xs text-slate-500">مفيش قناة مربوطة لسه.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {accounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                    >
+                      <span className="font-semibold text-slate-800">{acc.channelTitle}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteAccount(acc.id);
+                          setAccounts((prev) => prev.filter((a) => a.id !== acc.id));
+                        }}
+                        className="text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleConnectYoutube}
+                disabled={connecting}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Youtube className="h-4 w-4" />}
+                ربط قناة يوتيوب بحساب جوجل
+              </button>
+            </div>
+
+            {/* Output Folder */}
+            <div className="space-y-1.5 border-t border-slate-100 pt-4">
+              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
+                مكان حفظ الفيديوهات على الجهاز
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={settings.outputDir}
+                  onChange={(e) => setSettings({ ...settings, outputDir: e.target.value })}
+                  className="flex-1 rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-800"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const saved = await api.saveSettings(settings);
+                    setSettings(saved);
+                    setSettingsMsg("تم حفظ مجلد الفيديوهات.");
+                  }}
+                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800"
+                >
+                  حفظ
+                </button>
+              </div>
+            </div>
+
+            {/* Parallel Download Speed */}
+            <div className="space-y-2 border-t border-slate-100 pt-4">
+              <p className="text-xs font-semibold text-slate-700">سرعة التحميل المتوازي (عدد الفيديوهات سوا)</p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    [2, "2 (هادي)"],
+                    [3, "3 (موصى به)"],
+                    [5, "5 (سريع)"],
+                  ] as const
+                ).map(([n, label]) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={async () => {
+                      const next = { ...settings, maxConcurrentDownloads: n };
+                      const saved = await api.saveSettings(next);
+                      setSettings(saved);
+                      setSettingsMsg(`تم ضبط التحميل المتوازي على ${n} فيديوهات في نفس الوقت.`);
+                    }}
+                    className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                      settings.maxConcurrentDownloads === n
+                        ? "border-violet-400 bg-violet-50 text-violet-700"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* YouTube Cookies */}
+            <div className="space-y-2 border-t border-slate-100 pt-4">
+              <p className="text-xs font-semibold text-slate-700">
+                كوكيز يوتيوب {settings.cookiesFile ? "(مفعّل ✓)" : "(مطلوب لو يوتيوب طلب تأكيد)"}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await api.autoImportCookies();
+                    if (res.found && res.settings) {
+                      setSettings(res.settings);
+                      setSettingsMsg("تم سحب كوكيز يوتيوب تلقائياً من Downloads!");
+                    } else {
+                      setSettingsMsg("افتح يوتيوب في Chrome واضغط Export من إضافة Get cookies.txt LOCALLY أولاً.");
+                    }
+                  }}
+                  className="flex-1 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-600"
+                >
+                  سحب تلقائي من Downloads
+                </button>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                  <Upload className="h-3.5 w-3.5" />
+                  اختيار ملف
+                  <input
+                    type="file"
+                    accept=".txt"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const updated = await api.uploadCookies(f);
+                      setSettings(updated);
+                      setSettingsMsg("تم حفظ ملف الكوكيز بنجاح!");
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
