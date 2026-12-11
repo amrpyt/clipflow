@@ -454,57 +454,87 @@ impl VideoCompositorPort for FfmpegCompositor {
                 crate::domain::composition::CompositionDocument::neutral()
             };
 
-            // Detect real source FPS via ffprobe so 60fps videos stay 60fps.
-            let source_fps = ffprobe
+            // Detect real source FPS via ffprobe and lock to clean integer CFR (e.g. 29/30/60) so VFR livestreams never drift.
+            let raw_fps = ffprobe
                 .as_deref()
                 .and_then(|fp| probe_video_fps(fp, &req.input_video))
                 .unwrap_or(30.0);
+            let source_fps = raw_fps.round().clamp(24.0, 60.0);
             let probe = crate::adapters::render_plan::SourceProbe {
                 fps: crate::domain::edit_plan::RationalFps {
-                    num: (source_fps * 1000.0).round() as u32,
-                    den: 1000,
+                    num: source_fps as u32,
+                    den: 1,
                 },
                 has_audio: true,
             };
 
-            let effective_kept = req
+            // Quantize kept segments to exact integer frame boundaries so video & audio durations match to <1ms.
+            let raw_kept = req
                 .edit_plan
                 .as_ref()
                 .map(crate::domain::edit_plan::EditPlan::to_kept_segments)
                 .or(req.kept_segments);
+            let effective_kept = raw_kept.map(|segs| {
+                segs.into_iter()
+                    .filter_map(|s| {
+                        let q_start = (s.start_sec.max(0.0) * source_fps).round() / source_fps;
+                        let q_end = (s.end_sec.max(0.0) * source_fps).round() / source_fps;
+                        (q_end > q_start + (0.5 / source_fps)).then_some(KeptSegment {
+                            start_sec: q_start,
+                            end_sec: q_end,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            });
 
             let expected_secs: f64 = effective_kept
                 .as_ref()
                 .map(|segs| segs.iter().map(|s| (s.end_sec - s.start_sec).max(0.0)).sum())
                 .unwrap_or(0.0);
 
-            // Write O(1) RAM concat demuxer manifest for audio silence cuts.
+            // Extract uncompressed PCM WAV before audio concat so `inpoint`/`outpoint` is 100% sample-accurate
+            // (zero keyframe seek-back, zero echo/repeated speech, O(1) RAM even for 1000+ silence cuts!).
+            let mut extra_temp_wav: Option<PathBuf> = None;
             let audio_manifest = if let Some(segs) = effective_kept.as_deref()
                 && !segs.is_empty()
             {
+                let wav_path = std::env::temp_dir().join(format!("clipflow-pcm-{}.wav", uuid::Uuid::new_v4()));
+                let wav_ok = bg_command(&ffmpeg)
+                    .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+                    .arg(&req.input_video)
+                    .args(["-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"])
+                    .arg(&wav_path)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                let audio_src_path = if wav_ok && wav_path.is_file() {
+                    extra_temp_wav = Some(wav_path.clone());
+                    wav_path
+                } else {
+                    let _ = std::fs::remove_file(&wav_path);
+                    req.input_video.clone()
+                };
                 let p = std::env::temp_dir().join(format!("clipflow-aconcat-{}.txt", uuid::Uuid::new_v4()));
-                std::fs::write(&p, build_concat_audio_manifest(&req.input_video, segs))?;
+                std::fs::write(&p, build_concat_audio_manifest(&audio_src_path, segs))?;
                 Some(p)
             } else {
                 None
             };
 
-            let effective_plan = req.edit_plan.or_else(|| {
-                effective_kept.as_ref().map(|segs| crate::domain::edit_plan::EditPlan {
-                    media_origin_us: 0,
-                    trim_start_us: 0,
-                    trim_end_us: (expected_secs * 1_000_000.0).round() as i64,
-                    kept_intervals: segs
-                        .iter()
-                        .map(|s| crate::domain::edit_plan::TimeIntervalUs {
-                            start_us: (s.start_sec * 1_000_000.0).round() as i64,
-                            end_us: (s.end_sec * 1_000_000.0).round() as i64,
-                        })
-                        .collect(),
-                })
+            let effective_plan = effective_kept.as_ref().map(|segs| crate::domain::edit_plan::EditPlan {
+                media_origin_us: 0,
+                trim_start_us: 0,
+                trim_end_us: (expected_secs * 1_000_000.0).round() as i64,
+                kept_intervals: segs
+                    .iter()
+                    .map(|s| crate::domain::edit_plan::TimeIntervalUs {
+                        start_us: (s.start_sec * 1_000_000.0).round() as i64,
+                        end_us: (s.end_sec * 1_000_000.0).round() as i64,
+                    })
+                    .collect(),
             });
 
-            let built = crate::adapters::render_plan::compile_render_plan(
+            let mut built = crate::adapters::render_plan::compile_render_plan(
                 &doc,
                 &probe,
                 effective_plan.as_ref(),
@@ -512,6 +542,9 @@ impl VideoCompositorPort for FfmpegCompositor {
                 false,
                 audio_manifest,
             )?;
+            if let Some(wav) = extra_temp_wav {
+                built.temp_files.push(wav);
+            }
             let script_path = std::env::temp_dir().join(format!("clipflow-render-{}.ffscript", uuid::Uuid::new_v4()));
             std::fs::write(&script_path, &built.script)?;
 

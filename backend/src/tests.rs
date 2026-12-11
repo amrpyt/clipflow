@@ -493,7 +493,7 @@ async fn render_plan_pixel_verifies_logo_opacity_0_25_50_75_100_and_transparent_
 
     let mut assets = HashMap::new();
     assets.insert("logo_red".into(), logo_path);
-    let compositor = FfmpegCompositor::new(tools);
+    let compositor = FfmpegCompositor::new(tools.clone());
 
     let mut measured_red = Vec::new();
     for &op in &[0.0f32, 0.25, 0.50, 0.75, 1.0] {
@@ -827,7 +827,7 @@ async fn captions_retime_ass_rtl_burnin_and_ffmpeg_waveform_extraction() {
         .unwrap();
     assert!(gen_out.status.success());
 
-    let compositor = FfmpegCompositor::new(tools);
+    let compositor = FfmpegCompositor::new(tools.clone());
     let peaks = compositor.extract_waveform_peaks(&wav_mp4, 40).await.unwrap();
     assert_eq!(peaks.len(), 40);
     let first_half_max = peaks[0..18].iter().copied().fold(0.0f32, f32::max);
@@ -1061,4 +1061,88 @@ https://cdn.example.com/seg1.ts
     assert_eq!(parsed.init_map_url.as_deref(), Some("https://cdn.example.com/init.seg"));
     assert_eq!(parsed.segments.len(), 2);
     assert_eq!(parsed.segments[1].start_us, 5_138_000);
+}
+
+#[tokio::test]
+async fn silence_cut_long_gop_has_zero_echo_and_tight_av_sync() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+    use crate::adapters::tool_locator::ToolPaths;
+    use crate::ports::compositor::{RenderRequest, VideoCompositorPort};
+    use crate::ports::silence::KeptSegment;
+
+    let tools = ToolPaths::discover();
+    let (Some(ffmpeg), Some(ffprobe)) = (&tools.ffmpeg, &tools.ffprobe) else {
+        return;
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let input_mp4 = dir.path().join("long_gop_8s.mp4");
+    let output_mp4 = dir.path().join("synced_4s.mp4");
+
+    // 8-second video with 5-second keyframe interval (-g 150 at 30fps) — the exact long-GOP pattern of YouTube livestreams!
+    let gen_out = tokio::process::Command::new(ffmpeg)
+        .args([
+            "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=8",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "150", "-keyint_min", "150", "-sc_threshold", "0",
+            "-c:a", "aac",
+            input_mp4.to_str().unwrap(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(gen_out.status.success());
+
+    // Keep 4 non-keyframe segments of 1.0s each -> exact expected output = 4.00s for BOTH video and audio!
+    let kept = vec![
+        KeptSegment { start_sec: 0.5, end_sec: 1.5 },
+        KeptSegment { start_sec: 2.5, end_sec: 3.5 },
+        KeptSegment { start_sec: 4.5, end_sec: 5.5 },
+        KeptSegment { start_sec: 6.5, end_sec: 7.5 },
+    ];
+
+    let compositor = FfmpegCompositor::new(tools.clone());
+    compositor
+        .render_single_pass(
+            RenderRequest {
+                input_video: input_mp4,
+                output_video: output_mp4.clone(),
+                template: None,
+                composition: None,
+                asset_paths: std::collections::HashMap::new(),
+                kept_segments: Some(kept),
+                edit_plan: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            Box::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+
+    // Probe video and audio stream durations independently via ffprobe
+    let probe_stream = |sel: &str| -> f64 {
+        let out = std::process::Command::new(ffprobe)
+            .args([
+                "-v", "error", "-select_streams", sel,
+                "-show_entries", "stream=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+            ])
+            .arg(&output_mp4)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().unwrap()
+    };
+    let v_dur = probe_stream("v:0");
+    let a_dur = probe_stream("a:0");
+
+    // Must be ~4.00s (ZERO keyframe seek-back / ZERO repeated echo!) AND |v_dur - a_dur| < 50ms!
+    assert!((3.85..=4.15).contains(&v_dur), "video duration drifted: {v_dur:.3}s");
+    assert!((3.85..=4.15).contains(&a_dur), "audio duration had keyframe seek-back/echo: {a_dur:.3}s");
+    assert!(
+        (v_dur - a_dur).abs() < 0.05,
+        "A/V desync exceeded 50ms: video={v_dur:.3}s audio={a_dur:.3}s"
+    );
 }

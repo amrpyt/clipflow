@@ -174,10 +174,8 @@ impl MediaSourcePort for YtDlpAdapter {
         let req_end_us = (req.end_sec.max(0.0) * 1_000_000.0).round() as i64;
         let mut fallback_reason: Option<String> = None;
 
-        // Hardened RFC 8216 VOD MPEG-TS fast-path with exact origin tracking & structured cancellation.
-        if req_end_us > req_start_us
-            && let Some(ff) = ffmpeg_bin.as_deref()
-        {
+        // Hardened Dual-Stream Parallel HLS fast-path (works for BOTH clipped sections AND full videos!).
+        if let Some(ff) = ffmpeg_bin.as_deref() {
             match try_parallel_hls_download(&bin, ff, &req, cancel.clone(), on_progress.clone()).await {
                 Ok(Ok(acq)) => return Ok(acq),
                 Ok(Err(reason)) => {
@@ -414,7 +412,12 @@ async fn try_parallel_hls_download(
         Ok(p) => p,
         Err(reason) => return Ok(Err(reason.to_string())),
     };
-    let (v_selected, media_origin_us) = select_overlapping_segments(&v_parsed.segments, req_start_us, req_end_us);
+    let (v_selected, media_origin_us) = if req_end_us > req_start_us {
+        select_overlapping_segments(&v_parsed.segments, req_start_us, req_end_us)
+    } else {
+        let origin = v_parsed.segments.first().map(|s| s.start_us).unwrap_or(0);
+        (v_parsed.segments.clone(), origin)
+    };
     if v_selected.is_empty() {
         return Ok(Err("requested interval outside HLS playlist duration".into()));
     }
@@ -430,7 +433,11 @@ async fn try_parallel_hls_download(
             Ok(p) => p,
             Err(reason) => return Ok(Err(format!("audio {reason}"))),
         };
-        let (a_selected, _) = select_overlapping_segments(&a_parsed.segments, req_start_us, req_end_us);
+        let (a_selected, _) = if req_end_us > req_start_us {
+            select_overlapping_segments(&a_parsed.segments, req_start_us, req_end_us)
+        } else {
+            (a_parsed.segments.clone(), 0)
+        };
         if a_selected.is_empty() {
             return Ok(Err("requested interval outside audio HLS duration".into()));
         }
@@ -451,19 +458,8 @@ async fn try_parallel_hls_download(
         None => None,
     };
 
-    let v_seg_paths = match download_segments_to_dir(&v_selected, &v_dir, cancel.clone(), on_progress.clone()).await {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&work_dir);
-            if cancel.load(Ordering::Relaxed) {
-                return Err(e);
-            }
-            return Ok(Err(e.to_string()));
-        }
-    };
-    let v_m3u8 = write_local_m3u8(&v_dir, "video.m3u8", v_init.as_deref(), &v_selected, &v_seg_paths)?;
-
-    let a_m3u8 = if let Some((a_init_url, a_selected)) = audio_plan {
+    // Download video and audio segments CONCURRENTLY so dual-stream takes the same time as single-stream!
+    let (v_seg_paths, a_m3u8) = if let Some((a_init_url, a_selected)) = audio_plan {
         std::fs::create_dir_all(&a_dir)?;
         let a_init = match &a_init_url {
             Some(u) => match download_init_map(u, &a_dir.join("init.seg")).await {
@@ -476,8 +472,13 @@ async fn try_parallel_hls_download(
             None => None,
         };
         let noop_cb: Arc<dyn Fn(f32, String) + Send + Sync> = Arc::new(|_, _| {});
-        let a_seg_paths = match download_segments_to_dir(&a_selected, &a_dir, cancel.clone(), noop_cb).await {
-            Ok(p) => p,
+        let v_fut = download_segments_to_dir(&v_selected, &v_dir, cancel.clone(), on_progress.clone());
+        let a_fut = download_segments_to_dir(&a_selected, &a_dir, cancel.clone(), noop_cb);
+        match tokio::try_join!(v_fut, a_fut) {
+            Ok((vp, ap)) => {
+                let am = write_local_m3u8(&a_dir, "audio.m3u8", a_init.as_deref(), &a_selected, &ap)?;
+                (vp, Some(am))
+            }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&work_dir);
                 if cancel.load(Ordering::Relaxed) {
@@ -485,11 +486,20 @@ async fn try_parallel_hls_download(
                 }
                 return Ok(Err(e.to_string()));
             }
-        };
-        Some(write_local_m3u8(&a_dir, "audio.m3u8", a_init.as_deref(), &a_selected, &a_seg_paths)?)
+        }
     } else {
-        None
+        match download_segments_to_dir(&v_selected, &v_dir, cancel.clone(), on_progress.clone()).await {
+            Ok(vp) => (vp, None),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&work_dir);
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+                return Ok(Err(e.to_string()));
+            }
+        }
     };
+    let v_m3u8 = write_local_m3u8(&v_dir, "video.m3u8", v_init.as_deref(), &v_selected, &v_seg_paths)?;
 
     std::fs::create_dir_all(&req.output_dir)?;
     let out_mp4 = req.output_dir.join(format!("raw-{}.mp4", uuid::Uuid::new_v4()));
@@ -544,7 +554,7 @@ pub fn build_download_args(
         "--newline".into(),
         "--progress".into(),
         "-N".into(),
-        "4".into(),
+        "16".into(),
         "--retries".into(),
         "10".into(),
         "--fragment-retries".into(),

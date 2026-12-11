@@ -64,12 +64,18 @@ pub fn compile_render_plan(
         && let Some(segs) = kept.as_deref()
         && !segs.is_empty()
     {
+        let half_frame = 0.5 / fps.max(10.0);
         let expr = segs
             .iter()
-            .map(|s| format!("between(t,{:.4},{:.4})", s.start_sec.max(0.0), s.end_sec.max(s.start_sec + 0.01)))
+            .map(|s| {
+                let a = s.start_sec.max(0.0);
+                let b = (s.end_sec - half_frame).max(a + 0.001);
+                format!("between(t,{a:.4},{b:.4})")
+            })
             .collect::<Vec<_>>()
             .join("+");
-        filters.push(format!("[0:v]select='{expr}',setpts=N/FRAME_RATE/TB[v_cut]"));
+        // Normalize VFR/dropped-frame livestreams to exact CFR BEFORE `select` so video stays locked to PCM audio.
+        filters.push(format!("[0:v]fps={fps:.2},select='{expr}',setpts=N/({fps:.2}*TB)[v_cut]"));
 
         let audio_src = if !probe.has_audio || doc.audio_policy.mute {
             None
