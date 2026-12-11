@@ -101,18 +101,6 @@ export default function App() {
     }
   }
 
-  async function handleChangeMaxDownloads(n: number) {
-    if (!settings) return;
-    const next = { ...settings, maxConcurrentDownloads: n };
-    setSettings(next);
-    try {
-      await api.saveSettings(next);
-      notify(`تم ضبط التحميل المتوازي على ${n} فيديوهات معاً`);
-    } catch {
-      // ignore
-    }
-  }
-
   // Poll first-run auto-bootstrapper only if tools are not ready yet
   useEffect(() => {
     let active = true;
@@ -412,13 +400,11 @@ export default function App() {
           <DiscoverPage
             compositions={compositions}
             bindings={bindings}
-            maxConcurrentDownloads={settings?.maxConcurrentDownloads ?? 3}
-            onChangeMaxDownloads={handleChangeMaxDownloads}
             onNotify={notify}
             onRefreshBindings={() => api.listBindings().then(setBindings).catch(() => {})}
             onJobsQueued={() => {
               api.listJobs().then(setJobs).catch(() => {});
-              notify("تمت الإضافة للطابور — جاري التحميل والتجهيز بالتوازي!");
+              notify("تمت الإضافة للطابور — جاري التحميل والتجهيز!");
               setTab("queue");
             }}
           />

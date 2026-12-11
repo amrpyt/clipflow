@@ -23,7 +23,10 @@ impl SqliteStore {
         }
         let conn = Connection::open(db_path).map_err(|e| DomainError::Storage(e.to_string()))?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS templates (id TEXT PRIMARY KEY, json TEXT NOT NULL);
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS templates (id TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS assets    (id TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS jobs      (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS accounts  (id TEXT PRIMARY KEY, json TEXT NOT NULL);

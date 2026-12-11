@@ -166,7 +166,7 @@ impl MediaSourcePort for YtDlpAdapter {
         on_progress: Box<dyn Fn(f32, String) + Send + Sync>,
     ) -> AppResult<AcquisitionResult> {
         let bin = self.yt_dlp()?.to_path_buf();
-        let ffmpeg_bin = self.tools.ffmpeg.clone();
+        let ffmpeg_bin = self.ffmpeg().ok();
         let ffmpeg_dir = ffmpeg_bin.as_ref().and_then(|p| p.parent().map(PathBuf::from));
         let on_progress: Arc<dyn Fn(f32, String) + Send + Sync> = Arc::from(on_progress);
 

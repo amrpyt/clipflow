@@ -21,17 +21,16 @@ use crate::ports::silence::KeptSegment;
 #[derive(Clone)]
 pub struct FfmpegCompositor {
     tools: ToolPaths,
-    encoder: HwEncoder,
+    encoder: Arc<std::sync::RwLock<Option<HwEncoder>>>,
 }
 
 impl FfmpegCompositor {
     pub fn new(tools: ToolPaths) -> Self {
-        let encoder = tools
-            .ffmpeg
-            .as_deref()
-            .map(probe_best_encoder)
-            .unwrap_or(HwEncoder::CpuX264);
-        Self { tools, encoder }
+        let initial = tools.ffmpeg.as_deref().map(probe_best_encoder);
+        Self {
+            tools,
+            encoder: Arc::new(std::sync::RwLock::new(initial)),
+        }
     }
 
     fn ffmpeg(&self) -> AppResult<PathBuf> {
@@ -40,6 +39,23 @@ impl FfmpegCompositor {
             .clone()
             .or_else(|| find_tool("ffmpeg"))
             .ok_or_else(|| DomainError::Tool("ffmpeg.exe not found yet — wait for first-run setup".into()))
+    }
+
+    /// Lazily probe GPU encoder once `ffmpeg.exe` becomes available (e.g., right after first-run auto-bootstrap).
+    fn resolve_encoder(&self) -> HwEncoder {
+        if let Ok(guard) = self.encoder.read()
+            && let Some(enc) = *guard
+        {
+            return enc;
+        }
+        if let Ok(ff) = self.ffmpeg() {
+            let detected = probe_best_encoder(&ff);
+            if let Ok(mut guard) = self.encoder.write() {
+                *guard = Some(detected);
+            }
+            return detected;
+        }
+        HwEncoder::CpuX264
     }
 }
 
@@ -360,7 +376,7 @@ fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<f64> {
 #[async_trait]
 impl VideoCompositorPort for FfmpegCompositor {
     fn detected_encoder(&self) -> HwEncoder {
-        self.encoder
+        self.resolve_encoder()
     }
 
     async fn render_preview_frame(
@@ -422,8 +438,8 @@ impl VideoCompositorPort for FfmpegCompositor {
         on_progress: Box<dyn Fn(f32, String) + Send + Sync>,
     ) -> AppResult<PathBuf> {
         let ffmpeg = self.ffmpeg()?.to_path_buf();
-        let ffprobe = self.tools.ffprobe.clone();
-        let encoder = self.encoder;
+        let ffprobe = self.tools.ffprobe.clone().or_else(|| find_tool("ffprobe"));
+        let encoder = self.resolve_encoder();
 
         tokio::task::spawn_blocking(move || {
             if let Some(parent) = req.output_video.parent() {

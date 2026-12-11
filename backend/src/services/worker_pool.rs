@@ -158,7 +158,7 @@ impl PipelineService {
 
         job.stage = JobStage::Uploading;
         job.progress = 0.05;
-        job.status_message = "Uploading to YouTube…".into();
+        job.status_message = "جاري الرفع على يوتيوب...".into();
         self.store.upsert_job(&job)?;
         self.emit(&job);
 
@@ -200,9 +200,9 @@ impl PipelineService {
                 job.youtube_video_id = Some(info.video_id.clone());
                 job.youtube_url = Some(info.url.clone());
                 job.status_message = if req.delete_local_after_upload {
-                    "Uploaded to YouTube & cleaned up local files".into()
+                    "تم الرفع على يوتيوب وتنظيف الملفات المؤقتة".into()
                 } else {
-                    "Uploaded to YouTube".into()
+                    "تم الرفع على يوتيوب بنجاح".into()
                 };
                 self.store.upsert_job(&job)?;
                 self.emit(&job);
@@ -231,11 +231,11 @@ impl PipelineService {
         {
             if cancel.load(Ordering::Relaxed) {
                 job.stage = JobStage::Cancelled;
-                job.status_message = "Cancelled".into();
+                job.status_message = "تم الإلغاء".into();
             } else {
                 job.stage = JobStage::Failed;
                 job.error = Some(e.to_string());
-                job.status_message = format!("Error: {e}");
+                job.status_message = format!("حدث خطأ: {e}");
             }
             let _ = self.store.upsert_job(&job);
             self.emit(&job);
@@ -250,6 +250,8 @@ impl PipelineService {
         let settings = self.store.get_settings()?;
         let out_dir = PathBuf::from(&settings.output_dir);
         let temp_dir = out_dir.join(".tmp");
+        std::fs::create_dir_all(&out_dir)?;
+        std::fs::create_dir_all(&temp_dir)?;
 
         // 1. Bounded concurrent partial download
         let acq = {
@@ -355,7 +357,7 @@ impl PipelineService {
                 .acquire()
                 .await
                 .map_err(|_| DomainError::Tool("render semaphore closed".into()))?;
-            self.update_progress(job_id, JobStage::Rendering, 0.50, "Rendering single-pass composite…".into());
+            self.update_progress(job_id, JobStage::Rendering, 0.50, "جاري تجهيز ورندر الفيديو...".into());
             let svc = self.clone();
             let jid = job_id.to_string();
             self.compositor
@@ -388,8 +390,8 @@ impl PipelineService {
             finished.stage = JobStage::Ready;
             finished.progress = 1.0;
             finished.status_message = match final_dur {
-                Some(d) => format!("Ready ({}) — preview or upload to YouTube", crate::domain::clip::fmt_time(d)),
-                None => "Ready to preview or upload to YouTube".into(),
+                Some(d) => format!("جاهز للمعاينة والنشر ({})", crate::domain::clip::fmt_time(d)),
+                None => "جاهز للمعاينة والنشر".into(),
             };
             self.store.upsert_job(&finished)?;
             self.emit(&finished);

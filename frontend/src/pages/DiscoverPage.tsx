@@ -1,18 +1,19 @@
 import React, { useEffect, useState } from "react";
 import {
   Check,
-  ChevronDown,
-  ChevronUp,
   ClipboardPaste,
-  Copy,
+  CopyPlus,
   FileText,
-  Layers,
+  Film,
   Loader2,
+  Play,
   Plus,
+  Scissors,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
-  Zap,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { Timeline, peaksFromTranscript } from "../editor/Timeline";
@@ -20,7 +21,6 @@ import {
   fmtTime,
   type ChannelBinding,
   type CompositionDocument,
-  type ParsedClipRange,
   type QualityPreset,
   type TranscriptSegment,
   type VideoMetadata,
@@ -29,47 +29,73 @@ import {
 interface Props {
   compositions: CompositionDocument[];
   bindings: ChannelBinding[];
-  maxConcurrentDownloads: number;
-  onChangeMaxDownloads: (n: number) => void;
   onNotify: (msg: string) => void;
   onRefreshBindings: () => void;
   onJobsQueued: () => void;
 }
 
-const URL_EXTRACT_RE = /https?:\/\/[^\s|]+/;
+interface ClipRow {
+  id: string;
+  url: string;
+  mode: "range" | "full";
+  fromText: string;
+  toText: string;
+  title: string;
+  /** Optional analyzed metadata/transcript attached to this card when user opens Timeline. */
+  analyzing?: boolean;
+  meta?: VideoMetadata | null;
+  segments?: TranscriptSegment[];
+  timelineOpen?: boolean;
+}
+
+function makeRow(url = ""): ClipRow {
+  return {
+    id: `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    url,
+    mode: "range",
+    fromText: "",
+    toText: "",
+    title: "",
+  };
+}
+
+/** Parse `MM:SS` or `HH:MM:SS` (supporting Arabic/Persian digits too) into seconds. */
+function parseTimeInput(raw: string): number | null {
+  const normalized = raw
+    .trim()
+    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
+  if (!normalized) return null;
+  const parts = normalized.split(":").map((p) => Number(p.trim()));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
 
 export const DiscoverPage: React.FC<Props> = ({
   compositions,
   bindings,
-  maxConcurrentDownloads,
-  onChangeMaxDownloads,
   onNotify,
   onRefreshBindings,
   onJobsQueued,
 }) => {
-  const [inputText, setInputText] = useState("");
-  const [clips, setClips] = useState<ParsedClipRange[]>([]);
+  const [rows, setRows] = useState<ClipRow[]>(() => [makeRow()]);
   const [quality, setQuality] = useState<QualityPreset>("mp41080");
   const [templateId, setTemplateId] = useState<string>(compositions[0]?.templateId ?? "");
   const [resolvedReason, setResolvedReason] = useState<string | null>(null);
   const [enqueuing, setEnqueuing] = useState(false);
 
-  // Optional single-video inspection (Transcript + Interactive Timeline + AI Prompt)
-  const [analyzing, setAnalyzing] = useState(false);
-  const [meta, setMeta] = useState<VideoMetadata | null>(null);
-  const [segments, setSegments] = useState<TranscriptSegment[]>([]);
-  const [showTranscript, setShowTranscript] = useState(false);
-  const [trimStart, setTrimStart] = useState(0);
-  const [trimEnd, setTrimEnd] = useState(60);
-  const [goal, setGoal] = useState("أقوى المكالمات والمقاطع المثيرة التي تجيب مشاهدات عالية");
-  const [copiedPrompt, setCopiedPrompt] = useState(false);
-  const [copiedTranscript, setCopiedTranscript] = useState(false);
+  // Secondary quiet modal: Paste ready timestamps from ChatGPT / Gemini
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
 
-  // YouTube bot-check recovery
-  const [uploadingCookies, setUploadingCookies] = useState(false);
-  const [watchingDownloads, setWatchingDownloads] = useState(false);
+  // Friendly error + 1-click YouTube cookies recovery
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [uploadingCookies, setUploadingCookies] = useState(false);
+  const [watchingDownloads, setWatchingDownloads] = useState(false);
+  const [copiedPromptRowId, setCopiedPromptRowId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!templateId && compositions.length > 0) {
@@ -77,103 +103,174 @@ export const DiscoverPage: React.FC<Props> = ({
     }
   }, [compositions, templateId]);
 
-  // Auto-select bound template when channel is detected
+  // Auto-select bound template when any inspected card detects a channel
+  const firstChannel = rows.find((r) => r.meta?.channel)?.meta?.channel?.trim();
   useEffect(() => {
-    const ch = meta?.channel?.trim();
-    if (!ch) return;
-    const match = bindings.find((b) => b.channelKey.toLowerCase() === ch.toLowerCase());
+    if (!firstChannel) return;
+    const match = bindings.find((b) => b.channelKey.toLowerCase() === firstChannel.toLowerCase());
     if (match && compositions.some((c) => c.templateId === match.templateId)) {
       setTemplateId(match.templateId);
-      setResolvedReason(`مربوط تلقائياً بقناة «${ch}»`);
+      setResolvedReason(`مربوط تلقائياً بقناة «${firstChannel}»`);
     }
-  }, [meta?.channel, bindings, compositions]);
+  }, [firstChannel, bindings, compositions]);
 
-  const firstDetectedUrl = inputText.match(URL_EXTRACT_RE)?.[0] ?? meta?.url ?? "";
   const isBotCheck = Boolean(error && /confirm you.?re not a bot|cookies|sign in/i.test(error));
 
-  async function runAnalyze(target: string) {
-    if (!target.trim()) return;
-    setError(null);
-    setSuccessMsg(null);
-    setAnalyzing(true);
-    try {
-      const res = await api.analyzeVideo(target.trim());
-      setMeta(res.metadata);
-      setSegments(res.transcript);
-      setTrimStart(0);
-      setTrimEnd(Math.max(10, Math.min(res.metadata.durationSec || 60, 120)));
-      onNotify("تم جلب الفيديو والتايم لاين والترانسكريبت!");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذر قراءة الفيديو");
-    } finally {
-      setAnalyzing(false);
-    }
+  function updateRow(id: string, patch: Partial<ClipRow>) {
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   }
 
-  async function handleAddToQueueList() {
-    const raw = inputText.trim();
-    if (!raw) return;
-    setError(null);
-    const { clips: parsed } = await api.parseBulk(raw);
-    if (parsed.length === 0) {
-      setError("الصق لينك يوتيوب واحد أو أكتر (كل لينك في سطر)، أو توقيتات مثل: 10:15 - 24:30 | عنوان الكليب");
-      return;
-    }
-    // Attach analyzed video URL to any timestamp-only entries
-    const enriched = parsed.map((c) => ({
-      ...c,
-      url: c.url || meta?.url || null,
-    }));
-    setClips((prev) => [...prev, ...enriched]);
-    setInputText("");
-    onNotify(`تمت إضافة ${enriched.length} ${enriched.length === 1 ? "فيديو/كليب" : "فيديوهات/كليبس"} للقائمة!`);
+  function addNewVideoRow() {
+    setRows((prev) => [...prev, makeRow()]);
   }
 
-  async function handleQuickPaste() {
+  function addClipFromSameVideo(source: ClipRow) {
+    setRows((prev) => {
+      const idx = prev.findIndex((r) => r.id === source.id);
+      const clone: ClipRow = {
+        ...makeRow(source.url),
+        meta: source.meta ?? null,
+        segments: source.segments,
+      };
+      const next = [...prev];
+      next.splice(idx + 1, 0, clone);
+      return next;
+    });
+    onNotify("تم فتح خانة جديدة بنفس رابط الفيديو — اكتب التوقيت الجديد بس!");
+  }
+
+  function removeRow(id: string) {
+    setRows((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.id !== id)));
+  }
+
+  async function pasteIntoRow(id: string) {
     try {
-      const clip = await navigator.clipboard.readText();
-      if (clip) {
-        setInputText((prev) => (prev.trim() ? `${prev.trim()}\n${clip.trim()}` : clip.trim()));
-      }
+      const text = (await navigator.clipboard.readText()).trim();
+      if (text) updateRow(id, { url: text });
     } catch {
-      // clipboard permission denied
+      // clipboard denied
     }
   }
 
-  async function handleEnqueueAll() {
-    // Auto-parse anything still typed in the box if user clicks Start directly!
-    let list = [...clips];
-    if (inputText.trim()) {
-      const { clips: parsed } = await api.parseBulk(inputText.trim());
-      if (parsed.length > 0) {
-        list = [...list, ...parsed.map((c) => ({ ...c, url: c.url || meta?.url || null }))];
-      }
-    }
-    if (list.length === 0) {
-      setError("الصق لينك فيديو واحد أو أكتر الأول.");
+  async function openRowTimeline(row: ClipRow) {
+    if (!row.url.trim()) {
+      setError("الصق رابط الفيديو الأول عشان نفتح التايم لاين بتاعه.");
       return;
     }
-    const missingUrl = list.some((c) => !(c.url || meta?.url));
-    if (missingUrl) {
-      setError("فيه توقيت بدون لينك فيديو — الصق لينك الفيديو مع التوقيت أو اعمل استخراج للفيديو الأول.");
+    if (row.meta) {
+      updateRow(row.id, { timelineOpen: !row.timelineOpen });
+      return;
+    }
+    setError(null);
+    updateRow(row.id, { analyzing: true });
+    try {
+      const res = await api.analyzeVideo(row.url.trim());
+      const defaultEnd = Math.max(10, Math.min(res.metadata.durationSec || 60, 120));
+      updateRow(row.id, {
+        analyzing: false,
+        meta: res.metadata,
+        segments: res.transcript,
+        timelineOpen: true,
+        fromText: row.fromText || fmtTime(0),
+        toText: row.toText || fmtTime(defaultEnd),
+      });
+    } catch (err) {
+      updateRow(row.id, { analyzing: false });
+      setError(err instanceof Error ? err.message : "تعذر قراءة بيانات الفيديو");
+    }
+  }
+
+  async function handleCopyRowPrompt(row: ClipRow) {
+    if (!row.meta) return;
+    const { prompt } = await api.buildClipPrompt(
+      row.meta.title,
+      "أقوى المقاطع والمكالمات التي تجيب مشاهدات عالية",
+      row.segments ?? [],
+    );
+    await navigator.clipboard.writeText(prompt);
+    setCopiedPromptRowId(row.id);
+    onNotify("تم نسخ البرومبت + الترانسكريبت! الصقه في ChatGPT أو Gemini");
+    setTimeout(() => setCopiedPromptRowId(null), 2500);
+  }
+
+  async function handleImportBulkText() {
+    if (!importText.trim()) return;
+    const { clips: parsed } = await api.parseBulk(importText.trim());
+    if (parsed.length === 0) {
+      setError("لم يتم التعرف على توقيتات أو روابط في النص الملصوق.");
+      return;
+    }
+    const fallbackUrl = rows.find((r) => r.url.trim())?.url.trim() ?? "";
+    const importedRows: ClipRow[] = parsed.map((c) => ({
+      id: makeRow().id,
+      url: c.url || fallbackUrl,
+      mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
+      fromText: c.endSec > c.startSec ? fmtTime(c.startSec) : "",
+      toText: c.endSec > c.startSec ? fmtTime(c.endSec) : "",
+      title: c.title,
+    }));
+    setRows((prev) => {
+      const hasOnlyEmptyFirst = prev.length === 1 && !prev[0].url.trim();
+      return hasOnlyEmptyFirst ? importedRows : [...prev, ...importedRows];
+    });
+    setImportText("");
+    setImportOpen(false);
+    setError(null);
+    onNotify(`تم استيراد ${importedRows.length} مقطع كبطاقات جاهزة!`);
+  }
+
+  async function handleStartAll() {
+    setError(null);
+    const validClips: { url: string; title: string; startSec: number; endSec: number }[] = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const url = r.url.trim();
+      if (!url) continue;
+
+      if (r.mode === "full") {
+        validClips.push({
+          url,
+          title: r.title.trim() || r.meta?.title || `فيديو #${i + 1}`,
+          startSec: 0,
+          endSec: 0,
+        });
+      } else {
+        const s = parseTimeInput(r.fromText);
+        const e = parseTimeInput(r.toText);
+        if (s === null && e === null) {
+          // If both time fields are empty, treat cleanly as full video instead of failing!
+          validClips.push({
+            url,
+            title: r.title.trim() || r.meta?.title || `فيديو #${i + 1}`,
+            startSec: 0,
+            endSec: 0,
+          });
+        } else if (s === null || e === null || e <= s) {
+          setError(`راجع التوقيت في «مقطع #${i + 1}» — اكتب البداية والنهاية بشكل صحيح (مثال: 01:00 إلى 05:30).`);
+          return;
+        } else {
+          validClips.push({
+            url,
+            title:
+              r.title.trim() ||
+              (r.meta?.title ? `${r.meta.title.slice(0, 45)} (${fmtTime(s)}-${fmtTime(e)})` : `مقطع #${i + 1} (${fmtTime(s)} - ${fmtTime(e)})`),
+            startSec: s,
+            endSec: e,
+          });
+        }
+      }
+    }
+
+    if (validClips.length === 0) {
+      setError("الصق رابط فيديو واحد على الأقل عشان نبدأ.");
       return;
     }
 
     setEnqueuing(true);
-    setError(null);
     try {
-      await api.enqueueBulk(
-        list.map((c) => ({
-          url: (c.url || meta?.url || "").trim(),
-          title: c.title,
-          startSec: c.startSec,
-          endSec: c.endSec,
-        })),
-        quality,
-        templateId || null,
-      );
-      setClips([]);
-      setInputText("");
+      await api.enqueueBulk(validClips, quality, templateId || null);
+      setRows([makeRow()]);
       onJobsQueued();
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذر بدء التحميل");
@@ -188,8 +285,7 @@ export const DiscoverPage: React.FC<Props> = ({
     try {
       await api.uploadCookies(file);
       setError(null);
-      setSuccessMsg("تم تفعيل يوتيوب بنجاح!");
-      if (firstDetectedUrl) await runAnalyze(firstDetectedUrl);
+      setSuccessMsg("تم تفعيل يوتيوب بنجاح! يمكنك المتابعة الآن.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "فشل رفع الملف");
     } finally {
@@ -208,7 +304,6 @@ export const DiscoverPage: React.FC<Props> = ({
           setWatchingDownloads(false);
           setError(null);
           setSuccessMsg("تم ربط يوتيوب تلقائياً!");
-          if (firstDetectedUrl) await runAnalyze(firstDetectedUrl);
           return;
         }
       } catch {
@@ -219,396 +314,449 @@ export const DiscoverPage: React.FC<Props> = ({
     setWatchingDownloads(false);
   }
 
-  async function handleCopyPrompt() {
-    if (!meta) return;
-    const { prompt } = await api.buildClipPrompt(meta.title, goal, segments);
-    await navigator.clipboard.writeText(prompt);
-    setCopiedPrompt(true);
-    onNotify("تم نسخ البرومبت + الترانسكريبت! الصقه في ChatGPT أو Gemini");
-    setTimeout(() => setCopiedPrompt(false), 2500);
-  }
-
-  async function handleCopyTranscriptOnly() {
-    const text = segments.map((s) => `[${fmtTime(s.startSec)}] ${s.text}`).join("\n");
-    await navigator.clipboard.writeText(text);
-    setCopiedTranscript(true);
-    onNotify("تم نسخ الترانسكريبت!");
-    setTimeout(() => setCopiedTranscript(false), 2000);
-  }
-
-  const totalReadyToStart = clips.length;
+  const filledCount = rows.filter((r) => r.url.trim().length > 0).length;
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
-      {/* Unified Smart Workspace: 1 Box for 1 Video, Many Videos, or Timestamps */}
-      <section className="space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h1 className="text-lg font-extrabold text-slate-900">
-              تحميل وتجهيز الفيديوهات والكليبس بالتوازي
-            </h1>
-            <p className="text-xs text-slate-500">
-              الصق لينك واحد أو عدة لينكات (كل لينك في سطر) أو توقيتات — هيحملهم ويجهزهم مع بعض بالتوازي.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleQuickPaste}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            <ClipboardPaste className="h-3.5 w-3.5" />
-            لصق من الحافظة
-          </button>
+      {/* Friendly Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl font-extrabold text-slate-900">إضافة الفيديوهات والمقاطع</h1>
+          <p className="text-xs text-slate-500">
+            حط رابط الفيديو وحدد التوقيت، وزوّد أي عدد من المقاطع أو الفيديوهات براحتك — وبعدها اضغط «ابدأ».
+          </p>
         </div>
+        <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
+          {rows.length} {rows.length === 1 ? "مقطع" : "مقاطع"}
+        </span>
+      </div>
 
-        <textarea
-          rows={4}
-          dir="auto"
-          data-testid="unified-links-input"
-          value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-          placeholder={
-            "أمثلة (كل سطر فيديو أو كليب):\nhttps://youtu.be/VIDEO_1\nhttps://youtu.be/VIDEO_2 10:15 - 24:30 | أقوى مكالمة\n10:15 - 24:30 | مقطع من الفيديو المفتوح"
-          }
-          className="w-full rounded-2xl border border-slate-300 bg-slate-50/70 p-4 font-mono text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none"
-        />
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            data-testid="add-to-queue-list-btn"
-            disabled={!inputText.trim()}
-            onClick={handleAddToQueueList}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-slate-800 disabled:opacity-40"
-          >
-            <Plus className="h-4 w-4" />
-            إضافة للقائمة
-          </button>
-
-          <button
-            type="button"
-            data-testid="inspect-video-btn"
-            disabled={analyzing || !firstDetectedUrl}
-            onClick={() => runAnalyze(firstDetectedUrl)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
-          >
-            {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            استخراج التايم لاين والترانسكريبت (اختياري)
-          </button>
-        </div>
-
-        {/* Friendly Error / 1-Click YouTube Activation */}
-        {error && (
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-            {isBotCheck ? (
-              <div className="space-y-3">
-                <p className="font-semibold text-amber-950">يوتيوب طالب تأكيد سريع مرة واحدة على جهازك:</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href="https://chromewebstore.google.com/detail/get-cookies-txt-locally/cclelndahbckbenkjhflpdbgdldlbecc"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                  >
-                    1) إضافة Chrome
-                  </a>
-                  <button
-                    type="button"
-                    onClick={handleAutoWatchCookies}
-                    disabled={watchingDownloads}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
-                  >
-                    {watchingDownloads && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {watchingDownloads ? "مستني تضغط Export..." : "2) افتح يوتيوب واسحب تلقائياً"}
-                  </button>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
-                    {uploadingCookies ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                    اختيار الملف
-                    <input
-                      type="file"
-                      accept=".txt"
-                      className="hidden"
-                      onChange={(e) => handleQuickCookiesUpload(e.target.files?.[0])}
-                    />
-                  </label>
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs">{error}</p>
-            )}
-          </div>
-        )}
-
-        {successMsg && (
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
-            {successMsg}
-          </div>
-        )}
-
-        {/* Optional Video Card + Interactive Timeline + AI Prompt */}
-        {meta && (
-          <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-              {meta.thumbnailUrl && (
-                <img
-                  src={meta.thumbnailUrl}
-                  alt={meta.title}
-                  className="h-20 w-36 shrink-0 rounded-xl border border-slate-200 object-cover"
-                />
-              )}
-              <div className="min-w-0 flex-1 space-y-1">
-                <h2 className="line-clamp-2 text-sm font-bold text-slate-900">{meta.title}</h2>
-                <p className="text-xs text-slate-500">
-                  {meta.channel} • المدة {fmtTime(meta.durationSec)} • {segments.length} سطر كلام
-                </p>
-              </div>
-            </div>
-
-            {meta.durationSec > 0 && (
-              <div className="space-y-2 border-t border-slate-200 pt-3">
-                <Timeline
-                  durationSec={meta.durationSec}
-                  startSec={trimStart}
-                  endSec={trimEnd}
-                  peaks={peaksFromTranscript(segments, meta.durationSec, 120)}
-                  onChangeRange={(s, e) => {
-                    setTrimStart(s);
-                    setTrimEnd(e);
-                  }}
-                />
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="timeline-add-clip-btn"
-                    onClick={() => {
-                      const title = `${meta.title.slice(0, 45)} (${fmtTime(trimStart)}-${fmtTime(trimEnd)})`;
-                      setClips((prev) => [
-                        ...prev,
-                        { url: meta.url, title, startSec: trimStart, endSec: trimEnd },
-                      ]);
-                      onNotify(`تمت إضافة المقطع ${fmtTime(trimStart)} → ${fmtTime(trimEnd)}`);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    إضافة المقطع المحدد للقائمة
-                  </button>
-                  {segments.length > 0 && (
-                    <button
-                      type="button"
-                      data-testid="timeline-export-srt-btn"
-                      onClick={async () => {
-                        const res = await api.exportSrt(segments, trimStart, trimEnd);
-                        const blob = new Blob([res.srt], { type: "text/plain;charset=utf-8" });
-                        const dl = URL.createObjectURL(blob);
-                        const a = document.createElement("a");
-                        a.href = dl;
-                        a.download = `clip-${Math.round(trimStart)}-${Math.round(trimEnd)}.srt`;
-                        a.click();
-                        URL.revokeObjectURL(dl);
-                        onNotify(`تم تحميل ملف SRT (${res.cueCount} جملة)`);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                    >
-                      <FileText className="h-3.5 w-3.5" />
-                      تحميل ترجمة SRT
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-2 border-t border-slate-200 pt-3">
-              <input
-                type="text"
-                value={goal}
-                onChange={(e) => setGoal(e.target.value)}
-                placeholder="عايز تطلّع كليبس لإيه بالظبط؟"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-800 focus:border-violet-500 focus:outline-none"
-              />
+      {/* Error / Cookies Recovery Banner */}
+      {error && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+          {isBotCheck ? (
+            <div className="space-y-3">
+              <p className="font-semibold text-amber-950">يوتيوب طالب تأكيد سريع مرة واحدة على جهازك:</p>
               <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href="https://chromewebstore.google.com/detail/get-cookies-txt-locally/cclelndahbckbenkjhflpdbgdldlbecc"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  1) إضافة Chrome
+                </a>
                 <button
                   type="button"
-                  onClick={handleCopyPrompt}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                  onClick={handleAutoWatchCookies}
+                  disabled={watchingDownloads}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
                 >
-                  {copiedPrompt ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-                  {copiedPrompt ? "اتنسخ! الصقه في ChatGPT أو Gemini" : "نسخ البرومبت + الترانسكريبت"}
+                  {watchingDownloads && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {watchingDownloads ? "مستني تضغط Export..." : "2) افتح يوتيوب واسحب تلقائياً"}
                 </button>
-                <button
-                  type="button"
-                  onClick={handleCopyTranscriptOnly}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                >
-                  {copiedTranscript ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                  النص فقط
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowTranscript((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 hover:bg-slate-100"
-                >
-                  عرض النص
-                  {showTranscript ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                </button>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+                  {uploadingCookies ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                  اختيار الملف
+                  <input
+                    type="file"
+                    accept=".txt"
+                    className="hidden"
+                    onChange={(e) => handleQuickCookiesUpload(e.target.files?.[0])}
+                  />
+                </label>
               </div>
             </div>
+          ) : (
+            <p className="text-xs font-medium">{error}</p>
+          )}
+        </div>
+      )}
 
-            {showTranscript && (
-              <div className="max-h-52 space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3 text-xs">
-                {segments.length === 0 ? (
-                  <p className="py-4 text-center text-slate-400">مفيش ترجمة متاحة للفيديو ده.</p>
-                ) : (
-                  segments.slice(0, 300).map((seg, idx) => (
-                    <div key={idx} className="flex gap-2 py-0.5">
-                      <span className="shrink-0 font-mono text-violet-600">[{fmtTime(seg.startSec)}]</span>
-                      <span className="text-slate-700">{seg.text}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-        )}
+      {successMsg && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
+          {successMsg}
+        </div>
+      )}
 
-        {/* Queued Clips List */}
-        {clips.length > 0 && (
-          <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-700">
-                قائمة التحميل الجاهزة ({clips.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => setClips([])}
-                className="text-xs font-medium text-rose-600 hover:underline"
-              >
-                مسح الكل
-              </button>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {clips.map((c, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-slate-900">{c.title}</p>
-                    <p dir="ltr" className="font-mono text-[11px] text-violet-600">
-                      {c.startSec === 0 && c.endSec === 0
-                        ? "فيديو كامل"
-                        : `${fmtTime(c.startSec)} → ${fmtTime(c.endSec)}`}
-                    </p>
-                    {c.url && <p dir="ltr" className="truncate font-mono text-[10px] text-slate-400">{c.url}</p>}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setClips((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-slate-400 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+      {/* Clip Cards List */}
+      <div className="space-y-3" data-testid="clip-rows-list">
+        {rows.map((row, idx) => {
+          const parsedFrom = parseTimeInput(row.fromText);
+          const parsedTo = parseTimeInput(row.toText);
+          const durSec =
+            parsedFrom !== null && parsedTo !== null && parsedTo > parsedFrom
+              ? parsedTo - parsedFrom
+              : null;
 
-        {/* Parallel Download Controls + Start CTA */}
-        <div className="grid gap-3 border-t border-slate-100 pt-4 sm:grid-cols-4">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">الجودة</label>
-            <select
-              value={quality}
-              onChange={(e) => setQuality(e.target.value as QualityPreset)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-medium text-slate-900"
+          return (
+            <div
+              key={row.id}
+              data-testid={`clip-row-${idx}`}
+              className="space-y-3.5 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-slate-300"
             >
-              <option value="mp41080">عالية 1080p (موصى به)</option>
-              <option value="mp4720">متوسطة 720p (سريعة)</option>
-              <option value="mp4480">خفيفة 480p</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">شكل الفيديو (التمبلت)</label>
-            <select
-              data-testid="discover-template-select"
-              value={templateId}
-              onChange={(e) => {
-                setTemplateId(e.target.value);
-                setResolvedReason(null);
-              }}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-medium text-slate-900"
-            >
-              <option value="">بدون تمبلت (قص فقط)</option>
-              {compositions.map((c) => (
-                <option key={c.templateId} value={c.templateId}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-            {(() => {
-              const sel = compositions.find((c) => c.templateId === templateId);
-              if (!sel) return null;
-              return (
-                <div className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
-                  {resolvedReason && (
-                    <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700">
-                      {resolvedReason}
+              {/* Card Header */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-violet-100 text-xs font-extrabold text-violet-700">
+                    {idx + 1}
+                  </span>
+                  <span className="text-sm font-bold text-slate-900">مقطع #{idx + 1}</span>
+                  {durSec !== null && row.mode === "range" && (
+                    <span
+                      dir="ltr"
+                      className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-700"
+                    >
+                      {fmtTime(durSec)}
                     </span>
                   )}
-                  {meta?.channel && (
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {row.url.trim() && (
                     <button
                       type="button"
-                      onClick={async () => {
-                        await api.saveBinding(meta.channel, sel.templateId);
-                        onRefreshBindings();
-                        setResolvedReason(`مربوط تلقائياً بقناة «${meta.channel}»`);
-                        onNotify(`تم ربط قناة "${meta.channel}" بقالب "${sel.name}"`);
-                      }}
-                      className="font-semibold text-indigo-600 hover:underline"
+                      data-testid={`same-video-btn-${idx}`}
+                      onClick={() => addClipFromSameVideo(row)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-700 transition hover:bg-violet-100"
                     >
-                      ربط بالقناة دائماً
+                      <CopyPlus className="h-3.5 w-3.5" />
+                      مقطع تاني من نفس الفيديو
+                    </button>
+                  )}
+                  {rows.length > 1 && (
+                    <button
+                      type="button"
+                      data-testid={`remove-row-btn-${idx}`}
+                      onClick={() => removeRow(row.id)}
+                      title="حذف هذا المقطع"
+                      className="rounded-xl p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   )}
                 </div>
-              );
-            })()}
-          </div>
+              </div>
 
-          <div>
-            <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-              <Zap className="h-3 w-3 text-amber-500" />
-              التحميل المتوازي
-            </label>
-            <select
-              data-testid="parallel-downloads-select"
-              value={maxConcurrentDownloads}
-              onChange={(e) => onChangeMaxDownloads(Number(e.target.value))}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-medium text-slate-900"
-            >
-              <option value={1}>فيديو واحد في المرة</option>
-              <option value={2}>2 فيديوهات معاً</option>
-              <option value={3}>3 فيديوهات معاً (موصى به)</option>
-              <option value={4}>4 فيديوهات معاً (سريع)</option>
-              <option value={6}>6 فيديوهات معاً (أقصى سرعة)</option>
-            </select>
-          </div>
+              {/* URL Field + Paste + Optional Timeline Button */}
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="relative flex flex-1 items-center">
+                  <input
+                    type="url"
+                    dir="ltr"
+                    data-testid={`row-url-${idx}`}
+                    value={row.url}
+                    onChange={(e) => updateRow(row.id, { url: e.target.value })}
+                    placeholder="https://www.youtube.com/watch?v=..."
+                    className="w-full rounded-2xl border border-slate-300 bg-slate-50/70 py-2.5 pr-4 pl-20 text-left font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => pasteIntoRow(row.id)}
+                    className="absolute left-2 inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    <ClipboardPaste className="h-3 w-3" />
+                    لصق
+                  </button>
+                </div>
 
-          <div className="flex items-end">
+                <button
+                  type="button"
+                  data-testid={`row-timeline-btn-${idx}`}
+                  disabled={row.analyzing || !row.url.trim()}
+                  onClick={() => openRowTimeline(row)}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-40"
+                >
+                  {row.analyzing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-600" />
+                  ) : (
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-violet-600" />
+                  )}
+                  التايم لاين
+                </button>
+              </div>
+
+              {/* Mode + From / To + Optional Title */}
+              <div className="grid gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-4">
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">نوع التحميل</label>
+                  <div className="grid grid-cols-2 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5">
+                    <button
+                      type="button"
+                      data-testid={`row-mode-range-${idx}`}
+                      onClick={() => updateRow(row.id, { mode: "range" })}
+                      className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-bold transition ${
+                        row.mode === "range"
+                          ? "bg-white text-violet-700 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Scissors className="h-3 w-3" />
+                      جزء محدد
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`row-mode-full-${idx}`}
+                      onClick={() => updateRow(row.id, { mode: "full" })}
+                      className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-bold transition ${
+                        row.mode === "full"
+                          ? "bg-white text-violet-700 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <Film className="h-3 w-3" />
+                      الفيديو كامل
+                    </button>
+                  </div>
+                </div>
+
+                {row.mode === "range" && (
+                  <div className="grid grid-cols-2 gap-2 sm:col-span-4">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-500">من (البداية)</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        data-testid={`row-from-${idx}`}
+                        value={row.fromText}
+                        onChange={(e) => updateRow(row.id, { fromText: e.target.value })}
+                        placeholder="00:00"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-center font-mono text-xs font-bold text-slate-900 focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-500">إلى (النهاية)</label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        data-testid={`row-to-${idx}`}
+                        value={row.toText}
+                        onChange={(e) => updateRow(row.id, { toText: e.target.value })}
+                        placeholder="10:00"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-center font-mono text-xs font-bold text-slate-900 focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className={row.mode === "range" ? "sm:col-span-4" : "sm:col-span-8"}>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                    عنوان المقطع (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    data-testid={`row-title-${idx}`}
+                    value={row.title}
+                    onChange={(e) => updateRow(row.id, { title: e.target.value })}
+                    placeholder="سيتم التسمية تلقائياً لو سبته فاضي..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Optional Interactive Timeline & Transcript Drawer */}
+              {row.timelineOpen && row.meta && (
+                <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      {row.meta.thumbnailUrl && (
+                        <img
+                          src={row.meta.thumbnailUrl}
+                          alt={row.meta.title}
+                          className="h-12 w-20 shrink-0 rounded-lg border border-slate-200 object-cover"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900">{row.meta.title}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {row.meta.channel} • المدة {fmtTime(row.meta.durationSec)}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateRow(row.id, { timelineOpen: false })}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {row.meta.durationSec > 0 && (
+                    <Timeline
+                      durationSec={row.meta.durationSec}
+                      startSec={parsedFrom ?? 0}
+                      endSec={parsedTo ?? Math.min(row.meta.durationSec, 120)}
+                      peaks={peaksFromTranscript(row.segments ?? [], row.meta.durationSec, 120)}
+                      onChangeRange={(s, e) =>
+                        updateRow(row.id, {
+                          mode: "range",
+                          fromText: fmtTime(s),
+                          toText: fmtTime(e),
+                        })
+                      }
+                    />
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyRowPrompt(row)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      {copiedPromptRowId === row.id ? <Check className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
+                      {copiedPromptRowId === row.id ? "تم النسخ!" : "نسخ البرومبت لـ ChatGPT / Gemini"}
+                    </button>
+                    {(row.segments?.length ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const s = parsedFrom ?? 0;
+                          const e = parsedTo ?? row.meta?.durationSec ?? 0;
+                          const res = await api.exportSrt(row.segments ?? [], s, e);
+                          const blob = new Blob([res.srt], { type: "text/plain;charset=utf-8" });
+                          const dl = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = dl;
+                          a.download = `clip-${Math.round(s)}-${Math.round(e)}.srt`;
+                          a.click();
+                          URL.revokeObjectURL(dl);
+                          onNotify(`تم تحميل ملف SRT (${res.cueCount} جملة)`);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        تحميل ترجمة SRT
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Add Another Video / Clip Button */}
+      <button
+        type="button"
+        data-testid="add-another-row-btn"
+        onClick={addNewVideoRow}
+        className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/80 py-3.5 text-sm font-bold text-slate-600 transition hover:border-violet-400 hover:bg-violet-50/50 hover:text-violet-700"
+      >
+        <Plus className="h-4 w-4" />
+        إضافة فيديو أو مقطع آخر
+      </button>
+
+      {/* Clean Bottom Action Bar (Quality + Template + Single Primary Start CTA) */}
+      <section className="grid gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-3">
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-600">الجودة</label>
+          <select
+            value={quality}
+            onChange={(e) => setQuality(e.target.value as QualityPreset)}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900"
+          >
+            <option value="mp41080">عالية 1080p (موصى به)</option>
+            <option value="mp4720">متوسطة 720p (سريعة)</option>
+            <option value="mp4480">خفيفة 480p</option>
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-600">القالب (شكل الفيديو)</label>
+          <select
+            data-testid="discover-template-select"
+            value={templateId}
+            onChange={(e) => {
+              setTemplateId(e.target.value);
+              setResolvedReason(null);
+            }}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900"
+          >
+            <option value="">بدون قالب (قص فقط)</option>
+            {compositions.map((c) => (
+              <option key={c.templateId} value={c.templateId}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {resolvedReason && (
+            <span className="mt-1 inline-block rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+              {resolvedReason}
+            </span>
+          )}
+          {firstChannel && templateId && (
             <button
               type="button"
-              data-testid="start-bulk-btn"
-              onClick={handleEnqueueAll}
-              disabled={enqueuing || (totalReadyToStart === 0 && !inputText.trim())}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-700 disabled:opacity-40"
+              onClick={async () => {
+                await api.saveBinding(firstChannel, templateId);
+                onRefreshBindings();
+                setResolvedReason(`مربوط تلقائياً بقناة «${firstChannel}»`);
+                onNotify(`تم ربط قناة "${firstChannel}" بهذا القالب`);
+              }}
+              className="mt-1 mr-2 text-[10px] font-semibold text-indigo-600 hover:underline"
             >
-              {enqueuing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Layers className="h-4 w-4" />}
-              ابدأ الآن {totalReadyToStart > 0 ? `(${totalReadyToStart})` : ""}
+              ربط بالقناة دائماً
             </button>
-          </div>
+          )}
+        </div>
+
+        <div className="flex items-end">
+          <button
+            type="button"
+            data-testid="start-bulk-btn"
+            onClick={handleStartAll}
+            disabled={enqueuing || filledCount === 0}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-violet-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-violet-700 disabled:opacity-40"
+          >
+            {enqueuing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+            ابدأ التحميل والتجهيز {filledCount > 0 ? `(${filledCount})` : ""}
+          </button>
         </div>
       </section>
+
+      {/* Quiet Secondary Option: Paste ready timestamps from ChatGPT / Gemini */}
+      <div className="text-center">
+        <button
+          type="button"
+          data-testid="toggle-import-bulk-btn"
+          onClick={() => setImportOpen((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-violet-700"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          عندك قائمة توقيتات جاهزة من ChatGPT أو Gemini؟ الصقها هنا لتحويلها لبطاقات تلقائياً
+        </button>
+
+        {importOpen && (
+          <div className="mt-3 space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 text-right shadow-sm">
+            <textarea
+              rows={4}
+              dir="auto"
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              placeholder={"مثال:\n10:15 - 24:30 | أقوى مكالمة\n35:00 - 48:10 | رد مفاجئ"}
+              className="w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={handleImportBulkText}
+                className="rounded-xl bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                تحويل لبطاقات
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
