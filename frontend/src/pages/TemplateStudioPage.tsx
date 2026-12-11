@@ -45,13 +45,16 @@ export const TemplateStudioPage: React.FC<Props> = ({
 
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const didInitRef = useRef(compositions.length > 0);
 
-  // Sync first composition when list loads initially and editor is pristine
+  // Sync first composition ONCE on initial load — never overwrite when user clicks "جديد"
   useEffect(() => {
-    if (!state.doc.templateId && !state.dirty && compositions.length > 0) {
+    if (!didInitRef.current && compositions.length > 0) {
+      didInitRef.current = true;
       dispatch({ type: "LOAD_DOC", doc: compositions[0] });
     }
-  }, [compositions, state.doc.templateId, state.dirty]);
+  }, [compositions]);
 
   // Check for autosaved draft when switching templates
   useEffect(() => {
@@ -250,16 +253,51 @@ export const TemplateStudioPage: React.FC<Props> = ({
         canRedo={state.future.length > 0}
         saving={saving}
         previewLoading={previewLoading}
+        nameInputRef={nameInputRef}
         onSelectComposition={(tid) => {
           const found = compositions.find((c) => c.templateId === tid);
           if (found) {
             setShowAuthoritative(false);
+            setError(null);
+            setInfo(null);
             dispatch({ type: "LOAD_DOC", doc: found });
           }
         }}
         onNewComposition={() => {
           setShowAuthoritative(false);
-          dispatch({ type: "LOAD_DOC", doc: createDefaultComposition("قالب جديد") });
+          setError(null);
+          setInfo(null);
+          const nextNum = compositions.length + 1;
+          dispatch({
+            type: "LOAD_DOC",
+            doc: createDefaultComposition(`قالب جديد ${nextNum}`),
+            dirty: true,
+          });
+          onNotify("تم فتح قالب جديد — صممه واضغط «حفظ القالب»");
+          requestAnimationFrame(() => {
+            nameInputRef.current?.focus();
+            nameInputRef.current?.select();
+          });
+        }}
+        onDuplicateComposition={() => {
+          setShowAuthoritative(false);
+          setError(null);
+          setInfo(null);
+          dispatch({
+            type: "LOAD_DOC",
+            doc: {
+              ...state.doc,
+              templateId: "",
+              revisionId: "",
+              name: `${state.doc.name || "قالب"} (نسخة)`,
+            },
+            dirty: true,
+          });
+          onNotify("تم تكرار القالب كنسخة جديدة — اضغط «حفظ القالب»");
+          requestAnimationFrame(() => {
+            nameInputRef.current?.focus();
+            nameInputRef.current?.select();
+          });
         }}
         onDeleteComposition={handleDelete}
         onChangeName={(name) => dispatch({ type: "SET_NAME", name })}
