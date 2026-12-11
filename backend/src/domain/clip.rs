@@ -15,6 +15,25 @@ pub enum QualityPreset {
 }
 
 impl QualityPreset {
+    /// Strict HLS-only format selector used by our parallel segment downloader so `yt-dlp -g`
+    /// never returns non-HLS HTTPS URLs prematurely before trying HLS-capable YouTube clients.
+    pub fn hls_format_arg(self) -> &'static str {
+        match self {
+            Self::Mp41080 => {
+                "bv*[height<=1080][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=1080][protocol^=m3u8]+ba[protocol^=m3u8]/b[height<=1080][protocol^=m3u8]"
+            }
+            Self::Mp4720 => {
+                "bv*[height<=720][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=720][protocol^=m3u8]+ba[protocol^=m3u8]/b[height<=720][protocol^=m3u8]"
+            }
+            Self::Mp4480 => {
+                "bv*[height<=480][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=480][protocol^=m3u8]+ba[protocol^=m3u8]/b[height<=480][protocol^=m3u8]"
+            }
+            Self::Best => {
+                "bv*[vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[protocol^=m3u8]+ba[protocol^=m3u8]/b[protocol^=m3u8]"
+            }
+        }
+    }
+
     /// Format selector preferring muxed or dual-stream HLS (`m3u8`) first so our parallel segment
     /// downloader runs at 10x–20x+ speed instead of YouTube-throttled single-connection HTTPS (~1x).
     pub fn format_arg(self) -> &'static str {

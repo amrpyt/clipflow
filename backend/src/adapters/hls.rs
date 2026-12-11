@@ -342,9 +342,21 @@ pub fn write_local_m3u8(
 ///   concurrency when throttled.
 /// - Streams to `<seg>.part`, validates MPEG-TS sync bytes, then atomically renames to `<seg>.ts`.
 /// - On cancellation or error, joins every worker cleanly before returning so no orphaned tasks or `.part` files remain.
+#[cfg(test)]
 pub async fn download_segments_to_dir(
     segs: &[HlsSegment],
     work_dir: &Path,
+    cancel: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(f32, String) + Send + Sync>,
+) -> AppResult<Vec<PathBuf>> {
+    download_segments_with_workers(segs, work_dir, 8, Arc::new(AtomicUsize::new(0)), cancel, on_progress).await
+}
+
+pub async fn download_segments_with_workers(
+    segs: &[HlsSegment],
+    work_dir: &Path,
+    max_workers: usize,
+    shared_bytes: Arc<AtomicUsize>,
     cancel: Arc<AtomicBool>,
     on_progress: Arc<dyn Fn(f32, String) + Send + Sync>,
 ) -> AppResult<Vec<PathBuf>> {
@@ -358,15 +370,17 @@ pub async fn download_segments_to_dir(
 
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(12))
+        .timeout(std::time::Duration::from_secs(60))
+        .tcp_nodelay(true)
         .build()
         .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
 
     let total = segs.len();
-    let worker_count = total.clamp(1, 16);
+    let worker_count = total.clamp(1, max_workers.clamp(1, 16));
     let cursor = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
-    let total_bytes = Arc::new(AtomicUsize::new(0));
+    let total_bytes = shared_bytes;
     let throttled = Arc::new(AtomicBool::new(false));
     let abort_flag = Arc::new(AtomicBool::new(false));
     let started = std::time::Instant::now();
@@ -393,8 +407,9 @@ pub async fn download_segments_to_dir(
                 if cancel.load(Ordering::Relaxed) || abort_flag.load(Ordering::Relaxed) {
                     return Ok::<(), DomainError>(());
                 }
-                // Adaptive admission: when throttled, workers 8..16 retire immediately so active concurrency drops to 8.
-                if throttled.load(Ordering::Relaxed) && worker_id >= 8 {
+                // Adaptive admission: when throttled, half of workers retire to reduce congestion.
+                let throttle_cap = (worker_count / 2).max(2);
+                if throttled.load(Ordering::Relaxed) && worker_id >= throttle_cap {
                     return Ok(());
                 }
                 let idx = cursor.fetch_add(1, Ordering::Relaxed);

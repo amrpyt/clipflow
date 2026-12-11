@@ -468,13 +468,15 @@ async fn try_parallel_hls_download(
     cancel: Arc<AtomicBool>,
     on_progress: Arc<dyn Fn(f32, String) + Send + Sync>,
 ) -> AppResult<Result<AcquisitionResult, String>> {
+    use std::sync::atomic::AtomicUsize;
     use crate::adapters::hls::{
-        download_init_map, download_segments_to_dir, parse_vod_playlist, select_overlapping_segments, write_local_m3u8,
+        download_init_map, download_segments_with_workers, parse_vod_playlist, select_overlapping_segments,
+        write_local_m3u8,
     };
 
     let yt = yt_dlp.to_path_buf();
     let url = req.url.clone();
-    let fmt = req.quality.format_arg().to_string();
+    let fmt = req.quality.hls_format_arg().to_string();
     let cookies = effective_cookies(req.cookies_file.as_deref());
 
     let stream_urls: Vec<String> = tokio::task::spawn_blocking(move || {
@@ -483,6 +485,9 @@ async fn try_parallel_hls_download(
             attempts.push((None, None));
         }
         attempts.push((cookies.as_deref(), Some("tv_embedded")));
+        if cookies.is_some() {
+            attempts.push((None, Some("tv_embedded")));
+        }
         attempts.push((cookies.as_deref(), Some("web_safari")));
         attempts.push((cookies.as_deref(), Some("mweb")));
 
@@ -507,7 +512,10 @@ async fn try_parallel_hls_download(
                     .filter(|l| l.starts_with("http"))
                     .map(str::to_string)
                     .collect();
-                if !urls.is_empty() {
+                if !urls.is_empty()
+                    && urls.len() <= 2
+                    && urls.iter().all(|u| u.contains("m3u8") || u.contains("hls"))
+                {
                     return Some(urls);
                 }
             }
@@ -528,7 +536,7 @@ async fn try_parallel_hls_download(
 
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
 
@@ -593,7 +601,9 @@ async fn try_parallel_hls_download(
         None => None,
     };
 
-    // Download video and audio segments CONCURRENTLY so dual-stream takes the same time as single-stream!
+    // Download video (8 workers) and audio (4 workers) CONCURRENTLY with shared byte counter
+    // so we saturate the router cleanly without 32-connection timeout starvation!
+    let shared_bytes = Arc::new(AtomicUsize::new(0));
     let (v_seg_paths, a_m3u8, a_offset_sec) = if let Some((a_init_url, a_selected, a_origin_us)) = audio_plan {
         std::fs::create_dir_all(&a_dir)?;
         let a_init = match &a_init_url {
@@ -604,8 +614,22 @@ async fn try_parallel_hls_download(
             None => None,
         };
         let noop_cb: Arc<dyn Fn(f32, String) + Send + Sync> = Arc::new(|_, _| {});
-        let v_fut = download_segments_to_dir(&v_selected, &v_dir, cancel.clone(), on_progress.clone());
-        let a_fut = download_segments_to_dir(&a_selected, &a_dir, cancel.clone(), noop_cb);
+        let v_fut = download_segments_with_workers(
+            &v_selected,
+            &v_dir,
+            8,
+            Arc::clone(&shared_bytes),
+            cancel.clone(),
+            on_progress.clone(),
+        );
+        let a_fut = download_segments_with_workers(
+            &a_selected,
+            &a_dir,
+            4,
+            Arc::clone(&shared_bytes),
+            cancel.clone(),
+            noop_cb,
+        );
         match tokio::try_join!(v_fut, a_fut) {
             Ok((vp, ap)) => {
                 let am = write_local_m3u8(&a_dir, "audio.m3u8", a_init.as_deref(), &a_selected, &ap)?;
@@ -620,7 +644,16 @@ async fn try_parallel_hls_download(
             }
         }
     } else {
-        match download_segments_to_dir(&v_selected, &v_dir, cancel.clone(), on_progress.clone()).await {
+        match download_segments_with_workers(
+            &v_selected,
+            &v_dir,
+            12,
+            Arc::clone(&shared_bytes),
+            cancel.clone(),
+            on_progress.clone(),
+        )
+        .await
+        {
             Ok(vp) => (vp, None, 0.0),
             Err(e) => {
                 if cancel.load(Ordering::Relaxed) {
