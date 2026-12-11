@@ -239,7 +239,15 @@ export const api = {
 
   listJobs: () => request<BulkJob[]>("/api/jobs"),
   enqueueBulk: (
-    clips: { url: string; localSourcePath?: string | null; title: string; startSec: number; endSec: number }[],
+    clips: {
+      url: string;
+      localSourcePath?: string | null;
+      templateId?: string | null;
+      targetAccountId?: string | null;
+      title: string;
+      startSec: number;
+      endSec: number;
+    }[],
     quality: QualityPreset,
     templateId: string | null,
     silenceOverride?: SilenceConfig | null,

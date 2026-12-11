@@ -699,6 +699,10 @@ struct BulkClipItem {
     url: String,
     #[serde(default)]
     local_source_path: Option<String>,
+    #[serde(default)]
+    template_id: Option<String>,
+    #[serde(default)]
+    target_account_id: Option<String>,
     title: String,
     start_sec: f64,
     end_sec: f64,
@@ -718,17 +722,21 @@ async fn enqueue_bulk(
     State(st): State<AppState>,
     Json(body): Json<EnqueueBulkBody>,
 ) -> Result<Json<Vec<BulkJob>>, DomainError> {
-    // Capture immutable composition revision snapshot at enqueue time!
-    let snapshot = match body.template_id.as_deref() {
-        Some(tid) if !tid.trim().is_empty() => st.pipeline.store.get_latest_composition(tid)?,
-        _ => None,
-    };
     let mut created = Vec::new();
     for item in body.clips {
         // Allow either a clipped section (`end_sec > start_sec`) OR a full-video download (`start_sec == 0 && end_sec == 0`).
         if item.end_sec < item.start_sec || (item.end_sec == item.start_sec && item.start_sec > 0.0) {
             continue;
         }
+        // Per-item template takes precedence over batch fallback; capture its immutable snapshot!
+        let resolved_tid = item
+            .template_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| body.template_id.clone().filter(|s| !s.trim().is_empty()));
+        let snapshot = match resolved_tid.as_deref() {
+            Some(tid) => st.pipeline.store.get_latest_composition(tid)?,
+            None => None,
+        };
         let job = BulkJob {
             id: uuid::Uuid::new_v4().to_string(),
             url: item.url,
@@ -736,10 +744,11 @@ async fn enqueue_bulk(
             start_sec: item.start_sec,
             end_sec: item.end_sec,
             quality: body.quality,
-            template_id: body.template_id.clone(),
-            composition_snapshot: snapshot.clone(),
+            template_id: resolved_tid,
+            composition_snapshot: snapshot,
             local_source_path: item.local_source_path.filter(|s| !s.trim().is_empty()),
             silence_override: body.silence_override.clone(),
+            target_account_id: item.target_account_id.filter(|s| !s.trim().is_empty()),
             stage: JobStage::Queued,
             progress: 0.0,
             status_message: "في الطابور...".into(),

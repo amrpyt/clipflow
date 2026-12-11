@@ -24,6 +24,7 @@ import {
   fmtTime,
   type ChannelBinding,
   type CompositionDocument,
+  type PublicYoutubeAccount,
   type QualityPreset,
   type SilenceConfig,
   type TranscriptSegment,
@@ -51,6 +52,8 @@ const SILENCE_MODES: { id: string; label: string; cfg: SilenceConfig }[] = [
 interface Props {
   compositions: CompositionDocument[];
   bindings: ChannelBinding[];
+  accounts: PublicYoutubeAccount[];
+  onConnectYoutube: () => void;
   onNotify: (msg: string) => void;
   onRefreshBindings: () => void;
   onJobsQueued: () => void;
@@ -69,6 +72,8 @@ interface ClipRow {
   fromText: string;
   toText: string;
   title: string;
+  templateId: string;
+  targetAccountId: string;
   /** Optional analyzed metadata/transcript attached to this card when user opens Timeline. */
   analyzing?: boolean;
   meta?: VideoMetadata | null;
@@ -76,7 +81,7 @@ interface ClipRow {
   timelineOpen?: boolean;
 }
 
-function makeRow(url = ""): ClipRow {
+function makeRow(url = "", defaultTemplateId = "", defaultAccountId = ""): ClipRow {
   return {
     id: `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     sourceKind: "youtube",
@@ -89,6 +94,8 @@ function makeRow(url = ""): ClipRow {
     fromText: "",
     toText: "",
     title: "",
+    templateId: defaultTemplateId,
+    targetAccountId: defaultAccountId,
   };
 }
 
@@ -109,15 +116,18 @@ function parseTimeInput(raw: string): number | null {
 export const DiscoverPage: React.FC<Props> = ({
   compositions,
   bindings,
+  accounts,
+  onConnectYoutube,
   onNotify,
   onRefreshBindings,
   onJobsQueued,
 }) => {
-  const [rows, setRows] = useState<ClipRow[]>(() => [makeRow()]);
+  const defaultTplId = compositions[0]?.templateId ?? "";
+  const defaultAccId = accounts[0]?.id ?? "";
+
+  const [rows, setRows] = useState<ClipRow[]>(() => [makeRow("", defaultTplId, defaultAccId)]);
   const [quality, setQuality] = useState<QualityPreset>("mp41080");
   const [silenceModeId, setSilenceModeId] = useState<string>("auto");
-  const [templateId, setTemplateId] = useState<string>(compositions[0]?.templateId ?? "");
-  const [resolvedReason, setResolvedReason] = useState<string | null>(null);
   const [enqueuing, setEnqueuing] = useState(false);
 
   // Secondary quiet modal: Paste ready timestamps from ChatGPT / Gemini
@@ -131,22 +141,17 @@ export const DiscoverPage: React.FC<Props> = ({
   const [watchingDownloads, setWatchingDownloads] = useState(false);
   const [copiedPromptRowId, setCopiedPromptRowId] = useState<string | null>(null);
 
+  // Fill initial card defaults once compositions/accounts finish loading asynchronously
   useEffect(() => {
-    if (!templateId && compositions.length > 0) {
-      setTemplateId(compositions[0].templateId);
-    }
-  }, [compositions, templateId]);
-
-  // Auto-select bound template when any inspected card detects a channel
-  const firstChannel = rows.find((r) => r.meta?.channel)?.meta?.channel?.trim();
-  useEffect(() => {
-    if (!firstChannel) return;
-    const match = bindings.find((b) => b.channelKey.toLowerCase() === firstChannel.toLowerCase());
-    if (match && compositions.some((c) => c.templateId === match.templateId)) {
-      setTemplateId(match.templateId);
-      setResolvedReason(`مربوط تلقائياً بقناة «${firstChannel}»`);
-    }
-  }, [firstChannel, bindings, compositions]);
+    if (!defaultTplId && !defaultAccId) return;
+    setRows((prev) =>
+      prev.map((r) => ({
+        ...r,
+        templateId: r.templateId || defaultTplId,
+        targetAccountId: r.targetAccountId || defaultAccId,
+      })),
+    );
+  }, [defaultTplId, defaultAccId]);
 
   const isBotCheck = Boolean(error && /confirm you.?re not a bot|cookies|sign in/i.test(error));
 
@@ -154,15 +159,29 @@ export const DiscoverPage: React.FC<Props> = ({
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   }
 
+  function handleSelectRowChannel(row: ClipRow, accountId: string) {
+    const acc = accounts.find((a) => a.id === accountId);
+    const patch: Partial<ClipRow> = { targetAccountId: accountId };
+    if (acc) {
+      const bound = bindings.find(
+        (b) => b.channelKey.toLowerCase() === acc.channelTitle.trim().toLowerCase(),
+      );
+      if (bound && compositions.some((c) => c.templateId === bound.templateId)) {
+        patch.templateId = bound.templateId;
+      }
+    }
+    updateRow(row.id, patch);
+  }
+
   function addNewVideoRow() {
-    setRows((prev) => [...prev, makeRow()]);
+    setRows((prev) => [...prev, makeRow("", defaultTplId, defaultAccId)]);
   }
 
   function addClipFromSameVideo(source: ClipRow) {
     setRows((prev) => {
       const idx = prev.findIndex((r) => r.id === source.id);
       const clone: ClipRow = {
-        ...makeRow(source.url),
+        ...makeRow(source.url, source.templateId, source.targetAccountId),
         sourceKind: source.sourceKind,
         localFilePath: source.localFilePath,
         localFileName: source.localFileName,
@@ -292,6 +311,8 @@ export const DiscoverPage: React.FC<Props> = ({
     const validClips: {
       url: string;
       localSourcePath?: string | null;
+      templateId?: string | null;
+      targetAccountId?: string | null;
       title: string;
       startSec: number;
       endSec: number;
@@ -308,11 +329,15 @@ export const DiscoverPage: React.FC<Props> = ({
         r.title.trim() ||
         (isLocal ? r.localFileName.replace(/\.[^.]+$/, "") : r.meta?.title) ||
         `مقطع #${i + 1}`;
+      const rowTpl = r.templateId || null;
+      const rowAcc = r.targetAccountId || null;
 
       if (r.mode === "full") {
         validClips.push({
           url,
           localSourcePath: localPath || null,
+          templateId: rowTpl,
+          targetAccountId: rowAcc,
           title: baseTitle,
           startSec: 0,
           endSec: 0,
@@ -324,6 +349,8 @@ export const DiscoverPage: React.FC<Props> = ({
           validClips.push({
             url,
             localSourcePath: localPath || null,
+            templateId: rowTpl,
+            targetAccountId: rowAcc,
             title: baseTitle,
             startSec: 0,
             endSec: 0,
@@ -335,6 +362,8 @@ export const DiscoverPage: React.FC<Props> = ({
           validClips.push({
             url,
             localSourcePath: localPath || null,
+            templateId: rowTpl,
+            targetAccountId: rowAcc,
             title: r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtTime(s)} - ${fmtTime(e)})`,
             startSec: s,
             endSec: e,
@@ -352,8 +381,8 @@ export const DiscoverPage: React.FC<Props> = ({
 
     setEnqueuing(true);
     try {
-      await api.enqueueBulk(validClips, quality, templateId || null, silenceOverride);
-      setRows([makeRow()]);
+      await api.enqueueBulk(validClips, quality, null, silenceOverride);
+      setRows([makeRow("", defaultTplId, defaultAccId)]);
       onJobsQueued();
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذر بدء المعالجة");
@@ -710,6 +739,76 @@ export const DiscoverPage: React.FC<Props> = ({
                 </div>
               </div>
 
+              {/* Per-Video Template & Target YouTube Channel */}
+              <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                    قالب هذا الفيديو
+                  </label>
+                  <select
+                    data-testid={`row-template-${idx}`}
+                    value={row.templateId}
+                    onChange={(e) => updateRow(row.id, { templateId: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 focus:border-violet-500 focus:bg-white focus:outline-none"
+                  >
+                    <option value="">بدون قالب (قص فقط)</option>
+                    {compositions.map((c) => (
+                      <option key={c.templateId} value={c.templateId}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-[11px] font-semibold text-slate-500">
+                      قناة النشر (اختياري)
+                    </label>
+                    {row.targetAccountId && row.templateId && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const acc = accounts.find((a) => a.id === row.targetAccountId);
+                          if (!acc) return;
+                          await api.saveBinding(acc.channelTitle, row.templateId);
+                          onRefreshBindings();
+                          onNotify(`تم حفظ القالب الافتراضي لقناة "${acc.channelTitle}"`);
+                        }}
+                        className="text-[10px] font-semibold text-violet-600 hover:underline"
+                      >
+                        تثبيت القالب لهذه القناة
+                      </button>
+                    )}
+                  </div>
+                  {accounts.length > 0 ? (
+                    <select
+                      data-testid={`row-channel-${idx}`}
+                      value={row.targetAccountId}
+                      onChange={(e) => handleSelectRowChannel(row, e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 focus:border-violet-500 focus:bg-white focus:outline-none"
+                    >
+                      <option value="">تحديد عند النشر</option>
+                      {accounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.channelTitle}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`row-connect-channel-${idx}`}
+                      onClick={onConnectYoutube}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 hover:border-red-300 hover:bg-red-50/50 hover:text-red-700"
+                    >
+                      <Youtube className="h-3.5 w-3.5 text-red-600" />
+                      ربط قناة يوتيوب للنشر المباشر
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* Real FFmpeg Audio Waveform Timeline for Local Video */}
               {row.sourceKind === "local" && row.timelineOpen && row.localDurationSec > 0 && (
                 <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
@@ -823,8 +922,8 @@ export const DiscoverPage: React.FC<Props> = ({
         إضافة فيديو أو مقطع آخر
       </button>
 
-      {/* Clean Bottom Action Bar (Quality + Silence Cut + Template + Single Primary Start CTA) */}
-      <section className="grid gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-4">
+      {/* Clean Bottom Action Bar (Quality + Silence Cut + Single Primary Start CTA) */}
+      <section className="grid gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-3">
         <div>
           <label className="mb-1 block text-xs font-semibold text-slate-600">الجودة</label>
           <select
@@ -852,45 +951,6 @@ export const DiscoverPage: React.FC<Props> = ({
               </option>
             ))}
           </select>
-        </div>
-
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-600">القالب (شكل الفيديو)</label>
-          <select
-            data-testid="discover-template-select"
-            value={templateId}
-            onChange={(e) => {
-              setTemplateId(e.target.value);
-              setResolvedReason(null);
-            }}
-            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900"
-          >
-            <option value="">بدون قالب (قص فقط)</option>
-            {compositions.map((c) => (
-              <option key={c.templateId} value={c.templateId}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-          {resolvedReason && (
-            <span className="mt-1 inline-block rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-              {resolvedReason}
-            </span>
-          )}
-          {firstChannel && templateId && (
-            <button
-              type="button"
-              onClick={async () => {
-                await api.saveBinding(firstChannel, templateId);
-                onRefreshBindings();
-                setResolvedReason(`مربوط تلقائياً بقناة «${firstChannel}»`);
-                onNotify(`تم ربط قناة "${firstChannel}" بهذا القالب`);
-              }}
-              className="mt-1 mr-2 text-[10px] font-semibold text-indigo-600 hover:underline"
-            >
-              ربط بالقناة دائماً
-            </button>
-          )}
         </div>
 
         <div className="flex items-end">

@@ -724,6 +724,7 @@ fn snapshot_isolation_preserves_original_revision_after_template_edit() {
         composition_snapshot: Some(rev1.clone()),
         local_source_path: None,
         silence_override: None,
+        target_account_id: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -925,6 +926,7 @@ async fn local_video_silence_cut_preserves_original_file() {
         composition_snapshot: None,
         local_source_path: Some(local_input.to_string_lossy().into_owned()),
         silence_override: Some(SilenceConfig { enabled: true, ..SilenceConfig::default() }),
+        target_account_id: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -959,4 +961,82 @@ async fn local_video_silence_cut_preserves_original_file() {
     // Silence must have been removed (~4s instead of 6s)
     let out_dur = media.probe_duration(&out_path).await.unwrap();
     assert!(out_dur > 2.5 && out_dur < 5.3, "expected silence-cut duration ~4s, got {out_dur:.2}s");
+}
+
+#[test]
+fn per_item_template_and_channel_isolation_in_bulk_jobs() {
+    use crate::adapters::sqlite_store::SqliteStore;
+    use crate::domain::clip::QualityPreset;
+    use crate::domain::composition::CompositionDocument;
+    use crate::domain::job::{BulkJob, JobStage};
+    use crate::ports::repository::StorePort;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("multi.db")).unwrap();
+
+    let mut tpl_a = CompositionDocument::neutral();
+    tpl_a.template_id = "tpl-a".into();
+    tpl_a.revision_id = "rev-a".into();
+    tpl_a.name = "قالب قناة أ".into();
+
+    let mut tpl_b = CompositionDocument::neutral();
+    tpl_b.template_id = "tpl-b".into();
+    tpl_b.revision_id = "rev-b".into();
+    tpl_b.name = "قالب قناة ب".into();
+    tpl_b.canvas.width = 1080;
+    tpl_b.canvas.height = 1920;
+
+    let job_a = BulkJob {
+        id: "job-a".into(),
+        url: "https://youtu.be/aaa".into(),
+        title: "فيديو أ".into(),
+        start_sec: 0.0,
+        end_sec: 30.0,
+        quality: QualityPreset::Mp41080,
+        template_id: Some("tpl-a".into()),
+        composition_snapshot: Some(tpl_a),
+        local_source_path: None,
+        silence_override: None,
+        target_account_id: Some("acc-channel-1".into()),
+        stage: JobStage::Queued,
+        progress: 0.0,
+        status_message: String::new(),
+        raw_file_path: None,
+        output_file_path: None,
+        youtube_video_id: None,
+        youtube_url: None,
+        error: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let job_b = BulkJob {
+        id: "job-b".into(),
+        url: "https://youtu.be/bbb".into(),
+        title: "فيديو ب".into(),
+        start_sec: 10.0,
+        end_sec: 40.0,
+        quality: QualityPreset::Mp41080,
+        template_id: Some("tpl-b".into()),
+        composition_snapshot: Some(tpl_b),
+        local_source_path: None,
+        silence_override: None,
+        target_account_id: Some("acc-channel-2".into()),
+        stage: JobStage::Queued,
+        progress: 0.0,
+        status_message: String::new(),
+        raw_file_path: None,
+        output_file_path: None,
+        youtube_video_id: None,
+        youtube_url: None,
+        error: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    store.upsert_job(&job_a).unwrap();
+    store.upsert_job(&job_b).unwrap();
+
+    let loaded_a = store.get_job("job-a").unwrap().unwrap();
+    let loaded_b = store.get_job("job-b").unwrap().unwrap();
+    assert_eq!(loaded_a.target_account_id.as_deref(), Some("acc-channel-1"));
+    assert_eq!(loaded_b.target_account_id.as_deref(), Some("acc-channel-2"));
+    assert_eq!(loaded_a.composition_snapshot.unwrap().canvas.width, 1920);
+    assert_eq!(loaded_b.composition_snapshot.unwrap().canvas.width, 1080);
 }

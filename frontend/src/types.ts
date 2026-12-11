@@ -229,6 +229,7 @@ export interface BulkJob {
   quality: QualityPreset;
   templateId: string | null;
   compositionSnapshot?: CompositionDocument | null;
+  targetAccountId?: string | null;
   stage: JobStage;
   progress: number;
   statusMessage: string;

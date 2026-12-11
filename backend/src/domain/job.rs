@@ -39,6 +39,9 @@ pub struct BulkJob {
     /// Optional per-job silence removal override (works for both local and YouTube videos, with or without a template).
     #[serde(default)]
     pub silence_override: Option<SilenceConfig>,
+    /// Optional target YouTube account ID pre-selected for publishing this clip.
+    #[serde(default)]
+    pub target_account_id: Option<String>,
     pub stage: JobStage,
     pub progress: f32,
     pub status_message: String,

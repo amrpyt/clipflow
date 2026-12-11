@@ -117,7 +117,11 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
 
   function openPublish(job: BulkJob) {
     setPublishTarget(job);
-    setAccountId(accounts[0]?.id ?? "");
+    const preferred =
+      job.targetAccountId && accounts.some((a) => a.id === job.targetAccountId)
+        ? job.targetAccountId
+        : accounts[0]?.id ?? "";
+    setAccountId(preferred);
     setTitle(job.title);
     setDescription("");
     setTagsRaw("");
@@ -283,14 +287,27 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                       )}
                     </div>
                     <h3 className="text-base font-bold text-slate-900">{job.title}</h3>
-                    {job.compositionSnapshot && (
+                    {(job.compositionSnapshot || job.targetAccountId) && (
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
-                          قالب: {job.compositionSnapshot.name}
-                        </span>
-                        <span dir="ltr" className="font-mono text-[10px] text-slate-400">
-                          rev {job.compositionSnapshot.revisionId.slice(0, 8)}
-                        </span>
+                        {job.targetAccountId && (() => {
+                          const acc = accounts.find((a) => a.id === job.targetAccountId);
+                          return acc ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-red-50 px-2 py-0.5 font-semibold text-red-700">
+                              <Youtube className="h-3 w-3" />
+                              {acc.channelTitle}
+                            </span>
+                          ) : null;
+                        })()}
+                        {job.compositionSnapshot && (
+                          <>
+                            <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
+                              قالب: {job.compositionSnapshot.name}
+                            </span>
+                            <span dir="ltr" className="font-mono text-[10px] text-slate-400">
+                              rev {job.compositionSnapshot.revisionId.slice(0, 8)}
+                            </span>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
