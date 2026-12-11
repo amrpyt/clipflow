@@ -40,6 +40,7 @@ fn data_root() -> PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    crate::adapters::self_update::cleanup_old_binary();
     let root = data_root();
     let db_path = root.join("clipflow.db");
     let assets_dir = root.join("assets");

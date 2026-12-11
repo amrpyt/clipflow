@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
+use crate::adapters::self_update::{APP_VERSION, UpdateInfo, apply_latest_update, check_update};
 use crate::adapters::tool_locator::ToolPaths;
 use crate::adapters::tools_bootstrap::{BootstrapState, ToolsBootstrapper};
 use crate::domain::auth::{AppSettings, PublicYoutubeAccount, PublishRequest};
@@ -55,6 +56,7 @@ impl IntoResponse for DomainError {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/app/update", get(api_check_update).post(api_apply_update))
         .route("/tools/bootstrap", get(get_bootstrap).post(start_bootstrap))
         .route("/settings", get(get_settings).put(save_settings))
         .route("/settings/cookies", post(upload_cookies))
@@ -100,11 +102,21 @@ pub fn router(state: AppState) -> Router {
 async fn health(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
+        "version": APP_VERSION,
         "encoder": st.pipeline.compositor.detected_encoder(),
         "encoderLabel": st.pipeline.compositor.detected_encoder().label(),
         "tools": ToolPaths::discover().status(),
         "bootstrap": st.bootstrapper.snapshot(),
     }))
+}
+
+async fn api_check_update() -> Result<Json<UpdateInfo>, DomainError> {
+    Ok(Json(check_update().await?))
+}
+
+async fn api_apply_update() -> Result<Json<Value>, DomainError> {
+    let info = apply_latest_update().await?;
+    Ok(Json(json!({ "restarting": true, "latestVersion": info.latest_version })))
 }
 
 async fn get_bootstrap(State(st): State<AppState>) -> Json<BootstrapState> {

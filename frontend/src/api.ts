@@ -44,8 +44,20 @@ export interface BootstrapState {
   error: string | null;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  downloadUrl: string | null;
+  releaseUrl: string;
+  notes: string;
+}
+
 export const api = {
   health: () => request<HealthResponse>("/api/health"),
+  checkUpdate: () => request<UpdateInfo>("/api/app/update"),
+  applyUpdate: () =>
+    request<{ restarting: boolean; latestVersion: string }>("/api/app/update", { method: "POST" }),
   getBootstrap: () => request<BootstrapState>("/api/tools/bootstrap"),
   startBootstrap: () => request<BootstrapState>("/api/tools/bootstrap", { method: "POST" }),
 

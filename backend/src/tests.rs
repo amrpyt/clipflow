@@ -844,3 +844,15 @@ async fn captions_retime_ass_rtl_burnin_and_ffmpeg_waveform_extraction() {
         .unwrap();
     assert!(png.len() > 1000);
 }
+
+#[test]
+fn self_update_semver_comparison_handles_v_prefix_and_ordering() {
+    use crate::adapters::self_update::{is_newer_version, parse_semver};
+
+    assert_eq!(parse_semver("v2.0.1"), (2, 0, 1));
+    assert_eq!(parse_semver("2.10.3-beta"), (2, 10, 3));
+    assert!(is_newer_version("v2.0.2", "2.0.1"));
+    assert!(is_newer_version("2.1.0", "2.0.9"));
+    assert!(!is_newer_version("v2.0.1", "2.0.1"));
+    assert!(!is_newer_version("v1.9.9", "2.0.1"));
+}

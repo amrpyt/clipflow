@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
   Clapperboard,
+  Download,
   FolderOpen,
   Layers,
   Loader2,
   Palette,
+  RefreshCw,
   Settings,
   Sparkles,
   Trash2,
@@ -14,7 +16,7 @@ import {
   Youtube,
   Zap,
 } from "lucide-react";
-import { api, type BootstrapState } from "./api";
+import { api, type BootstrapState, type UpdateInfo } from "./api";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { QueuePage } from "./pages/QueuePage";
 import { TemplateStudioPage } from "./pages/TemplateStudioPage";
@@ -44,6 +46,57 @@ export default function App() {
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
+
+  // Silent update check on startup
+  useEffect(() => {
+    api.checkUpdate().then(setUpdateInfo).catch(() => {});
+  }, []);
+
+  async function handleCheckUpdate(manual = false) {
+    setCheckingUpdate(true);
+    try {
+      const info = await api.checkUpdate();
+      setUpdateInfo(info);
+      if (manual) {
+        notify(
+          info.updateAvailable
+            ? `تحديث جديد متاح: v${info.latestVersion}!`
+            : `أنت على أحدث إصدار (v${info.currentVersion}) ✓`,
+        );
+      }
+    } catch {
+      if (manual) notify("تعذر الاتصال بـ GitHub لفحص التحديثات");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleApplyUpdate() {
+    setUpdatingApp(true);
+    notify("جاري تحميل التحديث وإعادة تشغيل ClipFlow تلقائياً...");
+    try {
+      await api.applyUpdate();
+      setTimeout(() => window.location.reload(), 3500);
+    } catch (err) {
+      setUpdatingApp(false);
+      notify(err instanceof Error ? err.message : "فشل التحديث التلقائي");
+    }
+  }
+
+  async function handleChangeMaxDownloads(n: number) {
+    if (!settings) return;
+    const next = { ...settings, maxConcurrentDownloads: n };
+    setSettings(next);
+    try {
+      await api.saveSettings(next);
+      notify(`تم ضبط التحميل المتوازي على ${n} فيديوهات معاً`);
+    } catch {
+      // ignore
+    }
+  }
 
   // Poll first-run auto-bootstrapper only if tools are not ready yet
   useEffect(() => {
@@ -211,8 +264,32 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Right: Live Active Pill + 1-click YouTube Channel Connect + Minimal Settings gear */}
+          {/* Right: Live Active Pill + Auto-Update + 1-click YouTube Channel Connect + Minimal Settings gear */}
           <div className="flex items-center gap-2">
+            {updateInfo?.updateAvailable ? (
+              <button
+                type="button"
+                data-testid="auto-update-btn"
+                disabled={updatingApp}
+                onClick={handleApplyUpdate}
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {updatingApp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                {updatingApp ? "جاري التحديث..." : `تحديث v${updateInfo.latestVersion}`}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="check-update-btn"
+                disabled={checkingUpdate}
+                onClick={() => handleCheckUpdate(true)}
+                title={updateInfo ? `الإصدار الحالي v${updateInfo.currentVersion} — فحص التحديثات` : "فحص التحديثات"}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                <span className="hidden sm:inline">تحديث</span>
+              </button>
+            )}
             {activeJobsCount > 0 && tab !== "queue" && (
               <button
                 type="button"
@@ -299,11 +376,13 @@ export default function App() {
           <DiscoverPage
             compositions={compositions}
             bindings={bindings}
+            maxConcurrentDownloads={settings?.maxConcurrentDownloads ?? 3}
+            onChangeMaxDownloads={handleChangeMaxDownloads}
             onNotify={notify}
             onRefreshBindings={() => api.listBindings().then(setBindings).catch(() => {})}
             onJobsQueued={() => {
               api.listJobs().then(setJobs).catch(() => {});
-              notify("تمت الإضافة للطابور — جاري التجهيز الآن!");
+              notify("تمت الإضافة للطابور — جاري التحميل والتجهيز بالتوازي!");
               setTab("queue");
             }}
           />
