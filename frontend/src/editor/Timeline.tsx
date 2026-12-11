@@ -47,6 +47,7 @@ export const Timeline: React.FC<Props> = ({
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragKindRef = useRef<"start" | "end" | null>(null);
+  const justDraggedRef = useRef(false);
 
   const safeDur = Math.max(1, durationSec);
   const clampedStart = clamp(startSec, 0, safeDur);
@@ -70,6 +71,7 @@ export const Timeline: React.FC<Props> = ({
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragKindRef.current = kind;
+    justDraggedRef.current = true;
   }
 
   function handlePointerMove(e: React.PointerEvent) {
@@ -82,8 +84,12 @@ export const Timeline: React.FC<Props> = ({
     }
   }
 
-  function handlePointerUp() {
+  function handlePointerUp(e?: React.PointerEvent) {
+    e?.stopPropagation();
     dragKindRef.current = null;
+    window.setTimeout(() => {
+      justDraggedRef.current = false;
+    }, 60);
   }
 
   return (
@@ -114,6 +120,7 @@ export const Timeline: React.FC<Props> = ({
       <div
         ref={trackRef}
         onClick={(e) => {
+          if (justDraggedRef.current) return;
           const sec = clientXToSec(e.clientX);
           const distStart = Math.abs(sec - clampedStart);
           const distEnd = Math.abs(sec - clampedEnd);
@@ -172,10 +179,12 @@ export const Timeline: React.FC<Props> = ({
           aria-valuemax={safeDur}
           aria-valuenow={clampedStart}
           data-testid="timeline-handle-start"
-          style={{ left: `calc(${startPct}% - 7px)` }}
+          style={{ left: `clamp(0px, calc(${startPct}% - 7px), calc(100% - 14px))` }}
+          onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => handlePointerDown(e, "start")}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onKeyDown={(e) => {
             const step = e.shiftKey ? 10 : 1;
             if (e.key === "ArrowLeft") onChangeRange(Math.max(0, clampedStart - step), clampedEnd);
@@ -195,10 +204,12 @@ export const Timeline: React.FC<Props> = ({
           aria-valuemax={safeDur}
           aria-valuenow={clampedEnd}
           data-testid="timeline-handle-end"
-          style={{ left: `calc(${endPct}% - 7px)` }}
+          style={{ left: `clamp(0px, calc(${endPct}% - 7px), calc(100% - 14px))` }}
+          onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => handlePointerDown(e, "end")}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onKeyDown={(e) => {
             const step = e.shiftKey ? 10 : 1;
             if (e.key === "ArrowLeft") onChangeRange(clampedStart, Math.max(clampedStart + 1, clampedEnd - step));

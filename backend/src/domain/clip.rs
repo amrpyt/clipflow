@@ -20,16 +20,16 @@ impl QualityPreset {
     pub fn format_arg(self) -> &'static str {
         match self {
             Self::Mp41080 => {
-                "b[height<=1080][protocol^=m3u8]/bv*[height<=1080][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=1080][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"
+                "bv*[height<=1080][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=1080][protocol^=m3u8]+ba[protocol^=m3u8]/b[height<=1080][protocol^=m3u8]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b"
             }
             Self::Mp4720 => {
-                "b[height<=720][protocol^=m3u8]/bv*[height<=720][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=720][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b"
+                "bv*[height<=720][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=720][protocol^=m3u8]+ba[protocol^=m3u8]/b[height<=720][protocol^=m3u8]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b"
             }
             Self::Mp4480 => {
-                "b[height<=480][protocol^=m3u8]/bv*[height<=480][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=480][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b"
+                "bv*[height<=480][vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[height<=480][protocol^=m3u8]+ba[protocol^=m3u8]/b[height<=480][protocol^=m3u8]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/b"
             }
             Self::Best => {
-                "b[protocol^=m3u8]/bv*[vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[protocol^=m3u8]+ba[protocol^=m3u8]/bv*+ba/b"
+                "bv*[vcodec^=avc][protocol^=m3u8]+ba[protocol^=m3u8]/bv*[protocol^=m3u8]+ba[protocol^=m3u8]/b[protocol^=m3u8]/bv*+ba/b"
             }
         }
     }

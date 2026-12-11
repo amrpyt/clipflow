@@ -226,6 +226,20 @@ impl StorePort for SqliteStore {
                 return Ok(true);
             }
         }
+        // Also protect assets referenced by active queued/rendering jobs' immutable snapshots!
+        for job in self.list_jobs()? {
+            if matches!(
+                job.stage,
+                crate::domain::job::JobStage::Queued
+                    | crate::domain::job::JobStage::Downloading
+                    | crate::domain::job::JobStage::AnalyzingSilence
+                    | crate::domain::job::JobStage::Rendering
+            ) && let Some(snap) = job.composition_snapshot
+                && snap.referenced_asset_ids().iter().any(|id| id == asset_id)
+            {
+                return Ok(true);
+            }
+        }
         Ok(false)
     }
 
@@ -340,9 +354,19 @@ impl StorePort for SqliteStore {
     }
 
     fn upsert_account(&self, acc: &YoutubeAccount) -> AppResult<()> {
+        // Deduplicate by YouTube `channel_id` so reconnecting the same channel updates tokens cleanly.
+        let existing_same_channel: Vec<String> = self
+            .list_accounts()?
+            .into_iter()
+            .filter(|a| !acc.channel_id.is_empty() && a.channel_id == acc.channel_id && a.id != acc.id)
+            .map(|a| a.id)
+            .collect();
         let json = serde_json::to_string(acc).map_err(|e| DomainError::Storage(e.to_string()))?;
-        self.lock()
-            .execute("INSERT OR REPLACE INTO accounts (id, json) VALUES (?1, ?2)", params![acc.id, json])
+        let c = self.lock();
+        for old_id in existing_same_channel {
+            let _ = c.execute("DELETE FROM accounts WHERE id = ?1", params![old_id]);
+        }
+        c.execute("INSERT OR REPLACE INTO accounts (id, json) VALUES (?1, ?2)", params![acc.id, json])
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }

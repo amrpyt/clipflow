@@ -1,6 +1,9 @@
 //! `auto-editor` CLI adapter implementing [`SilenceAnalyzerPort`] (`--export v3`).
 
 use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -40,7 +43,12 @@ struct V3Timeline {
 
 #[async_trait]
 impl SilenceAnalyzerPort for AutoEditorAdapter {
-    async fn analyze_kept_segments(&self, media_path: &Path, cfg: &SilenceConfig) -> AppResult<Vec<KeptSegment>> {
+    async fn analyze_kept_segments(
+        &self,
+        media_path: &Path,
+        cfg: &SilenceConfig,
+        cancel: Arc<AtomicBool>,
+    ) -> AppResult<Vec<KeptSegment>> {
         let bin = self
             .tools
             .auto_editor
@@ -52,7 +60,7 @@ impl SilenceAnalyzerPort for AutoEditorAdapter {
 
         tokio::task::spawn_blocking(move || {
             let v3_path = std::env::temp_dir().join(format!("clipflow-ae-{}.v3", uuid::Uuid::new_v4()));
-            let output = bg_command(&bin)
+            let mut child = bg_command(&bin)
                 .arg(&media)
                 .arg("--edit")
                 .arg(format!("audio:{:.1}dB", cfg.threshold_db))
@@ -67,15 +75,38 @@ impl SilenceAnalyzerPort for AutoEditorAdapter {
                 .arg("--progress")
                 .arg("none")
                 .arg("--no-open")
-                .output()
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
                 .map_err(|e| DomainError::Tool(format!("auto-editor launch failed: {e}")))?;
 
+            let stderr_handle = child.stderr.take().map(|mut se| {
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut buf = Vec::new();
+                    let _ = se.read_to_end(&mut buf);
+                    String::from_utf8_lossy(&buf).into_owned()
+                })
+            });
+
+            let status = loop {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&v3_path);
+                    return Err(DomainError::Tool("Cancelled by user".into()));
+                }
+                match child.try_wait()? {
+                    Some(s) => break s,
+                    None => std::thread::sleep(std::time::Duration::from_millis(80)),
+                }
+            };
+            let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
             let v3_text = std::fs::read_to_string(&v3_path);
             let _ = std::fs::remove_file(&v3_path);
 
-            if !output.status.success() {
-                let err = String::from_utf8_lossy(&output.stderr);
-                return Err(DomainError::Tool(format!("auto-editor failed: {}", err.trim())));
+            if !status.success() {
+                return Err(DomainError::Tool(format!("auto-editor failed: {}", stderr_text.trim())));
             }
             let json = v3_text.map_err(|e| DomainError::Tool(format!("auto-editor did not produce .v3: {e}")))?;
             parse_v3_segments(&json)

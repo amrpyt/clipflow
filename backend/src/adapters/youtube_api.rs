@@ -16,7 +16,12 @@ pub struct YoutubeApiAdapter {
 
 impl YoutubeApiAdapter {
     pub fn new() -> Self {
-        Self { http: reqwest::Client::new() }
+        let http = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .unwrap_or_default();
+        Self { http }
     }
 }
 
@@ -54,6 +59,11 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
             .await
             .map_err(|e| DomainError::Youtube(format!("OAuth token request failed: {e}")))?;
 
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(DomainError::Youtube(format!("OAuth token HTTP {status}: {text}")));
+        }
         let v: serde_json::Value = resp
             .json()
             .await
@@ -121,6 +131,11 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
             .send()
             .await
             .map_err(|e| DomainError::Youtube(format!("Token refresh failed: {e}")))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(DomainError::Youtube(format!("Token refresh HTTP {status}: {text}")));
+        }
         let v: serde_json::Value = resp
             .json()
             .await
@@ -132,6 +147,9 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
         let expires_in = v["expires_in"].as_i64().unwrap_or(3600);
         let mut updated = account.clone();
         updated.access_token = access_token;
+        if let Some(new_refresh) = v["refresh_token"].as_str().filter(|s| !s.is_empty()) {
+            updated.refresh_token = Some(new_refresh.to_string());
+        }
         updated.expires_at_epoch = now + expires_in - 60;
         Ok(updated)
     }
@@ -145,6 +163,9 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
     ) -> AppResult<UploadedVideo> {
         use tokio::io::AsyncReadExt;
 
+        if req.title.trim().is_empty() {
+            return Err(DomainError::InvalidInput("عنوان الفيديو مطلوب قبل النشر".into()));
+        }
         let mut file = tokio::fs::File::open(video_path).await?;
         let file_len = file.metadata().await?.len();
         if file_len == 0 {

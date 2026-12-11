@@ -125,9 +125,20 @@ impl PipelineService {
             .store
             .get_job(job_id)?
             .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
+        if matches!(
+            job.stage,
+            JobStage::Queued
+                | JobStage::Downloading
+                | JobStage::AnalyzingSilence
+                | JobStage::Rendering
+                | JobStage::Uploading
+        ) {
+            return Err(DomainError::InvalidInput("المهمة شغالة بالفعل حالياً".into()));
+        }
         job.stage = JobStage::Queued;
         job.progress = 0.0;
         job.error = None;
+        job.created_at = chrono::Utc::now().to_rfc3339();
         job.status_message = "في الطابور — جاري إعادة المحاولة...".into();
         self.enqueue(job)
     }
@@ -138,6 +149,9 @@ impl PipelineService {
             .store
             .get_job(job_id)?
             .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
+        if matches!(job.stage, JobStage::Uploading | JobStage::Done) {
+            return Err(DomainError::InvalidInput("الفيديو قيد الرفع أو تم رفعه بالفعل".into()));
+        }
         let out_path = job
             .output_file_path
             .as_deref()
@@ -310,9 +324,32 @@ impl PipelineService {
         };
         let raw_path = acq.file_path.clone();
 
+        // Guard to guarantee intermediate YouTube raw downloads are NEVER leaked on cancel/error.
+        struct RawTempCleanup(Option<PathBuf>);
+        impl Drop for RawTempCleanup {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let _raw_cleanup = RawTempCleanup((!is_local_source).then(|| raw_path.clone()));
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DomainError::Tool("Cancelled by user".into()));
+        }
+
+        // Reload fresh job from DB before updating raw_file_path so we never resurrect deleted/cancelled jobs!
         if !is_local_source {
-            job.raw_file_path = Some(raw_path.to_string_lossy().into_owned());
-            self.store.upsert_job(&job)?;
+            let Some(mut fresh) = self.store.get_job(job_id)? else {
+                return Err(DomainError::Tool("Cancelled by user".into()));
+            };
+            if fresh.stage == JobStage::Cancelled {
+                return Err(DomainError::Tool("Cancelled by user".into()));
+            }
+            fresh.raw_file_path = Some(raw_path.to_string_lossy().into_owned());
+            self.store.upsert_job(&fresh)?;
+            job = fresh;
         }
 
         let composition = if let Some(snap) = job.composition_snapshot.clone() {
@@ -340,7 +377,11 @@ impl PipelineService {
 
         let speech_intervals: Option<Vec<crate::domain::edit_plan::TimeIntervalUs>> = if silence_cfg.enabled {
             self.update_progress(job_id, JobStage::AnalyzingSilence, 0.45, "جاري تحليل وقص السكتات...".into());
-            match self.silence.analyze_kept_segments(&raw_path, &silence_cfg).await {
+            match self
+                .silence
+                .analyze_kept_segments(&raw_path, &silence_cfg, cancel.clone())
+                .await
+            {
                 Ok(segs) => Some(
                     segs.into_iter()
                         .map(|s| crate::domain::edit_plan::TimeIntervalUs {
@@ -350,6 +391,9 @@ impl PipelineService {
                         .collect(),
                 ),
                 Err(e) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(e);
+                    }
                     tracing::warn!("silence analysis skipped ({e}); keeping exact trimmed interval");
                     None
                 }
@@ -433,6 +477,9 @@ impl PipelineService {
 
     fn update_progress(&self, job_id: &str, stage: JobStage, progress: f32, msg: String) {
         if let Ok(Some(mut job)) = self.store.get_job(job_id) {
+            if matches!(job.stage, JobStage::Cancelled | JobStage::Failed | JobStage::Done) {
+                return;
+            }
             job.stage = stage;
             job.progress = progress.clamp(0.0, 1.0);
             job.status_message = msg;
@@ -458,6 +505,7 @@ impl PipelineService {
 fn sanitize_filename(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
+        .filter(|c| !c.is_control())
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             _ => c,

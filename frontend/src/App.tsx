@@ -65,6 +65,19 @@ export default function App() {
   const [appVersion, setAppVersion] = useState<string>("");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
+  const unmountedRef = useRef(false);
+  const jobsRef = useRef<BulkJob[]>([]);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    jobsRef.current = jobs;
+  }, [jobs]);
 
   // Fetch version + silent update check on startup
   useEffect(() => {
@@ -75,6 +88,12 @@ export default function App() {
   }, []);
 
   async function handleShutdownApp() {
+    if (activeJobsCount > 0) {
+      const ok = window.confirm(
+        `يوجد حالياً ${activeJobsCount} مهمة شغالة — هل أنت متأكد من إغلاق ClipFlow وإيقافها؟`,
+      );
+      if (!ok) return;
+    }
     notify("تم إغلاق ClipFlow — يمكنك إغلاق النافذة الآن.");
     try {
       await api.shutdownApp();
@@ -107,15 +126,31 @@ export default function App() {
     setUpdatingApp(true);
     notify("جاري تحميل التحديث وإعادة تشغيل ClipFlow تلقائياً...");
     try {
-      await api.applyUpdate();
-      setTimeout(() => window.location.reload(), 3500);
+      const res = await api.applyUpdate();
+      const targetVer = res.latestVersion;
+      // Poll /api/health until the restarted binary comes back online (up to 30s)
+      const deadline = Date.now() + 30_000;
+      await new Promise((r) => setTimeout(r, 1200));
+      while (Date.now() < deadline && !unmountedRef.current) {
+        try {
+          const h: any = await api.health();
+          if (h?.ok && (!targetVer || h.version === targetVer)) {
+            window.location.reload();
+            return;
+          }
+        } catch {
+          // Server is restarting; keep polling
+        }
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      window.location.reload();
     } catch (err) {
       setUpdatingApp(false);
       notify(err instanceof Error ? err.message : "فشل التحديث التلقائي");
     }
   }
 
-  // Poll first-run auto-bootstrapper only if tools are not ready yet
+  // Poll first-run auto-bootstrapper only if tools are not ready yet (resilient to transient errors)
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
@@ -128,7 +163,9 @@ export default function App() {
           timer = window.setTimeout(poll, 800);
         }
       } catch {
-        // ignore transient errors
+        if (active) {
+          timer = window.setTimeout(poll, 2000);
+        }
       }
     }
     poll();
@@ -165,30 +202,40 @@ export default function App() {
   }, [loadAll]);
 
   useEffect(() => {
-    const unsub = api.subscribeJobEvents((ev) => {
-      setJobs((prev) => {
-        const idx = prev.findIndex((j) => j.id === ev.jobId);
-        if (idx === -1) {
+    const unsub = api.subscribeJobEvents(
+      (ev) => {
+        const current = jobsRef.current;
+        const existingIdx = current.findIndex((j) => j.id === ev.jobId);
+        if (existingIdx === -1) {
           api.listJobs().then(setJobs).catch(() => {});
-          return prev;
+          return;
         }
-        const next = [...prev];
-        next[idx] = {
-          ...next[idx],
-          stage: ev.stage,
-          progress: ev.progress,
-          statusMessage: ev.statusMessage,
-          outputFilePath: ev.outputFilePath ?? next[idx].outputFilePath,
-          youtubeVideoId: ev.youtubeVideoId ?? next[idx].youtubeVideoId,
-          youtubeUrl: ev.youtubeUrl ?? next[idx].youtubeUrl,
-          error: ev.error,
-        };
-        if (ev.stage === "ready" && prev[idx].stage !== "ready") {
-          notify(`جاهز للنشر: ${next[idx].title}`);
+        const prevJob = current[existingIdx];
+        if (ev.stage === "ready" && prevJob.stage !== "ready") {
+          notify(`جاهز للنشر: ${prevJob.title}`);
         }
-        return next;
-      });
-    });
+        setJobs((prev) => {
+          const idx = prev.findIndex((j) => j.id === ev.jobId);
+          if (idx === -1) return prev;
+          const next = [...prev];
+          next[idx] = {
+            ...next[idx],
+            stage: ev.stage,
+            progress: ev.progress,
+            statusMessage: ev.statusMessage,
+            outputFilePath: ev.outputFilePath ?? next[idx].outputFilePath,
+            youtubeVideoId: ev.youtubeVideoId ?? next[idx].youtubeVideoId,
+            youtubeUrl: ev.youtubeUrl ?? next[idx].youtubeUrl,
+            error: ev.error,
+          };
+          return next;
+        });
+      },
+      () => {
+        // Resync full jobs list after SSE reconnect so no progress event is ever missed.
+        api.listJobs().then(setJobs).catch(() => {});
+      },
+    );
     return unsub;
   }, [notify]);
 
@@ -197,19 +244,24 @@ export default function App() {
     try {
       const { url } = await api.getYoutubeAuthUrl();
       window.open(url, "_blank", "width=560,height=700");
-      // Poll accounts briefly so the UI updates automatically after Google sign-in
       const deadline = Date.now() + 90_000;
-      const beforeCount = accounts.length;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 2500));
-        const fresh = await api.listAccounts().catch(() => accounts);
-        if (fresh.length > beforeCount) {
+      const beforeSig = accounts.map((a) => `${a.id}:${a.channelTitle}`).join("|");
+      while (Date.now() < deadline && !unmountedRef.current) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (unmountedRef.current) return;
+        const fresh = await api.listAccounts().catch(() => null);
+        if (!fresh) continue;
+        const freshSig = fresh.map((a) => `${a.id}:${a.channelTitle}`).join("|");
+        if (fresh.length > accounts.length || freshSig !== beforeSig) {
           setAccounts(fresh);
+          notify("تم ربط قناة يوتيوب بنجاح!");
           break;
         }
       }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "تعذر بدء ربط قناة يوتيوب");
     } finally {
-      setConnecting(false);
+      if (!unmountedRef.current) setConnecting(false);
     }
   }
 
@@ -237,14 +289,14 @@ export default function App() {
       id: "queue",
       label: "المهام والنشر",
       icon: <Layers className="h-4 w-4" />,
-      badge: activeJobsCount || jobs.length || undefined,
+      badge: activeJobsCount > 0 ? activeJobsCount : undefined,
     },
   ];
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           {/* Brand + Live Version Badge */}
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm">
@@ -419,6 +471,9 @@ export default function App() {
               onClick={() => {
                 setSettingsMsg(null);
                 setSettingsOpen(true);
+                if (!settings) {
+                  api.getSettings().then(setSettings).catch(() => {});
+                }
               }}
               aria-label="الإعدادات"
               title="الإعدادات"
@@ -514,9 +569,15 @@ export default function App() {
       )}
 
       {/* Clean Minimal Settings Modal */}
-      {settingsOpen && settings && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+      {settingsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
+          onClick={() => setSettingsOpen(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">الحساب والإعدادات السريعة</h2>
               <button
@@ -528,6 +589,14 @@ export default function App() {
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            {!settings ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
+                جاري تحميل الإعدادات...
+              </div>
+            ) : (
+            <>
 
             {settingsMsg && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
@@ -590,9 +659,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    const saved = await api.saveSettings(settings);
-                    setSettings(saved);
-                    setSettingsMsg("تم حفظ مجلد الفيديوهات.");
+                    try {
+                      const saved = await api.saveSettings(settings);
+                      setSettings(saved);
+                      setSettingsMsg("تم حفظ مجلد الفيديوهات.");
+                    } catch (err) {
+                      setSettingsMsg(err instanceof Error ? err.message : "فشل حفظ الإعدادات");
+                    }
                   }}
                   className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800"
                 >
@@ -616,10 +689,14 @@ export default function App() {
                     key={n}
                     type="button"
                     onClick={async () => {
-                      const next = { ...settings, maxConcurrentDownloads: n };
-                      const saved = await api.saveSettings(next);
-                      setSettings(saved);
-                      setSettingsMsg(`تم ضبط التحميل المتوازي على ${n} فيديوهات في نفس الوقت.`);
+                      try {
+                        const next = { ...settings, maxConcurrentDownloads: n };
+                        const saved = await api.saveSettings(next);
+                        setSettings(saved);
+                        setSettingsMsg(`تم ضبط التحميل المتوازي على ${n} فيديوهات في نفس الوقت.`);
+                      } catch (err) {
+                        setSettingsMsg(err instanceof Error ? err.message : "فشل حفظ الإعداد");
+                      }
                     }}
                     className={`rounded-xl border py-2 text-xs font-semibold transition ${
                       settings.maxConcurrentDownloads === n
@@ -642,12 +719,16 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    const res = await api.autoImportCookies();
-                    if (res.found && res.settings) {
-                      setSettings(res.settings);
-                      setSettingsMsg("تم سحب كوكيز يوتيوب تلقائياً من Downloads!");
-                    } else {
-                      setSettingsMsg("افتح يوتيوب في Chrome واضغط Export من إضافة Get cookies.txt LOCALLY أولاً.");
+                    try {
+                      const res = await api.autoImportCookies();
+                      if (res.found && res.settings) {
+                        setSettings(res.settings);
+                        setSettingsMsg("تم سحب كوكيز يوتيوب تلقائياً من Downloads!");
+                      } else {
+                        setSettingsMsg("افتح يوتيوب في Chrome واضغط Export من إضافة Get cookies.txt LOCALLY أولاً.");
+                      }
+                    } catch (err) {
+                      setSettingsMsg(err instanceof Error ? err.message : "تعذر سحب الكوكيز");
                     }
                   }}
                   className="flex-1 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-600"
@@ -663,15 +744,22 @@ export default function App() {
                     className="hidden"
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = "";
                       if (!f) return;
-                      const updated = await api.uploadCookies(f);
-                      setSettings(updated);
-                      setSettingsMsg("تم حفظ ملف الكوكيز بنجاح!");
+                      try {
+                        const updated = await api.uploadCookies(f);
+                        setSettings(updated);
+                        setSettingsMsg("تم حفظ ملف الكوكيز بنجاح!");
+                      } catch (err) {
+                        setSettingsMsg(err instanceof Error ? err.message : "فشل رفع ملف الكوكيز");
+                      }
                     }}
                   />
                 </label>
               </div>
             </div>
+            </>
+            )}
           </div>
         </div>
       )}

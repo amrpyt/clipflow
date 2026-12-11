@@ -3,6 +3,7 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -22,7 +23,9 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
+import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
+import { localizeError } from "../utils/errorLocalization";
 
 interface Props {
   jobs: BulkJob[];
@@ -87,6 +90,9 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
   const [deleteLocal, setDeleteLocal] = useState(true);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [transcriptModal, setTranscriptModal] = useState<{ title: string; text: string } | null>(null);
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
@@ -98,9 +104,29 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
   // Live 1-second ticker for elapsed timer while any job is active
   useEffect(() => {
     if (!hasActive) return;
+    setNowMs(Date.now());
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
   }, [hasActive]);
+
+  // Revoke thumbnail preview blob on unmount
+  useEffect(() => {
+    return () => {
+      if (thumbPreview) URL.revokeObjectURL(thumbPreview);
+    };
+  }, [thumbPreview]);
+
+  // Close open modals on Escape
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (previewJob) setPreviewJob(null);
+      else if (transcriptModal) setTranscriptModal(null);
+      else if (publishTarget && !publishing) setPublishTarget(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewJob, transcriptModal, publishTarget, publishing]);
 
   function computeNextSmartSlot(hhmm: string): string {
     const [h, m] = hhmm.split(":").map((x) => Number(x) || 0);
@@ -132,35 +158,92 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
     if (thumbPreview) URL.revokeObjectURL(thumbPreview);
     setThumbPreview(null);
     setDeleteLocal(true);
+    setPublishError(null);
     setError(null);
   }
 
+  async function handleRetryJob(jobId: string) {
+    if (busyJobId === jobId) return;
+    setBusyJobId(jobId);
+    setError(null);
+    try {
+      await api.retryJob(jobId);
+      onNotify("جاري إعادة المحاولة...");
+      onRefresh();
+    } catch (err) {
+      setError(localizeError(err instanceof Error ? err.message : "فشل إعادة المحاولة").friendly);
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
+  async function handleCancelJob(jobId: string) {
+    if (busyJobId === jobId) return;
+    setBusyJobId(jobId);
+    try {
+      await api.cancelJob(jobId);
+      onRefresh();
+    } catch (err) {
+      setError(localizeError(err instanceof Error ? err.message : "تعذر إلغاء المهمة").friendly);
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
+  async function handleDeleteJob(jobId: string) {
+    if (busyJobId === jobId) return;
+    setBusyJobId(jobId);
+    try {
+      await api.deleteJob(jobId);
+      onRefresh();
+    } catch (err) {
+      setError(localizeError(err instanceof Error ? err.message : "تعذر حذف المهمة").friendly);
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
   async function handleCopySeoPrompt(job: BulkJob) {
-    const { prompt } = await api.buildSeoPrompt(
-      job.title,
-      `(فترة الكليب: ${fmtTime(job.startSec)} إلى ${fmtTime(job.endSec)})`,
-    );
-    await navigator.clipboard.writeText(prompt);
-    setCopiedId(job.id);
-    onNotify("تم نسخ برومبت العناوين والصور المصغرة!");
-    setTimeout(() => setCopiedId(null), 2500);
+    try {
+      const { prompt } = await api.buildSeoPrompt(
+        job.title,
+        `(فترة الكليب: ${fmtTime(job.startSec)} إلى ${fmtTime(job.endSec)})`,
+      );
+      await navigator.clipboard.writeText(prompt);
+      setCopiedId(job.id);
+      onNotify("تم نسخ برومبت العناوين والصور المصغرة!");
+      setTimeout(() => setCopiedId(null), 2500);
+    } catch (err) {
+      setError(localizeError(err instanceof Error ? err.message : "تعذر نسخ البرومبت").friendly);
+    }
   }
 
   async function handlePublishSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!publishTarget) return;
-    const targetAccount = accountId || accounts[0]?.id;
+    if (!publishTarget || publishing) return;
+    const targetAccount = accounts.some((a) => a.id === accountId) ? accountId : accounts[0]?.id;
     if (!targetAccount) {
-      setError("اربط قناتك على يوتيوب الأول من الزرار فوق.");
+      setPublishError("اربط قناتك على يوتيوب الأول من الزرار فوق.");
       return;
     }
     setPublishing(true);
-    setError(null);
+    setPublishError(null);
     try {
       let publishAt: string | null = null;
       let effectivePrivacy = privacyStatus;
-      if (scheduleEnabled && scheduleLocal) {
-        publishAt = new Date(scheduleLocal).toISOString();
+      if (scheduleEnabled) {
+        const dt = scheduleLocal ? new Date(scheduleLocal) : null;
+        if (!dt || Number.isNaN(dt.getTime())) {
+          setPublishError("اختر تاريخ ووقت جدولة صحيح.");
+          setPublishing(false);
+          return;
+        }
+        if (dt.getTime() <= Date.now() + 60_000) {
+          setPublishError("وقت الجدولة لازم يكون في المستقبل (على الأقل بعد دقيقة من الآن).");
+          setPublishing(false);
+          return;
+        }
+        publishAt = dt.toISOString();
         effectivePrivacy = "private";
       }
       const tags = tagsRaw
@@ -188,9 +271,10 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
         localStorage.setItem("clipflow_last_scheduled_ms", String(new Date(publishAt).getTime()));
       }
       setPublishTarget(null);
+      onNotify("تم رفع الفيديو على يوتيوب بنجاح!");
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "فشل الرفع لليوتيوب");
+      setPublishError(localizeError(err instanceof Error ? err.message : "فشل الرفع لليوتيوب").friendly);
     } finally {
       setPublishing(false);
     }
@@ -253,6 +337,8 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
             );
             const curStep = stepIndex(job.stage);
             const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(job.createdAt).getTime()) / 1000));
+            const localizedErr =
+              job.stage === "failed" ? localizeError(job.error || job.statusMessage) : null;
 
             return (
               <div
@@ -329,14 +415,15 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                     {(job.stage === "failed" || job.stage === "cancelled") && (
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.retryJob(job.id);
-                          onNotify("جاري إعادة المحاولة...");
-                          onRefresh();
-                        }}
-                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
+                        disabled={busyJobId === job.id}
+                        onClick={() => handleRetryJob(job.id)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-50"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
+                        {busyJobId === job.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        )}
                         إعادة المحاولة
                       </button>
                     )}
@@ -344,10 +431,11 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                     {isActive && (
                       <button
                         type="button"
-                        onClick={() => api.cancelJob(job.id)}
+                        disabled={busyJobId === job.id}
+                        onClick={() => handleCancelJob(job.id)}
                         aria-label="إلغاء"
                         title="إلغاء المهمة"
-                        className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-amber-50 hover:text-amber-600"
+                        className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-amber-50 hover:text-amber-600 disabled:opacity-50"
                       >
                         <XCircle className="h-4 w-4" />
                       </button>
@@ -355,13 +443,11 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
 
                     <button
                       type="button"
-                      onClick={async () => {
-                        await api.deleteJob(job.id);
-                        onRefresh();
-                      }}
+                      disabled={busyJobId === job.id}
+                      onClick={() => handleDeleteJob(job.id)}
                       aria-label="حذف"
                       title="حذف المهمة"
-                      className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -369,8 +455,8 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                 </div>
 
                 {/* Animated Shimmer Progress Bar + Live Telemetry */}
-                <div className="space-y-2">
-                  <div className="relative h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                <div className="space-y-2.5">
+                  <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
                     <div
                       className={`relative h-full rounded-full transition-all duration-500 ${
                         job.stage === "failed"
@@ -381,35 +467,48 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                       }`}
                       style={{ width: `${Math.max(isActive ? 6 : 0, pct)}%` }}
                     >
-                      {(job.stage === "failed" || job.stage === "cancelled") && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.retryJob(job.id);
-                          onNotify("جاري إعادة المحاولة...");
-                          onRefresh();
-                        }}
-                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        إعادة المحاولة
-                      </button>
-                    )}
-
-                    {isActive && (
+                      {isActive && (
                         <div className="animate-shimmer absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent" />
                       )}
                     </div>
                   </div>
 
-                  {/* Live Status Message */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
-                      {isActive && <Zap className="h-3.5 w-3.5 text-amber-500" />}
-                      {job.statusMessage}
-                    </span>
-                    {job.error && <span className="font-semibold text-rose-600">{job.error}</span>}
-                  </div>
+                  {/* Clean Single Status / Error Message (never duplicated!) */}
+                  {localizedErr ? (
+                    <div className="space-y-2.5">
+                      <div className="rounded-2xl border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 text-xs text-rose-800">
+                        <p className="font-semibold leading-relaxed">{localizedErr.friendly}</p>
+                        {localizedErr.technical && (
+                          <details className="mt-2">
+                            <summary className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-800">
+                              <ChevronDown className="h-3 w-3" />
+                              التفاصيل التقنية
+                            </summary>
+                            <pre
+                              dir="ltr"
+                              className="mt-1.5 max-h-28 overflow-auto rounded-lg bg-white/80 p-2 font-mono text-[10px] whitespace-pre-wrap text-slate-600"
+                            >
+                              {localizedErr.technical}
+                            </pre>
+                          </details>
+                        )}
+                      </div>
+                      {localizedErr.isBotCheck && (
+                        <CookiesRecoveryCard
+                          onNotify={onNotify}
+                          actionLabel="إعادة تحميل الفيديو"
+                          onResolved={() => handleRetryJob(job.id)}
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+                        {isActive && <Zap className="h-3.5 w-3.5 text-amber-500" />}
+                        {job.statusMessage}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* 4-Stage Visual Pipeline Stepper */}
@@ -676,6 +775,12 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                   امسح الفيديو من اللابتوب تلقائياً بعد اكتمال الرفع لتوفير المساحة
                 </label>
 
+                {publishError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                    {publishError}
+                  </div>
+                )}
+
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
@@ -699,26 +804,45 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
         </div>
       )}
 
-      {/* In-App Video Player Preview Modal */}
+      {/* In-App Video Player Preview Modal (supports both 16:9 and 9:16 Shorts!) */}
       {previewJob && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-3xl space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          onClick={() => {
+            setPreviewJob(null);
+            setPreviewError(null);
+          }}
+        >
+          <div
+            className="w-full max-w-3xl space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <h3 className="truncate text-sm font-bold text-slate-900">معاينة: {previewJob.title}</h3>
               <button
                 type="button"
-                onClick={() => setPreviewJob(null)}
+                onClick={() => {
+                  setPreviewJob(null);
+                  setPreviewError(null);
+                }}
                 className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <video
-              controls
-              autoPlay
-              src={api.jobVideoUrl(previewJob.id)}
-              className="aspect-video w-full rounded-2xl bg-black"
-            />
+            {previewError ? (
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center text-xs font-semibold text-rose-700">
+                {previewError}
+              </div>
+            ) : (
+              <video
+                controls
+                autoPlay
+                src={api.jobVideoUrl(previewJob.id)}
+                onError={() => setPreviewError("تعذر تشغيل ملف الفيديو — تأكد إنه لم يُحذف من الجهاز.")}
+                className="mx-auto max-h-[75vh] w-full rounded-2xl bg-black object-contain"
+              />
+            )}
           </div>
         </div>
       )}

@@ -88,7 +88,8 @@ pub fn parse_vod_playlist(playlist_url: &str, body: &str) -> Result<ParsedVodPla
             return Err(HlsFallbackReason::Encrypted);
         }
         if line.starts_with("#EXT-X-DISCONTINUITY") {
-            return Err(HlsFallbackReason::Discontinuity);
+            // Long YouTube livestream archives often contain harmless splice markers; continue parsing segments.
+            continue;
         }
         if line.starts_with("#EXT-X-BYTERANGE") {
             return Err(HlsFallbackReason::ByteRange);

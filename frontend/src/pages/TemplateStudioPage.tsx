@@ -56,15 +56,23 @@ export const TemplateStudioPage: React.FC<Props> = ({
     }
   }, [compositions]);
 
-  // Check for autosaved draft when switching templates
+  // Check for autosaved draft when switching templates (only if genuinely different and not a brand-new template)
   useEffect(() => {
-    const savedDraft = loadEditorDraft(state.doc.templateId || "new");
-    if (savedDraft && savedDraft.revisionId === state.doc.revisionId && JSON.stringify(savedDraft) !== JSON.stringify(state.doc)) {
+    if (!state.doc.templateId) {
+      setRestorableDraft(null);
+      return;
+    }
+    const savedDraft = loadEditorDraft(state.doc.templateId);
+    if (
+      savedDraft &&
+      savedDraft.revisionId === state.doc.revisionId &&
+      JSON.stringify(savedDraft) !== JSON.stringify(state.doc)
+    ) {
       setRestorableDraft(savedDraft);
     } else {
       setRestorableDraft(null);
     }
-  }, [state.doc.templateId]);
+  }, [state.doc.templateId, state.doc.revisionId]);
 
   // Autosave dirty changes
   useEffect(() => {
@@ -81,18 +89,24 @@ export const TemplateStudioPage: React.FC<Props> = ({
     };
   }, []);
 
-  // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Arrow nudging)
+  // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+S — using e.code so they work on Arabic keyboard layouts too!)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") {
+        e.preventDefault();
+        void handleSave();
+        return;
+      }
+
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyZ") {
         e.preventDefault();
         dispatch({ type: e.shiftKey ? "REDO" : "UNDO" });
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyY") {
         e.preventDefault();
         dispatch({ type: "REDO" });
         return;
@@ -151,6 +165,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
       const saved = await api.saveComposition(state.doc);
       clearEditorDraft(state.doc.templateId || "new");
       clearEditorDraft(saved.templateId);
+      setRestorableDraft(null);
       dispatch({ type: "MARK_SAVED", doc: saved });
       setInfo(`تم حفظ النسخة بنجاح (${saved.revisionId.slice(0, 8)}).`);
       onNotify(`تم حفظ القالب "${saved.name}" بنجاح!`);
@@ -164,6 +179,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
 
   async function handleDelete() {
     if (!state.doc.templateId) return;
+    if (!window.confirm(`هل أنت متأكد من حذف القالب "${state.doc.name}"؟`)) return;
     setError(null);
     try {
       await api.deleteComposition(state.doc.templateId);

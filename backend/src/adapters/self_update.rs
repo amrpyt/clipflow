@@ -121,6 +121,9 @@ pub async fn check_update() -> AppResult<UpdateInfo> {
 /// Download the latest `ClipFlow.exe`, swap it in place atomically, and trigger a clean restart.
 pub async fn apply_latest_update() -> AppResult<UpdateInfo> {
     let info = check_update().await?;
+    if !info.update_available {
+        return Ok(info);
+    }
     let url = info
         .download_url
         .as_deref()
@@ -176,8 +179,9 @@ pub async fn apply_latest_update() -> AppResult<UpdateInfo> {
         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
         #[cfg(windows)]
         {
+            // `ping -n 2 127.0.0.1` works reliably under CREATE_NO_WINDOW (unlike `timeout`, which fails without a console).
             let _ = bg_command(std::path::Path::new("cmd"))
-                .args(["/C", "timeout", "/T", "1", "/NOBREAK", ">NUL", "&", "start", "", &exe_str])
+                .args(["/C", "ping", "-n", "2", "127.0.0.1", ">NUL", "&", "start", "", &exe_str])
                 .spawn();
         }
         std::process::exit(0);

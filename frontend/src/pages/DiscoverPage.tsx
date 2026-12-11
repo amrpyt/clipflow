@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   ClipboardPaste,
@@ -14,11 +14,11 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Upload,
   X,
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
+import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { Timeline, peaksFromTranscript } from "../editor/Timeline";
 import {
   fmtTime,
@@ -30,6 +30,7 @@ import {
   type TranscriptSegment,
   type VideoMetadata,
 } from "../types";
+import { localizeError } from "../utils/errorLocalization";
 
 const SILENCE_MODES: { id: string; label: string; cfg: SilenceConfig }[] = [
   {
@@ -106,7 +107,9 @@ function parseTimeInput(raw: string): number | null {
     .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
     .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
   if (!normalized) return null;
-  const parts = normalized.split(":").map((p) => Number(p.trim()));
+  const rawParts = normalized.split(":").map((p) => p.trim());
+  if (rawParts.some((p) => p.length === 0)) return null;
+  const parts = rawParts.map((p) => Number(p));
   if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
   if (parts.length === 2) return parts[0] * 60 + parts[1];
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
@@ -137,23 +140,27 @@ export const DiscoverPage: React.FC<Props> = ({
   // Friendly error + 1-click YouTube cookies recovery
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [uploadingCookies, setUploadingCookies] = useState(false);
-  const [watchingDownloads, setWatchingDownloads] = useState(false);
   const [copiedPromptRowId, setCopiedPromptRowId] = useState<string | null>(null);
+  const didInitTplRef = useRef(Boolean(defaultTplId));
+  const didInitAccRef = useRef(Boolean(defaultAccId));
 
-  // Fill initial card defaults once compositions/accounts finish loading asynchronously
+  // Fill initial card defaults ONCE when compositions/accounts load asynchronously (never overwrite explicit user choice!)
   useEffect(() => {
-    if (!defaultTplId && !defaultAccId) return;
+    const applyTpl = !didInitTplRef.current && Boolean(defaultTplId);
+    const applyAcc = !didInitAccRef.current && Boolean(defaultAccId);
+    if (!applyTpl && !applyAcc) return;
+    if (applyTpl) didInitTplRef.current = true;
+    if (applyAcc) didInitAccRef.current = true;
     setRows((prev) =>
       prev.map((r) => ({
         ...r,
-        templateId: r.templateId || defaultTplId,
-        targetAccountId: r.targetAccountId || defaultAccId,
+        templateId: applyTpl && !r.templateId ? defaultTplId : r.templateId,
+        targetAccountId: applyAcc && !r.targetAccountId ? defaultAccId : r.targetAccountId,
       })),
     );
   }, [defaultTplId, defaultAccId]);
 
-  const isBotCheck = Boolean(error && /confirm you.?re not a bot|cookies|sign in/i.test(error));
+  const localizedErr = error ? localizeError(error) : null;
 
   function updateRow(id: string, patch: Partial<ClipRow>) {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -283,27 +290,32 @@ export const DiscoverPage: React.FC<Props> = ({
 
   async function handleImportBulkText() {
     if (!importText.trim()) return;
-    const { clips: parsed } = await api.parseBulk(importText.trim());
-    if (parsed.length === 0) {
-      setError("لم يتم التعرف على توقيتات أو روابط في النص الملصوق.");
-      return;
+    try {
+      const { clips: parsed } = await api.parseBulk(importText.trim());
+      if (parsed.length === 0) {
+        setError("لم يتم التعرف على توقيتات أو روابط في النص الملصوق.");
+        return;
+      }
+      const fallbackUrl = rows.find((r) => r.sourceKind === "youtube" && r.url.trim())?.url.trim() ?? "";
+      const importedRows: ClipRow[] = parsed.map((c) => ({
+        ...makeRow(c.url || fallbackUrl, defaultTplId, defaultAccId),
+        mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
+        fromText: c.endSec > c.startSec ? fmtTime(c.startSec) : "",
+        toText: c.endSec > c.startSec ? fmtTime(c.endSec) : "",
+        title: c.title,
+      }));
+      setRows((prev) => {
+        const hasOnlyEmptyFirst =
+          prev.length === 1 && !prev[0].url.trim() && !prev[0].localFilePath.trim();
+        return hasOnlyEmptyFirst ? importedRows : [...prev, ...importedRows];
+      });
+      setImportText("");
+      setImportOpen(false);
+      setError(null);
+      onNotify(`تم استيراد ${importedRows.length} مقطع كبطاقات جاهزة!`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذر تحليل النص الملصوق");
     }
-    const fallbackUrl = rows.find((r) => r.url.trim())?.url.trim() ?? "";
-    const importedRows: ClipRow[] = parsed.map((c) => ({
-      ...makeRow(c.url || fallbackUrl),
-      mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
-      fromText: c.endSec > c.startSec ? fmtTime(c.startSec) : "",
-      toText: c.endSec > c.startSec ? fmtTime(c.endSec) : "",
-      title: c.title,
-    }));
-    setRows((prev) => {
-      const hasOnlyEmptyFirst = prev.length === 1 && !prev[0].url.trim();
-      return hasOnlyEmptyFirst ? importedRows : [...prev, ...importedRows];
-    });
-    setImportText("");
-    setImportOpen(false);
-    setError(null);
-    onNotify(`تم استيراد ${importedRows.length} مقطع كبطاقات جاهزة!`);
   }
 
   async function handleStartAll() {
@@ -346,15 +358,10 @@ export const DiscoverPage: React.FC<Props> = ({
         const s = parseTimeInput(r.fromText);
         const e = parseTimeInput(r.toText);
         if (s === null && e === null) {
-          validClips.push({
-            url,
-            localSourcePath: localPath || null,
-            templateId: rowTpl,
-            targetAccountId: rowAcc,
-            title: baseTitle,
-            startSec: 0,
-            endSec: 0,
-          });
+          setError(
+            `في «مقطع #${i + 1}» اخترت «جزء محدد» بدون كتابة التوقيت — اكتب من/إلى أو اختر «الفيديو كامل».`,
+          );
+          return;
         } else if (s === null || e === null || e <= s) {
           setError(`راجع التوقيت في «مقطع #${i + 1}» — اكتب البداية والنهاية بشكل صحيح (مثال: 01:00 إلى 05:30).`);
           return;
@@ -391,41 +398,6 @@ export const DiscoverPage: React.FC<Props> = ({
     }
   }
 
-  async function handleQuickCookiesUpload(file: File | undefined) {
-    if (!file) return;
-    setUploadingCookies(true);
-    try {
-      await api.uploadCookies(file);
-      setError(null);
-      setSuccessMsg("تم تفعيل يوتيوب بنجاح! يمكنك المتابعة الآن.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "فشل رفع الملف");
-    } finally {
-      setUploadingCookies(false);
-    }
-  }
-
-  async function handleAutoWatchCookies() {
-    window.open("https://www.youtube.com", "_blank");
-    setWatchingDownloads(true);
-    const deadline = Date.now() + 90_000;
-    while (Date.now() < deadline) {
-      try {
-        const res = await api.autoImportCookies();
-        if (res.found) {
-          setWatchingDownloads(false);
-          setError(null);
-          setSuccessMsg("تم ربط يوتيوب تلقائياً!");
-          return;
-        }
-      } catch {
-        // continue polling
-      }
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-    setWatchingDownloads(false);
-  }
-
   const filledCount = rows.filter((r) =>
     r.sourceKind === "local" ? r.localFilePath.trim().length > 0 : r.url.trim().length > 0,
   ).length;
@@ -446,43 +418,21 @@ export const DiscoverPage: React.FC<Props> = ({
       </div>
 
       {/* Error / Cookies Recovery Banner */}
-      {error && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-          {isBotCheck ? (
-            <div className="space-y-3">
-              <p className="font-semibold text-amber-950">يوتيوب طالب تأكيد سريع مرة واحدة على جهازك:</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href="https://chromewebstore.google.com/detail/get-cookies-txt-locally/cclelndahbckbenkjhflpdbgdldlbecc"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                >
-                  1) إضافة Chrome
-                </a>
-                <button
-                  type="button"
-                  onClick={handleAutoWatchCookies}
-                  disabled={watchingDownloads}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
-                >
-                  {watchingDownloads && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {watchingDownloads ? "مستني تضغط Export..." : "2) افتح يوتيوب واسحب تلقائياً"}
-                </button>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
-                  {uploadingCookies ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-                  اختيار الملف
-                  <input
-                    type="file"
-                    accept=".txt"
-                    className="hidden"
-                    onChange={(e) => handleQuickCookiesUpload(e.target.files?.[0])}
-                  />
-                </label>
-              </div>
-            </div>
+      {localizedErr && (
+        <div className="space-y-2.5">
+          {localizedErr.isBotCheck ? (
+            <CookiesRecoveryCard
+              onNotify={onNotify}
+              actionLabel="متابعة العمل"
+              onResolved={() => {
+                setError(null);
+                setSuccessMsg("تم تفعيل يوتيوب بنجاح! يمكنك المتابعة الآن.");
+              }}
+            />
           ) : (
-            <p className="text-xs font-medium">{error}</p>
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+              {localizedErr.friendly}
+            </div>
           )}
         </div>
       )}
@@ -590,7 +540,14 @@ export const DiscoverPage: React.FC<Props> = ({
                       dir="ltr"
                       data-testid={`row-url-${idx}`}
                       value={row.url}
-                      onChange={(e) => updateRow(row.id, { url: e.target.value })}
+                      onChange={(e) =>
+                        updateRow(row.id, {
+                          url: e.target.value,
+                          meta: null,
+                          segments: undefined,
+                          timelineOpen: false,
+                        })
+                      }
                       placeholder="https://www.youtube.com/watch?v=..."
                       className="w-full rounded-2xl border border-slate-300 bg-slate-50/70 py-2.5 pr-4 pl-20 text-left font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none"
                     />

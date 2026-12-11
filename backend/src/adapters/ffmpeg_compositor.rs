@@ -26,11 +26,20 @@ pub struct FfmpegCompositor {
 
 impl FfmpegCompositor {
     pub fn new(tools: ToolPaths) -> Self {
-        let initial = tools.ffmpeg.as_deref().map(probe_best_encoder);
-        Self {
-            tools,
-            encoder: Arc::new(std::sync::RwLock::new(initial)),
+        let encoder = Arc::new(std::sync::RwLock::new(None));
+        // Probe GPU encoder asynchronously in the background so app startup is instant (<100ms).
+        if let Some(ff) = tools.ffmpeg.clone() {
+            let enc_slot = Arc::clone(&encoder);
+            std::thread::spawn(move || {
+                let detected = probe_best_encoder(&ff);
+                if let Ok(mut guard) = enc_slot.write()
+                    && guard.is_none()
+                {
+                    *guard = Some(detected);
+                }
+            });
         }
+        Self { tools, encoder }
     }
 
     fn ffmpeg(&self) -> AppResult<PathBuf> {
@@ -373,6 +382,139 @@ fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<f64> {
     parse_fps_fraction(&String::from_utf8_lossy(&out.stdout))
 }
 
+fn probe_has_audio(ffprobe: &Path, input: &Path) -> bool {
+    let Ok(out) = bg_command(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(input)
+        .output()
+    else {
+        return true;
+    };
+    !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+}
+
+struct TempFilesGuard(Vec<PathBuf>);
+impl Drop for TempFilesGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_ffmpeg_encode(
+    ffmpeg: &Path,
+    input_video: &Path,
+    output_video: &Path,
+    script_path: &Path,
+    built: &BuiltFiltergraph,
+    source_fps: f64,
+    encoder: HwEncoder,
+    expected_secs: f64,
+    cancel: &Arc<AtomicBool>,
+    on_progress: &(dyn Fn(f32, String) + Send + Sync),
+) -> Result<(), (bool, String)> {
+    let mut cmd = bg_command(ffmpeg);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "warning", "-progress", "pipe:1", "-i"])
+        .arg(input_video);
+    for inp in &built.extra_inputs {
+        if inp.is_concat_demuxer {
+            cmd.args(["-f", "concat", "-safe", "0"]);
+        } else if inp.loop_video {
+            let fr = format!("{:.2}", inp.framerate.unwrap_or(source_fps));
+            cmd.args(["-loop", "1", "-framerate", &fr]);
+        }
+        cmd.arg("-i").arg(&inp.path);
+    }
+    cmd.arg("-filter_complex_script")
+        .arg(script_path)
+        .args(["-map", &built.video_out_label]);
+    if let Some(a_lbl) = &built.audio_out_label {
+        cmd.args(["-map", a_lbl]);
+    }
+
+    match encoder {
+        HwEncoder::Nvenc => {
+            cmd.args(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-b:v", "0"]);
+        }
+        HwEncoder::Qsv => {
+            cmd.args(["-c:v", "h264_qsv", "-global_quality", "23", "-preset", "veryfast"]);
+        }
+        HwEncoder::Amf => {
+            cmd.args(["-c:v", "h264_amf", "-quality", "speed", "-qp_i", "22", "-qp_p", "22"]);
+        }
+        HwEncoder::CpuX264 => {
+            cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]);
+        }
+    }
+    if built.audio_out_label.is_some() {
+        cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+    }
+    cmd.args(["-movflags", "+faststart"])
+        .arg(output_video)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| (false, format!("ffmpeg render spawn failed: {e}")))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let err_handle = stderr.map(|se| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            for line in BufReader::new(se).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    buf.push(line);
+                }
+            }
+            buf
+        })
+    });
+
+    if let Some(so) = stdout {
+        for line in BufReader::new(so).lines().map_while(Result::ok) {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                break;
+            }
+            if let Some(us_str) = line.strip_prefix("out_time_us=")
+                && let Ok(us) = us_str.trim().parse::<f64>()
+            {
+                let cur_s = us / 1_000_000.0;
+                let pct = if expected_secs > 0.5 {
+                    (cur_s / expected_secs).clamp(0.0, 0.99) as f32
+                } else {
+                    0.5
+                };
+                on_progress(pct, format!("جاري الرندر ({}) {:.1}s…", encoder.label(), cur_s));
+            }
+        }
+    }
+
+    let status = child.wait().map_err(|e| (false, e.to_string()))?;
+    let err_lines = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(output_video);
+        return Err((true, "Cancelled by user".into()));
+    }
+    if !status.success() {
+        let msg = err_lines.last().cloned().unwrap_or_else(|| "ffmpeg render failed".into());
+        return Err((false, msg));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl VideoCompositorPort for FfmpegCompositor {
     fn detected_encoder(&self) -> HwEncoder {
@@ -440,6 +582,7 @@ impl VideoCompositorPort for FfmpegCompositor {
         let ffmpeg = self.ffmpeg()?.to_path_buf();
         let ffprobe = self.tools.ffprobe.clone().or_else(|| find_tool("ffprobe"));
         let encoder = self.resolve_encoder();
+        let encoder_cache = Arc::clone(&self.encoder);
 
         tokio::task::spawn_blocking(move || {
             if let Some(parent) = req.output_video.parent() {
@@ -454,18 +597,22 @@ impl VideoCompositorPort for FfmpegCompositor {
                 crate::domain::composition::CompositionDocument::neutral()
             };
 
-            // Detect real source FPS via ffprobe and lock to clean integer CFR (e.g. 29/30/60) so VFR livestreams never drift.
+            // Detect real source FPS & audio presence via ffprobe so silent/video-only files never crash.
             let raw_fps = ffprobe
                 .as_deref()
                 .and_then(|fp| probe_video_fps(fp, &req.input_video))
                 .unwrap_or(30.0);
+            let has_audio = ffprobe
+                .as_deref()
+                .map(|fp| probe_has_audio(fp, &req.input_video))
+                .unwrap_or(true);
             let source_fps = raw_fps.round().clamp(24.0, 60.0);
             let probe = crate::adapters::render_plan::SourceProbe {
                 fps: crate::domain::edit_plan::RationalFps {
                     num: source_fps as u32,
                     den: 1,
                 },
-                has_audio: true,
+                has_audio,
             };
 
             // Quantize kept segments to exact integer frame boundaries so video & audio durations match to <1ms.
@@ -474,34 +621,48 @@ impl VideoCompositorPort for FfmpegCompositor {
                 .as_ref()
                 .map(crate::domain::edit_plan::EditPlan::to_kept_segments)
                 .or(req.kept_segments);
-            let effective_kept = raw_kept.map(|segs| {
-                segs.into_iter()
-                    .filter_map(|s| {
-                        let q_start = (s.start_sec.max(0.0) * source_fps).round() / source_fps;
-                        let q_end = (s.end_sec.max(0.0) * source_fps).round() / source_fps;
-                        (q_end > q_start + (0.5 / source_fps)).then_some(KeptSegment {
-                            start_sec: q_start,
-                            end_sec: q_end,
+            let effective_kept = match raw_kept {
+                Some(segs) if !segs.is_empty() => {
+                    let quantized: Vec<KeptSegment> = segs
+                        .into_iter()
+                        .filter_map(|s| {
+                            let q_start = (s.start_sec.max(0.0) * source_fps).round() / source_fps;
+                            let q_end = (s.end_sec.max(0.0) * source_fps).round() / source_fps;
+                            (q_end > q_start + (0.5 / source_fps)).then_some(KeptSegment {
+                                start_sec: q_start,
+                                end_sec: q_end,
+                            })
                         })
-                    })
-                    .collect::<Vec<_>>()
-            });
+                        .collect();
+                    if quantized.is_empty() {
+                        return Err(DomainError::InvalidInput(
+                            "لم يتبقَ أي مقطع صوتي بعد قص السكتات — خفّض عتبة الصمت أو عطّل قص السكتات".into(),
+                        ));
+                    }
+                    Some(quantized)
+                }
+                _ => None,
+            };
 
             let expected_secs: f64 = effective_kept
                 .as_ref()
                 .map(|segs| segs.iter().map(|s| (s.end_sec - s.start_sec).max(0.0)).sum())
                 .unwrap_or(0.0);
 
-            // Extract uncompressed PCM WAV before audio concat so `inpoint`/`outpoint` is 100% sample-accurate
-            // (zero keyframe seek-back, zero echo/repeated speech, O(1) RAM even for 1000+ silence cuts!).
+            // Extract uncompressed PCM WAV before audio concat ONLY when the video has audio.
             let mut extra_temp_wav: Option<PathBuf> = None;
-            let audio_manifest = if let Some(segs) = effective_kept.as_deref()
+            let audio_manifest = if has_audio
+                && let Some(segs) = effective_kept.as_deref()
                 && !segs.is_empty()
             {
+                let max_end_sec = segs.iter().map(|s| s.end_sec).fold(0.0f64, f64::max);
                 let wav_path = std::env::temp_dir().join(format!("clipflow-pcm-{}.wav", uuid::Uuid::new_v4()));
-                let wav_ok = bg_command(&ffmpeg)
-                    .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-                    .arg(&req.input_video)
+                let mut wav_cmd = bg_command(&ffmpeg);
+                wav_cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"]).arg(&req.input_video);
+                if max_end_sec > 0.5 {
+                    wav_cmd.args(["-t", &format!("{:.3}", max_end_sec + 1.0)]);
+                }
+                let wav_ok = wav_cmd
                     .args(["-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le"])
                     .arg(&wav_path)
                     .status()
@@ -548,96 +709,51 @@ impl VideoCompositorPort for FfmpegCompositor {
             let script_path = std::env::temp_dir().join(format!("clipflow-render-{}.ffscript", uuid::Uuid::new_v4()));
             std::fs::write(&script_path, &built.script)?;
 
-            let mut cmd = bg_command(&ffmpeg);
-            cmd.args(["-y", "-hide_banner", "-loglevel", "warning", "-progress", "pipe:1", "-i"])
-                .arg(&req.input_video);
-            for inp in &built.extra_inputs {
-                if inp.is_concat_demuxer {
-                    cmd.args(["-f", "concat", "-safe", "0"]);
-                } else if inp.loop_video {
-                    let fr = format!("{:.2}", inp.framerate.unwrap_or(source_fps));
-                    cmd.args(["-loop", "1", "-framerate", &fr]);
-                }
-                cmd.arg("-i").arg(&inp.path);
-            }
-            cmd.arg("-filter_complex_script")
-                .arg(&script_path)
-                .args(["-map", &built.video_out_label]);
-            if let Some(a_lbl) = &built.audio_out_label {
-                cmd.args(["-map", a_lbl]);
-            }
+            let mut cleanup_paths = built.temp_files.clone();
+            cleanup_paths.push(script_path.clone());
+            let _cleanup_guard = TempFilesGuard(cleanup_paths);
 
-            // Hardware / fast CPU encoder args
-            match encoder {
-                HwEncoder::Nvenc => {
-                    cmd.args(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-b:v", "0"]);
-                }
-                HwEncoder::Qsv => {
-                    cmd.args(["-c:v", "h264_qsv", "-global_quality", "23", "-preset", "veryfast"]);
-                }
-                HwEncoder::Amf => {
-                    cmd.args(["-c:v", "h264_amf", "-quality", "speed", "-qp_i", "22", "-qp_p", "22"]);
-                }
-                HwEncoder::CpuX264 => {
-                    cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]);
-                }
-            }
-            cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
-                .arg(&req.output_video)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-
-            let mut child = cmd.spawn().map_err(|e| DomainError::Tool(format!("ffmpeg render spawn failed: {e}")))?;
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-            let err_handle = stderr.map(|se| {
-                std::thread::spawn(move || {
-                    let mut buf = Vec::new();
-                    for line in BufReader::new(se).lines().map_while(Result::ok) {
-                        if !line.trim().is_empty() {
-                            buf.push(line);
-                        }
+            match run_ffmpeg_encode(
+                &ffmpeg,
+                &req.input_video,
+                &req.output_video,
+                &script_path,
+                &built,
+                source_fps,
+                encoder,
+                expected_secs,
+                &cancel,
+                &*on_progress,
+            ) {
+                Ok(()) => {}
+                Err((true, msg)) => return Err(DomainError::Tool(msg)),
+                Err((false, gpu_err)) if encoder != HwEncoder::CpuX264 => {
+                    tracing::warn!(
+                        "GPU encoder {} failed at runtime ({gpu_err}); falling back to CPU libx264",
+                        encoder.label()
+                    );
+                    if let Ok(mut guard) = encoder_cache.write() {
+                        *guard = Some(HwEncoder::CpuX264);
                     }
-                    buf
-                })
-            });
-
-            if let Some(so) = stdout {
-                for line in BufReader::new(so).lines().map_while(Result::ok) {
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = child.kill();
-                        break;
-                    }
-                    if let Some(us_str) = line.strip_prefix("out_time_us=")
-                        && let Ok(us) = us_str.trim().parse::<f64>()
-                    {
-                        let cur_s = us / 1_000_000.0;
-                        let pct = if expected_secs > 0.5 {
-                            (cur_s / expected_secs).clamp(0.0, 0.99) as f32
-                        } else {
-                            0.5
-                        };
-                        on_progress(pct, format!("Rendering ({}) {:.1}s…", encoder.label(), cur_s));
-                    }
+                    on_progress(0.05, "جاري التبديل التلقائي للمعالج (CPU) لضمان نجاح الرندر…".into());
+                    run_ffmpeg_encode(
+                        &ffmpeg,
+                        &req.input_video,
+                        &req.output_video,
+                        &script_path,
+                        &built,
+                        source_fps,
+                        HwEncoder::CpuX264,
+                        expected_secs,
+                        &cancel,
+                        &*on_progress,
+                    )
+                    .map_err(|(_, msg)| DomainError::Tool(msg))?;
                 }
+                Err((false, msg)) => return Err(DomainError::Tool(msg)),
             }
 
-            let status = child.wait()?;
-            let err_lines = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-            let _ = std::fs::remove_file(&script_path);
-            for f in &built.temp_files {
-                let _ = std::fs::remove_file(f);
-            }
-
-            if cancel.load(Ordering::Relaxed) {
-                let _ = std::fs::remove_file(&req.output_video);
-                return Err(DomainError::Tool("Cancelled by user".into()));
-            }
-            if !status.success() {
-                let msg = err_lines.last().cloned().unwrap_or_else(|| "ffmpeg render failed".into());
-                return Err(DomainError::Tool(msg));
-            }
-            on_progress(1.0, "Render complete".into());
+            on_progress(1.0, "اكتمل الرندر بنجاح!".into());
             Ok(req.output_video)
         })
         .await

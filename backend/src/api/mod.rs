@@ -1,9 +1,11 @@
 //! Axum HTTP REST + SSE API and embedded static UI serving.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
+use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -40,6 +42,19 @@ pub struct AppState {
     pub bootstrapper: ToolsBootstrapper,
     pub assets_dir: PathBuf,
     pub port: u16,
+    pub oauth_states: Arc<Mutex<HashSet<String>>>,
+}
+
+impl AppState {
+    pub fn new(pipeline: PipelineService, bootstrapper: ToolsBootstrapper, assets_dir: PathBuf, port: u16) -> Self {
+        Self {
+            pipeline,
+            bootstrapper,
+            assets_dir,
+            port,
+            oauth_states: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
 }
 
 impl IntoResponse for DomainError {
@@ -105,6 +120,7 @@ pub fn router(state: AppState) -> Router {
 async fn health(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
+        "app": "clipflow",
         "version": APP_VERSION,
         "encoder": st.pipeline.compositor.detected_encoder(),
         "encoderLabel": st.pipeline.compositor.detected_encoder().label(),
@@ -195,9 +211,10 @@ async fn auto_import_cookies(State(st): State<AppState>) -> Result<Json<Value>, 
             if !name.ends_with(".txt") || !name.contains("cookie") {
                 continue;
             }
-            if let Ok(text) = std::fs::read_to_string(&p)
+            if let Ok(meta) = entry.metadata()
+                && meta.len() <= 2 * 1024 * 1024
+                && let Ok(text) = std::fs::read_to_string(&p)
                 && (text.contains("youtube.com") || text.contains(".google.com"))
-                && let Ok(meta) = entry.metadata()
                 && let Ok(modified) = meta.modified()
                 && newest.as_ref().is_none_or(|(t, _)| modified > *t)
             {
@@ -232,8 +249,12 @@ struct UrlBody {
 async fn analyze_video(State(st): State<AppState>, Json(body): Json<UrlBody>) -> Result<Json<Value>, DomainError> {
     let settings = st.pipeline.store.get_settings()?;
     let cookies = (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
-    let meta = st.pipeline.media.fetch_metadata(&body.url, cookies).await?;
-    let transcript = st.pipeline.media.fetch_transcript(&body.url, cookies).await.unwrap_or_default();
+    let (meta_res, transcript_res) = tokio::join!(
+        st.pipeline.media.fetch_metadata(&body.url, cookies),
+        st.pipeline.media.fetch_transcript(&body.url, cookies),
+    );
+    let meta = meta_res?;
+    let transcript = transcript_res.unwrap_or_default();
     Ok(Json(json!({ "metadata": meta, "transcript": transcript })))
 }
 
@@ -666,14 +687,20 @@ fn open_native_video_dialog() -> Result<Option<PathBuf>, DomainError> {
     {
         let script = r#"
 Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = 'CenterScreen'
+$owner.ShowInTaskbar = $false
+$owner.Opacity = 0
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
 $dlg.Title = 'اختر فيديو من جهازك — ClipFlow'
 $dlg.Filter = 'Video Files (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v)|*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v|All Files (*.*)|*.*'
 $dlg.Multiselect = $false
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     Write-Output $dlg.FileName
 }
+$owner.Dispose()
 "#;
         let out = crate::adapters::tool_locator::bg_command(std::path::Path::new("powershell.exe"))
             .args(["-NoProfile", "-STA", "-Command", script])
@@ -724,8 +751,14 @@ async fn enqueue_bulk(
 ) -> Result<Json<Vec<BulkJob>>, DomainError> {
     let mut created = Vec::new();
     for item in body.clips {
-        // Allow either a clipped section (`end_sec > start_sec`) OR a full-video download (`start_sec == 0 && end_sec == 0`).
-        if item.end_sec < item.start_sec || (item.end_sec == item.start_sec && item.start_sec > 0.0) {
+        // Reject NaN/Inf/negative times; allow either clipped section (`end_sec > start_sec`) OR full video (`0, 0`).
+        if !item.start_sec.is_finite()
+            || !item.end_sec.is_finite()
+            || item.start_sec < 0.0
+            || item.end_sec < 0.0
+            || item.end_sec < item.start_sec
+            || (item.end_sec == item.start_sec && item.start_sec > 0.0)
+        {
             continue;
         }
         // Per-item template takes precedence over batch fallback; capture its immutable snapshot!
@@ -795,6 +828,7 @@ async fn stream_job_video(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    use tokio_util::io::ReaderStream;
 
     let job = st
         .pipeline
@@ -806,47 +840,71 @@ async fn stream_job_video(
         .ok_or_else(|| DomainError::NotFound("rendered video not ready yet".into()))?;
     let mut file = tokio::fs::File::open(&path).await?;
     let total = file.metadata().await?.len();
+    if total == 0 {
+        return Err(DomainError::NotFound("rendered video file is empty".into()));
+    }
 
     if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
         && let Some(spec) = range_val.strip_prefix("bytes=")
         && let Some((a, b)) = spec.split_once('-')
     {
-        let start = a.trim().parse::<u64>().unwrap_or(0).min(total.saturating_sub(1));
+        let start = a.trim().parse::<u64>().unwrap_or(0);
+        if start >= total {
+            return Ok((
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!("bytes */{total}")).unwrap(),
+                )],
+            )
+                .into_response());
+        }
         let max_chunk = 4 * 1024 * 1024;
         let end = b
             .trim()
             .parse::<u64>()
             .ok()
-            .map(|e| e.min(total.saturating_sub(1)))
-            .unwrap_or_else(|| (start + max_chunk - 1).min(total.saturating_sub(1)));
-        let len = end.saturating_sub(start) + 1;
+            .map(|e| e.min(total - 1))
+            .unwrap_or_else(|| (start + max_chunk - 1).min(total - 1));
+        if end < start {
+            return Ok((
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!("bytes */{total}")).unwrap(),
+                )],
+            )
+                .into_response());
+        }
+        let len = end - start + 1;
         file.seek(std::io::SeekFrom::Start(start)).await?;
-        let mut buf = vec![0u8; len as usize];
-        file.read_exact(&mut buf).await?;
+        let limited = file.take(len);
+        let stream = ReaderStream::new(limited);
         return Ok((
             StatusCode::PARTIAL_CONTENT,
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static("video/mp4")),
                 (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
+                (header::CONTENT_LENGTH, HeaderValue::from_str(&len.to_string()).unwrap()),
                 (
                     header::CONTENT_RANGE,
                     HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")).unwrap(),
                 ),
             ],
-            buf,
+            Body::from_stream(stream),
         )
             .into_response());
     }
 
-    let mut buf = Vec::with_capacity(total as usize);
-    file.read_to_end(&mut buf).await?;
+    let stream = ReaderStream::new(file);
     Ok((
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, HeaderValue::from_static("video/mp4")),
             (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
+            (header::CONTENT_LENGTH, HeaderValue::from_str(&total.to_string()).unwrap()),
         ],
-        buf,
+        Body::from_stream(stream),
     )
         .into_response())
 }
@@ -885,6 +943,14 @@ async fn delete_account(State(st): State<AppState>, Path(id): Path<String>) -> R
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 async fn youtube_auth_url(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
     let settings = st.pipeline.store.get_settings()?;
     if settings.google_client_id.trim().is_empty() || settings.google_client_secret.trim().is_empty() {
@@ -892,11 +958,19 @@ async fn youtube_auth_url(State(st): State<AppState>) -> Result<Json<Value>, Dom
             "Enter your Google OAuth Client ID and Client Secret in Settings first.".into(),
         ));
     }
+    let state_token = uuid::Uuid::new_v4().to_string();
+    {
+        let mut states = st.oauth_states.lock().unwrap_or_else(|e| e.into_inner());
+        if states.len() > 32 {
+            states.clear();
+        }
+        states.insert(state_token.clone());
+    }
     let redirect = format!("http://127.0.0.1:{}/api/auth/youtube/callback", st.port);
     let url = st
         .pipeline
         .publisher
-        .build_oauth_url(&settings.google_client_id, &redirect, "clipflow");
+        .build_oauth_url(&settings.google_client_id, &redirect, &state_token);
     Ok(Json(json!({ "url": url, "redirectUri": redirect })))
 }
 
@@ -904,6 +978,7 @@ async fn youtube_auth_url(State(st): State<AppState>) -> Result<Json<Value>, Dom
 struct OAuthCallbackQuery {
     code: Option<String>,
     error: Option<String>,
+    state: Option<String>,
 }
 
 async fn youtube_auth_callback(
@@ -911,7 +986,19 @@ async fn youtube_auth_callback(
     Query(q): Query<OAuthCallbackQuery>,
 ) -> Html<String> {
     if let Some(err) = q.error {
-        return Html(format!("<h2>YouTube Sign-In Cancelled: {err}</h2><p>You can close this tab.</p>"));
+        let safe_err = escape_html(&err);
+        return Html(format!(
+            "<h2>YouTube Sign-In Cancelled: {safe_err}</h2><p>You can close this tab.</p>"
+        ));
+    }
+    let valid_state = q.state.as_deref().is_some_and(|s| {
+        st.oauth_states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(s)
+    });
+    if !valid_state {
+        return Html("<h2>Invalid or expired OAuth state. Please start sign-in from ClipFlow again.</h2>".into());
     }
     let Some(code) = q.code else {
         return Html("<h2>Missing OAuth code.</h2>".into());
@@ -928,15 +1015,18 @@ async fn youtube_auth_callback(
     {
         Ok(acc) => {
             let _ = st.pipeline.store.upsert_account(&acc);
+            let safe_title = escape_html(&acc.channel_title);
             Html(format!(
                 "<html><body style='background:#f8fafc;color:#0f172a;font-family:\"Google Sans\",\"Noto Sans Arabic\",sans-serif;text-align:center;padding:60px'>\
-                <h2>Connected YouTube Channel: {}</h2>\
+                <h2>Connected YouTube Channel: {safe_title}</h2>\
                 <p>You can close this tab and return to ClipFlow.</p>\
-                <script>setTimeout(()=>window.close(), 1500);</script></body></html>",
-                acc.channel_title
+                <script>setTimeout(()=>window.close(), 1500);</script></body></html>"
             ))
         }
-        Err(e) => Html(format!("<h2>OAuth Error</h2><pre>{e}</pre>")),
+        Err(e) => {
+            let safe_e = escape_html(&e.to_string());
+            Html(format!("<h2>OAuth Error</h2><pre>{safe_e}</pre>"))
+        }
     }
 }
 

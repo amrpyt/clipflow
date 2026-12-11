@@ -270,8 +270,21 @@ export const api = {
   deleteAccount: (id: string) => request<void>(`/api/accounts/${id}`, { method: "DELETE" }),
   getYoutubeAuthUrl: () => request<{ url: string; redirectUri: string }>("/api/auth/youtube/url"),
 
-  subscribeJobEvents: (onEvent: (ev: JobProgressEvent) => void): (() => void) => {
+  subscribeJobEvents: (
+    onEvent: (ev: JobProgressEvent) => void,
+    onReconnect?: () => void,
+  ): (() => void) => {
     const es = new EventSource("/api/jobs/events");
+    let hadError = false;
+    es.onopen = () => {
+      if (hadError) {
+        hadError = false;
+        onReconnect?.();
+      }
+    };
+    es.onerror = () => {
+      hadError = true;
+    };
     es.onmessage = (e) => {
       try {
         onEvent(JSON.parse(e.data) as JobProgressEvent);

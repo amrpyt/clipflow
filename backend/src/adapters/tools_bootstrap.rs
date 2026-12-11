@@ -141,11 +141,12 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
     let need_ff = missing.iter().any(|m| m == "ffmpeg" || m == "ffprobe");
 
     if need_ytdlp {
-        set_progress(&state, 0.08, "تحميل محرك يوتيوب (yt-dlp)... 1/3");
+        set_progress(&state, 0.08, "تحميل محرك يوتيوب (yt-dlp)... 1/4");
         download_file_atomic(
             &client,
             YT_DLP_URL,
             &tools_dir.join("yt-dlp.exe"),
+            b"MZ",
             &state,
             0.08,
             0.25,
@@ -155,11 +156,12 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
     }
 
     if need_ae {
-        set_progress(&state, 0.28, "تحميل محرك قص السكتات (auto-editor)... 2/3");
+        set_progress(&state, 0.28, "تحميل محرك قص السكتات (auto-editor)... 2/4");
         download_file_atomic(
             &client,
             AUTO_EDITOR_URL,
             &tools_dir.join("auto-editor.exe"),
+            b"MZ",
             &state,
             0.28,
             0.48,
@@ -169,7 +171,7 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
     }
 
     if need_ff {
-        set_progress(&state, 0.50, "تحميل محرك الرندر (FFmpeg)... 3/3");
+        set_progress(&state, 0.50, "تحميل محرك الرندر (FFmpeg)... 3/4");
         let zip_path = tools_dir.join("ffmpeg-essentials.zip");
         let mut last_err = String::new();
         let mut downloaded_ok = false;
@@ -179,7 +181,7 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
             } else {
                 "جاري التحميل من سيرفر احتياطي (FFmpeg)..."
             };
-            match download_file_atomic(&client, mirror, &zip_path, &state, 0.50, 0.88, label).await {
+            match download_file_atomic(&client, mirror, &zip_path, b"PK", &state, 0.50, 0.88, label).await {
                 Ok(()) => {
                     downloaded_ok = true;
                     break;
@@ -211,12 +213,13 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
     }
 
     if need_deno {
-        set_progress(&state, 0.91, "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)...");
+        set_progress(&state, 0.91, "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 4/4");
         let deno_zip = tools_dir.join("deno.zip");
         download_file_atomic(
             &client,
             DENO_URL,
             &deno_zip,
+            b"PK",
             &state,
             0.91,
             0.97,
@@ -234,19 +237,39 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
     Ok(())
 }
 
+fn rename_with_retry(from: &Path, to: &Path) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 0..10 {
+        if to.exists() {
+            let _ = std::fs::remove_file(to);
+        }
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e.to_string();
+                if attempt < 9 {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+            }
+        }
+    }
+    Err(format!("rename failed after retries: {last_err}"))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn download_file_atomic(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
+    expected_magic: &[u8],
     state: &Arc<Mutex<BootstrapState>>,
     p_start: f32,
     p_end: f32,
     label: &str,
 ) -> Result<(), String> {
-    let resp = client
-        .get(url)
-        .send()
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(30), client.get(url).send())
         .await
+        .map_err(|_| format!("انتهت مهلة الاتصال أثناء تحميل {label}"))?
         .map_err(|e| format!("download failed ({url}): {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {} downloading {url}", resp.status()));
@@ -258,29 +281,57 @@ async fn download_file_atomic(
         .map_err(|e| format!("create file failed: {e}"))?;
 
     let mut downloaded: u64 = 0;
+    let mut header_buf: Vec<u8> = Vec::with_capacity(expected_magic.len());
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("stream error: {e}"))?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
+    let res: Result<(), String> = async {
+        while let Some(chunk) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next())
             .await
-            .map_err(|e| format!("write error: {e}"))?;
-        downloaded += bytes.len() as u64;
-        if total > 0 {
-            let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
-            let mb = downloaded as f64 / (1024.0 * 1024.0);
-            let tot_mb = total as f64 / (1024.0 * 1024.0);
-            set_progress(
-                state,
-                p_start + frac * (p_end - p_start),
-                format!("{label} ({mb:.1} / {tot_mb:.1} MB)"),
-            );
+            .map_err(|_| format!("توقف التحميل (انتهت المهلة) أثناء {label}"))?
+        {
+            let bytes = chunk.map_err(|e| format!("stream error: {e}"))?;
+            if header_buf.len() < expected_magic.len() {
+                let need = expected_magic.len() - header_buf.len();
+                header_buf.extend_from_slice(&bytes[..bytes.len().min(need)]);
+            }
+            tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
+                .await
+                .map_err(|e| format!("write error: {e}"))?;
+            downloaded += bytes.len() as u64;
+            if total > 0 {
+                let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
+                let mb = downloaded as f64 / (1024.0 * 1024.0);
+                let tot_mb = total as f64 / (1024.0 * 1024.0);
+                set_progress(
+                    state,
+                    p_start + frac * (p_end - p_start),
+                    format!("{label} ({mb:.1} / {tot_mb:.1} MB)"),
+                );
+            }
         }
+        tokio::io::AsyncWriteExt::flush(&mut file)
+            .await
+            .map_err(|e| format!("flush error: {e}"))?;
+        if downloaded < 16_384 || !header_buf.starts_with(expected_magic) {
+            return Err(format!("الملف المحمّل غير صالح أو تالف ({label})"));
+        }
+        Ok(())
     }
+    .await;
+
     drop(file);
-    if dest.exists() {
-        let _ = std::fs::remove_file(dest);
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
     }
-    std::fs::rename(&part, dest).map_err(|e| format!("rename failed: {e}"))?;
+
+    let part_clone = part.clone();
+    let dest_clone = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || rename_with_retry(&part_clone, &dest_clone))
+        .await
+        .map_err(|e| format!("rename join error: {e}"))?
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?;
     Ok(())
 }
 
@@ -308,13 +359,11 @@ fn extract_ffmpeg_binaries(zip_path: &Path, extract_dir: &Path, tools_dir: &Path
         if let Some(name) = entry.file_name().and_then(|n| n.to_str()) {
             if name.eq_ignore_ascii_case("ffmpeg.exe") {
                 let dst = tools_dir.join("ffmpeg.exe");
-                let _ = std::fs::remove_file(&dst);
-                std::fs::rename(&entry, &dst).map_err(|e| e.to_string())?;
+                rename_with_retry(&entry, &dst)?;
                 found_ffmpeg = true;
             } else if name.eq_ignore_ascii_case("ffprobe.exe") {
                 let dst = tools_dir.join("ffprobe.exe");
-                let _ = std::fs::remove_file(&dst);
-                std::fs::rename(&entry, &dst).map_err(|e| e.to_string())?;
+                rename_with_retry(&entry, &dst)?;
                 found_ffprobe = true;
             }
         }
@@ -331,20 +380,28 @@ fn extract_single_binary(zip_path: &Path, tools_dir: &Path, target_name: &str) -
     } else {
         PathBuf::from("tar")
     };
+    let tmp_dir = tools_dir.join(format!("tmp-extract-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     let out = bg_command(&tar_bin)
         .args(["-xf"])
         .arg(zip_path)
         .args(["-C"])
-        .arg(tools_dir)
+        .arg(&tmp_dir)
         .output()
         .map_err(|e| format!("tar extract failed: {e}"))?;
     if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(format!("tar failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
-    if !tools_dir.join(target_name).is_file() {
-        return Err(format!("{target_name} missing after extract"));
-    }
-    Ok(())
+    let found = walk_files(&tmp_dir)
+        .into_iter()
+        .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(target_name)));
+    let res = match found {
+        Some(src) => rename_with_retry(&src, &tools_dir.join(target_name)),
+        None => Err(format!("{target_name} missing after extract")),
+    };
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    res
 }
 
 fn walk_files(dir: &Path) -> Vec<PathBuf> {

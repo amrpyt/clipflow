@@ -123,10 +123,19 @@ pub fn compile_render_plan(
         None
     };
 
-    // Split v_src if blurred source background is selected.
+    // Split v_src ONLY if blurred source background is selected AND at least one SourceVideo layer is visible.
+    let has_visible_source = doc.layers.iter().any(|l| match l {
+        LayerSpec::SourceVideo(v) => v.visible && v.opacity > 0.0,
+        _ => false,
+    });
     let v_for_fg = if matches!(doc.canvas.background, CanvasBackground::BlurredSource { .. }) {
-        filters.push(format!("{v_src}split=2[v_fg_in][v_bg_in]"));
-        "[v_fg_in]"
+        if has_visible_source {
+            filters.push(format!("{v_src}split=2[v_fg_in][v_bg_in]"));
+            "[v_fg_in]"
+        } else {
+            filters.push(format!("{v_src}null[v_bg_in]"));
+            "[v_bg_in]"
+        }
     } else {
         v_src.as_str()
     };
@@ -237,10 +246,16 @@ pub fn compile_render_plan(
                     v_lbl = format!("[v_rot_{idx_layer}]");
                 }
 
-                let ox = (cw as f32 * v.transform.x - tw as f32 * v.transform.anchor_x).round() as i32;
-                let oy = (ch as f32 * v.transform.y - th as f32 * v.transform.anchor_y).round() as i32;
                 let next = format!("[comp_{idx_layer}]");
-                filters.push(format!("{cur}{v_lbl}overlay={ox}:{oy}{shortest}{next}"));
+                if v.transform.rotation_deg.abs() > 0.05 {
+                    let x_expr = format!("(W*{:.5})-(w*{:.5})", v.transform.x, v.transform.anchor_x);
+                    let y_expr = format!("(H*{:.5})-(h*{:.5})", v.transform.y, v.transform.anchor_y);
+                    filters.push(format!("{cur}{v_lbl}overlay=x='{x_expr}':y='{y_expr}'{shortest}{next}"));
+                } else {
+                    let ox = (cw as f32 * v.transform.x - tw as f32 * v.transform.anchor_x).round() as i32;
+                    let oy = (ch as f32 * v.transform.y - th as f32 * v.transform.anchor_y).round() as i32;
+                    filters.push(format!("{cur}{v_lbl}overlay={ox}:{oy}{shortest}{next}"));
+                }
                 cur = next;
             }
             LayerSpec::Image(img) => {
@@ -336,6 +351,10 @@ fn escape_ffmpeg_filter_path(path: &Path) -> String {
         .replace('\\', "/")
         .replace(':', "\\:")
         .replace('\'', "\\'")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+        .replace(',', "\\,")
+        .replace(';', "\\;")
 }
 
 fn sanitize_hex(raw: &str) -> String {

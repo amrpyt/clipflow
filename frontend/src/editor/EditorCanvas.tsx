@@ -59,7 +59,7 @@ export const EditorCanvas: React.FC<Props> = ({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [showAuthoritative, authoritativePreviewUrl]);
 
   function handlePointerDown(e: React.PointerEvent, layer: LayerSpec, mode: DragMode) {
     e.stopPropagation();
@@ -78,8 +78,9 @@ export const EditorCanvas: React.FC<Props> = ({
   function handlePointerMove(e: React.PointerEvent) {
     const d = dragRef.current;
     if (!d) return;
-    const dxPx = e.clientX - d.startClientX;
-    const dyPx = e.clientY - d.startClientY;
+    const safeZoom = Math.max(0.1, zoom);
+    const dxPx = (e.clientX - d.startClientX) / safeZoom;
+    const dyPx = (e.clientY - d.startClientY) / safeZoom;
     const { dx, dy } = viewportDeltaToNormalized(dxPx, dyPx, stageSize.width, stageSize.height);
 
     if (d.mode === "move") {
@@ -277,6 +278,7 @@ export const EditorCanvas: React.FC<Props> = ({
                   onPointerDown={(e) => handlePointerDown(e, layer, "move")}
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
                   style={{
                     left: `${rect.left}px`,
                     top: `${rect.top}px`,
@@ -334,6 +336,7 @@ export const EditorCanvas: React.FC<Props> = ({
                       onPointerDown={(e) => handlePointerDown(e, layer, "resize")}
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerUp}
+                      onPointerCancel={handlePointerUp}
                       className="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-600 shadow"
                     />
                   )}
@@ -351,9 +354,16 @@ export const EditorCanvas: React.FC<Props> = ({
                   transform: "translate(-50%, -50%)",
                   fontSize: `${Math.max(12, Math.round((doc.captions.fontSize / doc.canvas.height) * stageSize.height))}px`,
                   color: doc.captions.textColor,
-                  backgroundColor: `${doc.captions.bgColor}${Math.round(clamp(doc.captions.bgOpacity, 0, 1) * 255)
-                    .toString(16)
-                    .padStart(2, "0")}`,
+                  backgroundColor: (() => {
+                    const raw = (doc.captions.bgColor || "#000000").trim();
+                    const hex = raw.replace(/^#/, "");
+                    const full = hex.length === 3 ? hex.split("").map((c) => c + c).join("") : hex.slice(0, 6);
+                    const safeHex = /^[0-9a-fA-F]{6}$/.test(full) ? full : "000000";
+                    const alphaHex = Math.round(clamp(doc.captions.bgOpacity, 0, 1) * 255)
+                      .toString(16)
+                      .padStart(2, "0");
+                    return `#${safeHex}${alphaHex}`;
+                  })(),
                 }}
                 className="pointer-events-none absolute left-1/2 z-40 max-w-[86%] rounded-lg px-3 py-1 text-center font-bold shadow-sm"
               >

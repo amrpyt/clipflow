@@ -48,6 +48,49 @@ impl YtDlpAdapter {
     }
 }
 
+/// YouTube player clients tried automatically if default client hits bot-check / 403 / empty formats.
+const BOT_FALLBACK_CLIENTS: &[&str] = &["tv_embedded", "mweb", "web_safari", "android_vr"];
+
+pub fn is_bot_or_format_error(stderr: &str) -> bool {
+    let low = stderr.to_lowercase();
+    low.contains("sign in to confirm")
+        || low.contains("not a bot")
+        || low.contains("http error 403")
+        || low.contains("requested format is not available")
+        || low.contains("only images are available")
+        || low.contains("cookies")
+}
+
+struct TempDirGuard(PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Read lines from a child process stdout using raw bytes (`String::from_utf8_lossy`) so
+/// non-UTF-8 Windows ANSI bytes (e.g. Arabic usernames) never abort reading early.
+fn read_lossy_lines<R: std::io::Read>(reader: R, mut on_line: impl FnMut(&str) -> bool) {
+    let mut br = BufReader::new(reader);
+    let mut buf = Vec::<u8>::with_capacity(256);
+    loop {
+        buf.clear();
+        match br.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                let line = String::from_utf8_lossy(&buf);
+                if !on_line(&line) {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 #[async_trait]
 impl MediaSourcePort for YtDlpAdapter {
     async fn fetch_metadata(&self, url: &str, cookies_file: Option<&str>) -> AppResult<VideoMetadata> {
@@ -56,19 +99,43 @@ impl MediaSourcePort for YtDlpAdapter {
         let cookies = cookies_file.map(str::to_string);
 
         tokio::task::spawn_blocking(move || {
-            let mut cmd = bg_command(&bin);
-            cmd.args(["-J", "--no-playlist", "--no-warnings", "--ignore-no-formats-error"]);
-            apply_js_runtime(&mut cmd);
-            if let Some(c) = effective_cookies(cookies.as_deref()) {
-                cmd.args(["--cookies", &c]);
+            let eff_cookies = effective_cookies(cookies.as_deref());
+            // Attempt sequence: (cookies_opt, player_client_opt)
+            let mut attempts: Vec<(Option<&str>, Option<&str>)> = vec![(eff_cookies.as_deref(), None)];
+            if eff_cookies.is_some() {
+                attempts.push((None, None));
             }
-            cmd.arg(&url);
-            let out = cmd.output().map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
-            if !out.status.success() && !out.stdout.contains(&b'{') {
-                let err = String::from_utf8_lossy(&out.stderr);
-                return Err(DomainError::Tool(format!("yt-dlp metadata failed: {}", err.trim())));
+            for client in BOT_FALLBACK_CLIENTS {
+                attempts.push((eff_cookies.as_deref(), Some(client)));
             }
-            parse_yt_metadata(&url, &out.stdout)
+            if eff_cookies.is_some() {
+                attempts.push((None, Some("tv_embedded")));
+            }
+
+            let mut last_err = String::new();
+            for (c_opt, client_opt) in attempts {
+                let mut cmd = bg_command(&bin);
+                cmd.args(["-J", "--no-playlist", "--no-warnings", "--ignore-no-formats-error"]);
+                apply_js_runtime(&mut cmd);
+                if let Some(client) = client_opt {
+                    cmd.args(["--extractor-args", &format!("youtube:player_client={client}")]);
+                }
+                if let Some(c) = c_opt {
+                    cmd.args(["--cookies", c]);
+                }
+                cmd.arg(&url);
+                let out = cmd.output().map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
+                if (out.status.success() || out.stdout.contains(&b'{'))
+                    && let Ok(meta) = parse_yt_metadata(&url, &out.stdout)
+                {
+                    return Ok(meta);
+                }
+                last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !is_bot_or_format_error(&last_err) {
+                    break;
+                }
+            }
+            Err(DomainError::Tool(format!("yt-dlp metadata failed: {last_err}")))
         })
         .await
         .map_err(|e| DomainError::Tool(format!("task join error: {e}")))?
@@ -80,46 +147,64 @@ impl MediaSourcePort for YtDlpAdapter {
         let cookies = cookies_file.map(str::to_string);
 
         tokio::task::spawn_blocking(move || {
-            let tmp_dir = std::env::temp_dir().join(format!("clipflow-sub-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&tmp_dir)?;
-            let out_tpl = tmp_dir.join("sub");
-
-            let mut cmd = bg_command(&bin);
-            cmd.args([
-                "--skip-download",
-                "--no-playlist",
-                "--no-warnings",
-                "--write-subs",
-                "--write-auto-subs",
-                "--sub-langs",
-                "ar,ar-orig,en,en-orig",
-                "--sub-format",
-                "json3/vtt/best",
-                "-o",
-                &out_tpl.to_string_lossy(),
-            ]);
-            apply_js_runtime(&mut cmd);
-            if let Some(c) = effective_cookies(cookies.as_deref()) {
-                cmd.args(["--cookies", &c]);
+            let eff_cookies = effective_cookies(cookies.as_deref());
+            let mut attempts: Vec<(Option<&str>, Option<&str>)> = vec![(eff_cookies.as_deref(), None)];
+            if eff_cookies.is_some() {
+                attempts.push((None, None));
             }
-            cmd.arg(&url);
+            attempts.push((eff_cookies.as_deref(), Some("tv_embedded")));
+            attempts.push((eff_cookies.as_deref(), Some("mweb")));
 
-            let out = cmd.output().map_err(|e| DomainError::Tool(format!("yt-dlp transcript failed: {e}")))?;
-            let result = read_sub_from_dir(&tmp_dir);
-            let _ = std::fs::remove_dir_all(&tmp_dir);
+            let mut last_stderr = String::new();
+            let mut last_ok = true;
+            for (c_opt, client_opt) in attempts {
+                let tmp_dir = std::env::temp_dir().join(format!("clipflow-sub-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&tmp_dir)?;
+                let _guard = TempDirGuard(tmp_dir.clone());
+                let out_tpl = tmp_dir.join("sub");
 
-            match result {
-                Ok(segs) if !segs.is_empty() => Ok(segs),
-                _ => {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    if !out.status.success() && !stderr.trim().is_empty() {
-                        Err(DomainError::Tool(format!("yt-dlp transcript error: {}", stderr.trim())))
-                    } else {
-                        Err(DomainError::NotFound(
-                            "No Arabic or English transcript/auto-captions found for this video yet.".into(),
-                        ))
-                    }
+                let mut cmd = bg_command(&bin);
+                cmd.args([
+                    "--skip-download",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "--write-subs",
+                    "--write-auto-subs",
+                    "--sub-langs",
+                    "ar,ar-orig,en,en-orig",
+                    "--sub-format",
+                    "json3/vtt/best",
+                    "-o",
+                    &out_tpl.to_string_lossy(),
+                ]);
+                apply_js_runtime(&mut cmd);
+                if let Some(client) = client_opt {
+                    cmd.args(["--extractor-args", &format!("youtube:player_client={client}")]);
                 }
+                if let Some(c) = c_opt {
+                    cmd.args(["--cookies", c]);
+                }
+                cmd.arg(&url);
+
+                let out = cmd.output().map_err(|e| DomainError::Tool(format!("yt-dlp transcript failed: {e}")))?;
+                if let Ok(segs) = read_sub_from_dir(&tmp_dir)
+                    && !segs.is_empty()
+                {
+                    return Ok(segs);
+                }
+                last_ok = out.status.success();
+                last_stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !is_bot_or_format_error(&last_stderr) {
+                    break;
+                }
+            }
+
+            if !last_ok && !last_stderr.is_empty() {
+                Err(DomainError::Tool(format!("yt-dlp transcript error: {last_stderr}")))
+            } else {
+                Err(DomainError::NotFound(
+                    "No Arabic or English transcript/auto-captions found for this video yet.".into(),
+                ))
             }
         })
         .await
@@ -193,112 +278,147 @@ impl MediaSourcePort for YtDlpAdapter {
 
         let path = tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&req.output_dir)?;
-            let safe_id = uuid::Uuid::new_v4().to_string();
-            let tpl = req.output_dir.join(format!("raw-{safe_id}.%(ext)s"));
-            let cookies = effective_cookies(req.cookies_file.as_deref());
-            let args = build_download_args(
-                &req.url,
-                req.start_sec,
-                req.end_sec,
-                req.quality,
-                &tpl,
-                ffmpeg_dir.as_deref(),
-                cookies.as_deref(),
-            );
-
-            let mut cmd = bg_command(&bin);
-            apply_js_runtime(&mut cmd);
-            cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
-            let mut child = cmd.spawn().map_err(|e| DomainError::Tool(format!("yt-dlp spawn failed: {e}")))?;
-
+            let eff_cookies = effective_cookies(req.cookies_file.as_deref());
             let clip_dur = if req.end_sec > req.start_sec {
                 req.end_sec - req.start_sec
             } else {
                 0.0
             };
 
-            let stdout = child.stdout.take();
-            let err_lines = Arc::new(Mutex::new(Vec::<String>::new()));
-            let err_handle = child.stderr.take().map(|se| {
-                let buf = err_lines.clone();
-                let cb = on_progress.clone();
-                std::thread::spawn(move || {
-                    use std::io::Read;
-                    let mut reader = BufReader::new(se);
-                    let mut chunk = Vec::<u8>::with_capacity(256);
-                    let mut byte = [0u8; 1];
-                    let mut last_emit = std::time::Instant::now()
-                        .checked_sub(std::time::Duration::from_secs(1))
-                        .unwrap_or_else(std::time::Instant::now);
-
-                    while reader.read(&mut byte).ok().filter(|&n| n > 0).is_some() {
-                        if byte[0] == b'\r' || byte[0] == b'\n' {
-                            if !chunk.is_empty() {
-                                let line = String::from_utf8_lossy(&chunk).trim().to_string();
-                                chunk.clear();
-                                if !line.is_empty() {
-                                    if let Some((pct, msg)) = parse_ffmpeg_dl_progress(&line, clip_dur) {
-                                        if last_emit.elapsed() >= std::time::Duration::from_millis(350) {
-                                            last_emit = std::time::Instant::now();
-                                            cb(pct, msg);
-                                        }
-                                    } else {
-                                        buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
-                                    }
-                                }
-                            }
-                        } else {
-                            chunk.push(byte[0]);
-                        }
-                    }
-                })
-            });
-
-            let mut final_path: Option<PathBuf> = None;
-            if let Some(so) = stdout {
-                for line in BufReader::new(so).lines().map_while(Result::ok) {
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = child.kill();
-                        break;
-                    }
-                    if let Some(pct) = parse_yt_progress(&line) {
-                        on_progress(pct, format!("جاري التحميل... {:.0}%", pct * 100.0));
-                    } else if let Some((pct, msg)) = parse_ffmpeg_dl_progress(&line, clip_dur) {
-                        on_progress(pct, msg);
-                    } else {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() && Path::new(trimmed).exists() {
-                            final_path = Some(PathBuf::from(trimmed));
-                        }
-                    }
-                }
+            let mut attempts: Vec<(Option<&str>, Option<&str>)> = vec![(eff_cookies.as_deref(), None)];
+            if eff_cookies.is_some() {
+                attempts.push((None, None));
+            }
+            for client in BOT_FALLBACK_CLIENTS {
+                attempts.push((eff_cookies.as_deref(), Some(client)));
+            }
+            if eff_cookies.is_some() {
+                attempts.push((None, Some("tv_embedded")));
             }
 
-            let status = loop {
+            let mut last_err = String::from("yt-dlp failed");
+            for (attempt_idx, (c_opt, client_opt)) in attempts.into_iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    let _ = child.wait();
                     return Err(DomainError::Tool("Cancelled by user".into()));
                 }
-                match child.try_wait()? {
-                    Some(s) => break s,
-                    None => std::thread::sleep(std::time::Duration::from_millis(80)),
+                if attempt_idx > 0 {
+                    on_progress(
+                        0.04,
+                        format!("إعادة محاولة التحميل تلقائياً ({})...", client_opt.unwrap_or("بدون كوكيز")),
+                    );
                 }
-            };
-            if let Some(h) = err_handle {
-                let _ = h.join();
-            }
-            if status.success() {
-                final_path.ok_or_else(|| DomainError::Tool("yt-dlp finished without reporting output path".into()))
-            } else {
-                let tail = err_lines
+
+                let safe_id = uuid::Uuid::new_v4().to_string();
+                let tpl = req.output_dir.join(format!("raw-{safe_id}.%(ext)s"));
+                let mut args = build_download_args(
+                    &req.url,
+                    req.start_sec,
+                    req.end_sec,
+                    req.quality,
+                    &tpl,
+                    ffmpeg_dir.as_deref(),
+                    c_opt,
+                );
+                if let Some(client) = client_opt {
+                    args.insert(0, format!("youtube:player_client={client}"));
+                    args.insert(0, "--extractor-args".into());
+                }
+
+                let mut cmd = bg_command(&bin);
+                apply_js_runtime(&mut cmd);
+                cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut child = cmd.spawn().map_err(|e| DomainError::Tool(format!("yt-dlp spawn failed: {e}")))?;
+
+                let stdout = child.stdout.take();
+                let err_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+                let err_handle = child.stderr.take().map(|se| {
+                    let buf = err_lines.clone();
+                    let cb = on_progress.clone();
+                    std::thread::spawn(move || {
+                        use std::io::Read;
+                        let mut reader = BufReader::new(se);
+                        let mut chunk = Vec::<u8>::with_capacity(256);
+                        let mut byte = [0u8; 1];
+                        let mut last_emit = std::time::Instant::now()
+                            .checked_sub(std::time::Duration::from_secs(1))
+                            .unwrap_or_else(std::time::Instant::now);
+
+                        while reader.read(&mut byte).ok().filter(|&n| n > 0).is_some() {
+                            if byte[0] == b'\r' || byte[0] == b'\n' {
+                                if !chunk.is_empty() {
+                                    let line = String::from_utf8_lossy(&chunk).trim().to_string();
+                                    chunk.clear();
+                                    if !line.is_empty() {
+                                        if let Some((pct, msg)) = parse_ffmpeg_dl_progress(&line, clip_dur) {
+                                            if last_emit.elapsed() >= std::time::Duration::from_millis(350) {
+                                                last_emit = std::time::Instant::now();
+                                                cb(pct, msg);
+                                            }
+                                        } else {
+                                            buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(line);
+                                        }
+                                    }
+                                }
+                            } else {
+                                chunk.push(byte[0]);
+                            }
+                        }
+                    })
+                });
+
+                let mut final_path: Option<PathBuf> = None;
+                if let Some(so) = stdout {
+                    read_lossy_lines(so, |line| {
+                        if cancel.load(Ordering::Relaxed) {
+                            let _ = child.kill();
+                            return false;
+                        }
+                        if let Some(pct) = parse_yt_progress(line) {
+                            on_progress(pct, format!("جاري التحميل... {:.0}%", pct * 100.0));
+                        } else if let Some((pct, msg)) = parse_ffmpeg_dl_progress(line, clip_dur) {
+                            on_progress(pct, msg);
+                        } else {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() && Path::new(trimmed).exists() {
+                                final_path = Some(PathBuf::from(trimmed));
+                            }
+                        }
+                        true
+                    });
+                }
+
+                let status = loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(DomainError::Tool("Cancelled by user".into()));
+                    }
+                    match child.try_wait()? {
+                        Some(s) => break s,
+                        None => std::thread::sleep(std::time::Duration::from_millis(80)),
+                    }
+                };
+                if let Some(h) = err_handle {
+                    let _ = h.join();
+                }
+                if status.success() {
+                    if let Some(p) = final_path {
+                        return Ok(p);
+                    }
+                    last_err = "yt-dlp finished without reporting output path".into();
+                    break;
+                }
+                last_err = err_lines
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .last()
                     .cloned()
                     .unwrap_or_else(|| "yt-dlp failed".into());
-                Err(DomainError::Tool(tail))
+                if !is_bot_or_format_error(&last_err) {
+                    break;
+                }
             }
+            Err(DomainError::Tool(last_err))
         })
         .await
         .map_err(|e| DomainError::Tool(format!("task join error: {e}")))??;
@@ -358,25 +478,41 @@ async fn try_parallel_hls_download(
     let cookies = effective_cookies(req.cookies_file.as_deref());
 
     let stream_urls: Vec<String> = tokio::task::spawn_blocking(move || {
-        let mut cmd = bg_command(&yt);
-        cmd.args(["--no-playlist", "--no-warnings", "-g", "-f", &fmt]);
-        apply_js_runtime(&mut cmd);
-        if let Some(c) = cookies.as_deref() {
-            cmd.args(["--cookies", c]);
+        let mut attempts: Vec<(Option<&str>, Option<&str>)> = vec![(cookies.as_deref(), None)];
+        if cookies.is_some() {
+            attempts.push((None, None));
         }
-        cmd.arg(&url);
-        let out = cmd.output().ok()?;
-        if !out.status.success() {
-            return None;
+        attempts.push((cookies.as_deref(), Some("tv_embedded")));
+        attempts.push((cookies.as_deref(), Some("web_safari")));
+        attempts.push((cookies.as_deref(), Some("mweb")));
+
+        for (c_opt, client_opt) in attempts {
+            let mut cmd = bg_command(&yt);
+            cmd.args(["--no-playlist", "--no-warnings", "-g", "-f", &fmt]);
+            apply_js_runtime(&mut cmd);
+            if let Some(client) = client_opt {
+                cmd.args(["--extractor-args", &format!("youtube:player_client={client}")]);
+            }
+            if let Some(c) = c_opt {
+                cmd.args(["--cookies", c]);
+            }
+            cmd.arg(&url);
+            if let Ok(out) = cmd.output()
+                && out.status.success()
+            {
+                let s = String::from_utf8_lossy(&out.stdout);
+                let urls: Vec<String> = s
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.starts_with("http"))
+                    .map(str::to_string)
+                    .collect();
+                if !urls.is_empty() {
+                    return Some(urls);
+                }
+            }
         }
-        let s = String::from_utf8_lossy(&out.stdout);
-        Some(
-            s.lines()
-                .map(str::trim)
-                .filter(|l| l.starts_with("http"))
-                .map(str::to_string)
-                .collect::<Vec<_>>(),
-        )
+        None
     })
     .await
     .ok()
@@ -399,6 +535,7 @@ async fn try_parallel_hls_download(
     let req_start_us = (req.start_sec.max(0.0) * 1_000_000.0).round() as i64;
     let req_end_us = (req.end_sec.max(0.0) * 1_000_000.0).round() as i64;
     let work_dir = std::env::temp_dir().join(format!("clipflow-hls-{}", uuid::Uuid::new_v4()));
+    let _work_guard = TempDirGuard(work_dir.clone());
     let v_dir = work_dir.join("v");
     let a_dir = work_dir.join("a");
 
@@ -433,15 +570,16 @@ async fn try_parallel_hls_download(
             Ok(p) => p,
             Err(reason) => return Ok(Err(format!("audio {reason}"))),
         };
-        let (a_selected, _) = if req_end_us > req_start_us {
+        let (a_selected, a_origin_us) = if req_end_us > req_start_us {
             select_overlapping_segments(&a_parsed.segments, req_start_us, req_end_us)
         } else {
-            (a_parsed.segments.clone(), 0)
+            let origin = a_parsed.segments.first().map(|s| s.start_us).unwrap_or(0);
+            (a_parsed.segments.clone(), origin)
         };
         if a_selected.is_empty() {
             return Ok(Err("requested interval outside audio HLS duration".into()));
         }
-        Some((a_parsed.init_map_url, a_selected))
+        Some((a_parsed.init_map_url, a_selected, a_origin_us))
     } else {
         None
     };
@@ -450,24 +588,18 @@ async fn try_parallel_hls_download(
     let v_init = match &v_parsed.init_map_url {
         Some(u) => match download_init_map(u, &v_dir.join("init.seg")).await {
             Ok(p) => Some(p),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&work_dir);
-                return Ok(Err(e.to_string()));
-            }
+            Err(e) => return Ok(Err(e.to_string())),
         },
         None => None,
     };
 
     // Download video and audio segments CONCURRENTLY so dual-stream takes the same time as single-stream!
-    let (v_seg_paths, a_m3u8) = if let Some((a_init_url, a_selected)) = audio_plan {
+    let (v_seg_paths, a_m3u8, a_offset_sec) = if let Some((a_init_url, a_selected, a_origin_us)) = audio_plan {
         std::fs::create_dir_all(&a_dir)?;
         let a_init = match &a_init_url {
             Some(u) => match download_init_map(u, &a_dir.join("init.seg")).await {
                 Ok(p) => Some(p),
-                Err(e) => {
-                    let _ = std::fs::remove_dir_all(&work_dir);
-                    return Ok(Err(e.to_string()));
-                }
+                Err(e) => return Ok(Err(e.to_string())),
             },
             None => None,
         };
@@ -477,10 +609,10 @@ async fn try_parallel_hls_download(
         match tokio::try_join!(v_fut, a_fut) {
             Ok((vp, ap)) => {
                 let am = write_local_m3u8(&a_dir, "audio.m3u8", a_init.as_deref(), &a_selected, &ap)?;
-                (vp, Some(am))
+                let offset_sec = (a_origin_us - media_origin_us) as f64 / 1_000_000.0;
+                (vp, Some(am), offset_sec)
             }
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&work_dir);
                 if cancel.load(Ordering::Relaxed) {
                     return Err(e);
                 }
@@ -489,9 +621,8 @@ async fn try_parallel_hls_download(
         }
     } else {
         match download_segments_to_dir(&v_selected, &v_dir, cancel.clone(), on_progress.clone()).await {
-            Ok(vp) => (vp, None),
+            Ok(vp) => (vp, None, 0.0),
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&work_dir);
                 if cancel.load(Ordering::Relaxed) {
                     return Err(e);
                 }
@@ -513,6 +644,10 @@ async fn try_parallel_hls_download(
         cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-allowed_extensions", "ALL", "-i"])
             .arg(&v_m3u8_clone);
         if let Some(am) = &a_m3u8_clone {
+            // Align audio playlist origin to video playlist origin so segment-boundary differences never cause A/V drift!
+            if a_offset_sec.abs() > 0.005 {
+                cmd.args(["-itsoffset", &format!("{a_offset_sec:.6}")]);
+            }
             cmd.args(["-allowed_extensions", "ALL", "-i"])
                 .arg(am)
                 .args(["-map", "0:v:0", "-map", "1:a:0", "-shortest"]);
@@ -526,7 +661,6 @@ async fn try_parallel_hls_download(
     .await
     .unwrap_or(false);
 
-    let _ = std::fs::remove_dir_all(&work_dir);
     if mux_ok && out_mp4.exists() {
         on_progress(1.0, "تم التحميل السريع بنجاح!".into());
         Ok(Ok(AcquisitionResult {

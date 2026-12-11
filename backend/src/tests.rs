@@ -636,7 +636,10 @@ async fn end_to_end_smoke_test_auto_editor_and_single_pass_compositor() {
 
     // 1. Run real auto-editor silence analysis.
     let ae = AutoEditorAdapter::new(tools.clone());
-    let kept = ae.analyze_kept_segments(&input_mp4, &tpl.silence).await.unwrap();
+    let kept = ae
+        .analyze_kept_segments(&input_mp4, &tpl.silence, Arc::new(AtomicBool::new(false)))
+        .await
+        .unwrap();
     assert!(!kept.is_empty(), "auto-editor should keep speech segments");
     let kept_total: f64 = kept.iter().map(|s| s.end_sec - s.start_sec).sum();
     assert!(kept_total < 5.2, "expected silence cut to shorten 6s clip, got {kept_total:.2}s");
@@ -1145,4 +1148,87 @@ async fn silence_cut_long_gop_has_zero_echo_and_tight_av_sync() {
         (v_dur - a_dur).abs() < 0.05,
         "A/V desync exceeded 50ms: video={v_dur:.3}s audio={a_dur:.3}s"
     );
+}
+
+#[test]
+fn bot_check_detector_and_hls_v6_discontinuity_tolerance() {
+    use crate::adapters::hls::parse_vod_playlist;
+    use crate::adapters::yt_dlp::is_bot_or_format_error;
+
+    assert!(is_bot_or_format_error("ERROR: [youtube] xyz: Sign in to confirm you're not a bot."));
+    assert!(is_bot_or_format_error("ERROR: HTTP Error 403: Forbidden"));
+    assert!(is_bot_or_format_error("ERROR: Requested format is not available"));
+    assert!(!is_bot_or_format_error("ERROR: Video unavailable"));
+
+    let m3u8 = "\
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:6
+#EXT-X-MAP:URI=\"init.mp4\"
+#EXTINF:5.0,
+seg0.m4s
+#EXT-X-DISCONTINUITY
+#EXTINF:5.0,
+seg1.m4s
+#EXT-X-ENDLIST
+";
+    let parsed = parse_vod_playlist("https://cdn.example.com/live/master.m3u8", m3u8).unwrap();
+    assert_eq!(parsed.segments.len(), 2);
+    assert_eq!(parsed.segments[1].start_us, 5_000_000);
+}
+
+#[test]
+fn render_plan_handles_video_only_no_audio_and_hidden_blurred_source() {
+    use crate::adapters::render_plan::{SourceProbe, compile_render_plan};
+    use crate::domain::composition::{CanvasBackground, CompositionDocument, LayerSpec};
+    use crate::domain::edit_plan::RationalFps;
+
+    let mut doc = CompositionDocument::neutral();
+    doc.canvas.background = CanvasBackground::BlurredSource { sigma: 18.0 };
+    for l in &mut doc.layers {
+        if let LayerSpec::SourceVideo(v) = l {
+            v.visible = false;
+        }
+    }
+    let probe = SourceProbe {
+        fps: RationalFps { num: 30, den: 1 },
+        has_audio: false,
+    };
+    let built = compile_render_plan(&doc, &probe, None, &std::collections::HashMap::new(), false, None).unwrap();
+    assert!(built.audio_out_label.is_none(), "silent video must not map audio");
+    assert!(!built.script.contains("[v_fg_in]"), "hidden SourceVideo must not emit dangling split output");
+}
+
+#[test]
+fn sqlite_upsert_account_deduplicates_by_channel_id() {
+    use crate::adapters::sqlite_store::SqliteStore;
+    use crate::domain::auth::YoutubeAccount;
+    use crate::ports::repository::StorePort;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("test.db")).unwrap();
+
+    let acc1 = YoutubeAccount {
+        id: "id-1".into(),
+        channel_id: "UC_SAME".into(),
+        channel_title: "My Channel".into(),
+        access_token: "tok1".into(),
+        refresh_token: Some("ref1".into()),
+        expires_at_epoch: 1000,
+    };
+    let acc2 = YoutubeAccount {
+        id: "id-2".into(),
+        channel_id: "UC_SAME".into(),
+        channel_title: "My Channel Updated".into(),
+        access_token: "tok2".into(),
+        refresh_token: Some("ref2".into()),
+        expires_at_epoch: 2000,
+    };
+    store.upsert_account(&acc1).unwrap();
+    store.upsert_account(&acc2).unwrap();
+
+    let all = store.list_accounts().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].id, "id-2");
+    assert_eq!(all[0].channel_title, "My Channel Updated");
 }

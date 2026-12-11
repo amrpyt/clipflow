@@ -13,6 +13,7 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::http::{HeaderValue, Method, header};
 use tower_http::cors::CorsLayer;
 
 use crate::adapters::auto_editor::AutoEditorAdapter;
@@ -46,23 +47,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let assets_dir = root.join("assets");
     std::fs::create_dir_all(&assets_dir)?;
 
-    // Log to `%LOCALAPPDATA%\ClipFlow\clipflow.log` in release (no console window), stdout in debug.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    #[cfg(not(debug_assertions))]
-    {
-        if let Ok(log_file) = std::fs::File::create(root.join("clipflow.log")) {
-            let _ = tracing_subscriber::fmt()
-                .with_env_filter(filter)
-                .with_ansi(false)
-                .with_writer(std::sync::Mutex::new(log_file))
-                .try_init();
-        }
-    }
-    #[cfg(debug_assertions)]
-    {
-        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
-    }
-
     let port: u16 = std::env::var("CLIPFLOW_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -71,9 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = format!("127.0.0.1:{port}");
     let url = format!("http://{addr}");
 
-    // Smart single-instance & version takeover:
-    // - If an OLDER ClipFlow instance is holding port 3845, shut it down automatically and take over!
-    // - If the SAME version is already running, just open the app window and exit cleanly.
+    // Smart single-instance & version takeover BEFORE opening clipflow.log (so secondary launches never truncate active logs).
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -106,6 +88,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => return Err(e.into()),
     };
 
+    // Log to `%LOCALAPPDATA%\ClipFlow\clipflow.log` in release (no console window), stdout in debug.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    #[cfg(not(debug_assertions))]
+    {
+        if let Ok(log_file) = std::fs::File::create(root.join("clipflow.log")) {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(log_file))
+                .try_init();
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
+
     let tools = ToolPaths::discover();
     let bootstrapper = ToolsBootstrapper::new();
     if !tools.missing().is_empty() {
@@ -122,9 +121,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Detected GPU/CPU encoder: {}", compositor.detected_encoder().label());
 
     let pipeline = PipelineService::new(store, media, silence, compositor, publisher);
-    let state = AppState { pipeline, bootstrapper, assets_dir, port };
+    let state = AppState::new(pipeline, bootstrapper, assets_dir, port);
 
-    let app = api::router(state).layer(CorsLayer::permissive());
+    let allowed_origins = [
+        HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).unwrap(),
+        HeaderValue::from_str(&format!("http://localhost:{port}")).unwrap(),
+        HeaderValue::from_static("http://127.0.0.1:5173"),
+        HeaderValue::from_static("http://localhost:5173"),
+    ];
+    let cors = CorsLayer::new()
+        .allow_origin(allowed_origins)
+        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
+        .allow_headers([header::CONTENT_TYPE, header::ACCEPT, header::RANGE]);
+
+    let app = api::router(state).layer(cors);
 
     if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
         open_app_window(&url);
@@ -134,26 +144,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Check if the instance currently listening on `url` is a different (older) version.
+/// Check if the instance currently listening on `url` is an older ClipFlow instance (never attack unrelated apps).
 async fn should_take_over_running_instance(url: &str) -> bool {
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
         Ok(c) => c,
-        Err(_) => return true,
+        Err(_) => return false,
     };
     let Ok(resp) = client.get(format!("{url}/api/health")).send().await else {
-        return true;
+        return false;
     };
+    if !resp.status().is_success() {
+        return false;
+    }
     let Ok(body) = resp.json::<serde_json::Value>().await else {
-        return true;
+        return false;
     };
+    let is_clipflow = body.get("app").and_then(|v| v.as_str()) == Some("clipflow")
+        || (body.get("ok").and_then(|v| v.as_bool()) == Some(true) && body.get("tools").is_some());
+    if !is_clipflow {
+        return false;
+    }
     let running_ver = body.get("version").and_then(|v| v.as_str()).unwrap_or("");
     running_ver != crate::adapters::self_update::APP_VERSION
 }
 
-/// Gracefully ask the old instance to exit via `/api/app/shutdown`, with a Windows `taskkill` fallback for v2.0.0.
+/// Gracefully ask the old instance to exit via `/api/app/shutdown`, with a Windows `taskkill /T` fallback.
 async fn terminate_other_instances(url: &str) {
     if let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
@@ -166,7 +184,7 @@ async fn terminate_other_instances(url: &str) {
     {
         let my_pid = std::process::id();
         let _ = crate::adapters::tool_locator::bg_command(std::path::Path::new("taskkill"))
-            .args(["/F", "/IM", "ClipFlow.exe", "/FI", &format!("PID ne {my_pid}")])
+            .args(["/F", "/T", "/IM", "ClipFlow.exe", "/FI", &format!("PID ne {my_pid}")])
             .output();
     }
 }

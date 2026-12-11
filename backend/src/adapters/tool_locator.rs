@@ -129,9 +129,11 @@ pub fn find_tool(base_name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Create a `std::process::Command` that does not flash a console window on Windows.
+/// Create a `std::process::Command` that does not flash a console window on Windows
+/// and forces UTF-8 stdout/stderr for Python-based tools (`yt-dlp`, `auto-editor`).
 pub fn bg_command(program: &std::path::Path) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
+    cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

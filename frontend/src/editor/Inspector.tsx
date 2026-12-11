@@ -144,6 +144,7 @@ export const Inspector: React.FC<Props> = ({
                     disabled={selectedLayer.locked}
                     value={opacityToPct(selectedLayer.opacity)}
                     onChange={(e) => {
+                      if (e.target.value.trim() === "") return;
                       const pct = Number(e.target.value);
                       if (Number.isFinite(pct)) {
                         onUpdateLayer(selectedLayer.id, { opacity: pctToOpacity(pct) });
@@ -327,14 +328,17 @@ export const Inspector: React.FC<Props> = ({
                     type="number"
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.x * 100)}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      if (e.target.value.trim() === "") return;
+                      const v = Number(e.target.value);
+                      if (!Number.isFinite(v)) return;
                       onUpdateLayer(selectedLayer.id, {
                         transform: {
                           ...selectedLayer.transform,
-                          x: clamp(Number(e.target.value) / 100, -0.5, 1.5),
+                          x: clamp(v / 100, -0.5, 1.5),
                         },
-                      })
-                    }
+                      });
+                    }}
                     className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
                   />
                 </label>
@@ -344,14 +348,17 @@ export const Inspector: React.FC<Props> = ({
                     type="number"
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.y * 100)}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      if (e.target.value.trim() === "") return;
+                      const v = Number(e.target.value);
+                      if (!Number.isFinite(v)) return;
                       onUpdateLayer(selectedLayer.id, {
                         transform: {
                           ...selectedLayer.transform,
-                          y: clamp(Number(e.target.value) / 100, -0.5, 1.5),
+                          y: clamp(v / 100, -0.5, 1.5),
                         },
-                      })
-                    }
+                      });
+                    }}
                     className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
                   />
                 </label>
@@ -362,15 +369,19 @@ export const Inspector: React.FC<Props> = ({
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.width * 100)}
                     onChange={(e) => {
-                      const w = clamp(Number(e.target.value) / 100, 0.03, 1.6);
+                      if (e.target.value.trim() === "") return;
+                      const raw = Number(e.target.value);
+                      if (!Number.isFinite(raw)) return;
+                      const w = clamp(raw / 100, 0.03, 1.6);
+                      const oldW = Math.max(0.01, selectedLayer.transform.width);
                       onUpdateLayer(selectedLayer.id, {
                         transform: {
                           ...selectedLayer.transform,
                           width: w,
                           height:
                             selectedLayer.transform.height != null
-                              ? w
-                              : selectedLayer.transform.height,
+                              ? clamp(selectedLayer.transform.height * (w / oldW), 0.03, 1.6)
+                              : null,
                         },
                       });
                     }}
@@ -383,14 +394,17 @@ export const Inspector: React.FC<Props> = ({
                     type="number"
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.rotationDeg)}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      if (e.target.value.trim() === "") return;
+                      const v = Number(e.target.value);
+                      if (!Number.isFinite(v)) return;
                       onUpdateLayer(selectedLayer.id, {
                         transform: {
                           ...selectedLayer.transform,
-                          rotationDeg: clamp(Number(e.target.value), -180, 180),
+                          rotationDeg: clamp(v, -180, 180),
                         },
-                      })
-                    }
+                      });
+                    }}
                     className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
                   />
                 </label>
