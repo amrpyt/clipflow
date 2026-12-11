@@ -14,7 +14,12 @@ use crate::adapters::tool_locator::{ToolPaths, bg_command, managed_tools_dir};
 const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 const AUTO_EDITOR_URL: &str =
     "https://github.com/WyattBlue/auto-editor/releases/latest/download/auto-editor-windows-x86_64.exe";
-const FFMPEG_ESSENTIALS_URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+const FFMPEG_MIRRORS: &[&str] = &[
+    "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+    "https://github.com/amrpyt/clipflow/releases/download/v2.0.0/ClipFlow-v2.0.0-Windows-x64.zip",
+    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,18 +167,30 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
     }
 
     if need_ff {
-        set_progress(&state, 0.50, "تحميل محرك الرندر المضغوط (FFmpeg Essentials)... 3/3");
+        set_progress(&state, 0.50, "تحميل محرك الرندر (FFmpeg)... 3/3");
         let zip_path = tools_dir.join("ffmpeg-essentials.zip");
-        download_file_atomic(
-            &client,
-            FFMPEG_ESSENTIALS_URL,
-            &zip_path,
-            &state,
-            0.50,
-            0.88,
-            "تحميل محرك الرندر (FFmpeg)...",
-        )
-        .await?;
+        let mut last_err = String::new();
+        let mut downloaded_ok = false;
+        for (i, mirror) in FFMPEG_MIRRORS.iter().enumerate() {
+            let label = if i == 0 {
+                "تحميل محرك الرندر (FFmpeg)..."
+            } else {
+                "جاري التحميل من سيرفر احتياطي (FFmpeg)..."
+            };
+            match download_file_atomic(&client, mirror, &zip_path, &state, 0.50, 0.88, label).await {
+                Ok(()) => {
+                    downloaded_ok = true;
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!("FFmpeg mirror {} failed: {e}", mirror);
+                    last_err = e;
+                }
+            }
+        }
+        if !downloaded_ok {
+            return Err(format!("فشل تحميل FFmpeg من كل السيرفرات: {last_err}"));
+        }
 
         set_progress(&state, 0.90, "فك ضغط وتنظيف الملفات المؤقتة...");
         let extract_dir = tools_dir.join("ff-tmp");
