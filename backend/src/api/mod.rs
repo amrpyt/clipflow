@@ -57,6 +57,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/app/update", get(api_check_update).post(api_apply_update))
+        .route("/app/shutdown", post(api_shutdown))
         .route("/tools/bootstrap", get(get_bootstrap).post(start_bootstrap))
         .route("/settings", get(get_settings).put(save_settings))
         .route("/settings/cookies", post(upload_cookies))
@@ -117,6 +118,14 @@ async fn api_check_update() -> Result<Json<UpdateInfo>, DomainError> {
 async fn api_apply_update() -> Result<Json<Value>, DomainError> {
     let info = apply_latest_update().await?;
     Ok(Json(json!({ "restarting": true, "latestVersion": info.latest_version })))
+}
+
+async fn api_shutdown() -> Json<Value> {
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        std::process::exit(0);
+    });
+    Json(json!({ "ok": true, "shuttingDown": true }))
 }
 
 async fn get_bootstrap(State(st): State<AppState>) -> Json<BootstrapState> {

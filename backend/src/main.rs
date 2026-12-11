@@ -71,14 +71,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let addr = format!("127.0.0.1:{port}");
     let url = format!("http://{addr}");
 
-    // Single-instance guard: if ClipFlow is already running on this port, open the browser and exit cleanly.
+    // Smart single-instance & version takeover:
+    // - If an OLDER ClipFlow instance is holding port 3845, shut it down automatically and take over!
+    // - If the SAME version is already running, just open the app window and exit cleanly.
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
-                let _ = open::that(&url);
+            if should_take_over_running_instance(&url).await {
+                terminate_other_instances(&url).await;
+                let mut bound = None;
+                for _ in 0..15 {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    if let Ok(l) = tokio::net::TcpListener::bind(&addr).await {
+                        bound = Some(l);
+                        break;
+                    }
+                }
+                match bound {
+                    Some(l) => l,
+                    None => {
+                        if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
+                            open_app_window(&url);
+                        }
+                        return Ok(());
+                    }
+                }
+            } else {
+                if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
+                    open_app_window(&url);
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         Err(e) => return Err(e.into()),
     };
@@ -95,7 +118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let compositor = Arc::new(FfmpegCompositor::new(tools.clone()));
     let publisher = Arc::new(YoutubeApiAdapter::new());
 
-    tracing::info!("ClipFlow starting on {url}");
+    tracing::info!("ClipFlow v{} starting on {url}", crate::adapters::self_update::APP_VERSION);
     tracing::info!("Detected GPU/CPU encoder: {}", compositor.detected_encoder().label());
 
     let pipeline = PipelineService::new(store, media, silence, compositor, publisher);
@@ -104,9 +127,70 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = api::router(state).layer(CorsLayer::permissive());
 
     if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
-        let _ = open::that(&url);
+        open_app_window(&url);
     }
 
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Check if the instance currently listening on `url` is a different (older) version.
+async fn should_take_over_running_instance(url: &str) -> bool {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return true,
+    };
+    let Ok(resp) = client.get(format!("{url}/api/health")).send().await else {
+        return true;
+    };
+    let Ok(body) = resp.json::<serde_json::Value>().await else {
+        return true;
+    };
+    let running_ver = body.get("version").and_then(|v| v.as_str()).unwrap_or("");
+    running_ver != crate::adapters::self_update::APP_VERSION
+}
+
+/// Gracefully ask the old instance to exit via `/api/app/shutdown`, with a Windows `taskkill` fallback for v2.0.0.
+async fn terminate_other_instances(url: &str) {
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    {
+        let _ = client.post(format!("{url}/api/app/shutdown")).send().await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    #[cfg(windows)]
+    {
+        let my_pid = std::process::id();
+        let _ = crate::adapters::tool_locator::bg_command(std::path::Path::new("taskkill"))
+            .args(["/F", "/IM", "ClipFlow.exe", "/FI", &format!("PID ne {my_pid}")])
+            .output();
+    }
+}
+
+/// Open ClipFlow as a clean standalone Desktop App window (Edge/Chrome `--app=` mode) with browser fallback.
+fn open_app_window(url: &str) {
+    #[cfg(windows)]
+    {
+        let edge_candidates = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ];
+        for browser in edge_candidates {
+            if std::path::Path::new(browser).is_file()
+                && std::process::Command::new(browser)
+                    .arg(format!("--app={url}"))
+                    .arg("--window-size=1320,860")
+                    .spawn()
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
+    let _ = open::that(url);
 }

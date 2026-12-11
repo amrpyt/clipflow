@@ -7,6 +7,7 @@ import {
   Layers,
   Loader2,
   Palette,
+  Power,
   RefreshCw,
   Settings,
   Sparkles,
@@ -47,13 +48,27 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
 
-  // Silent update check on startup
+  // Fetch version + silent update check on startup
   useEffect(() => {
+    api.health().then((h: any) => {
+      if (h?.version) setAppVersion(h.version);
+    }).catch(() => {});
     api.checkUpdate().then(setUpdateInfo).catch(() => {});
   }, []);
+
+  async function handleShutdownApp() {
+    notify("تم إغلاق ClipFlow — يمكنك إغلاق النافذة الآن.");
+    try {
+      await api.shutdownApp();
+      setTimeout(() => window.close(), 350);
+    } catch {
+      // ignore
+    }
+  }
 
   async function handleCheckUpdate(manual = false) {
     setCheckingUpdate(true);
@@ -228,12 +243,22 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          {/* Brand */}
+          {/* Brand + Live Version Badge */}
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm">
               <Clapperboard className="h-5 w-5" />
             </div>
-            <span className="text-lg font-bold tracking-tight text-slate-900">ClipFlow</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-lg font-bold tracking-tight text-slate-900">ClipFlow</span>
+              {appVersion && (
+                <span
+                  dir="ltr"
+                  className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500"
+                >
+                  v{appVersion}
+                </span>
+              )}
+            </div>
           </div>
 
           {/* 3 Simple Tabs */}
@@ -327,9 +352,20 @@ export default function App() {
                 setSettingsOpen(true);
               }}
               aria-label="الإعدادات"
+              title="الإعدادات"
               className="rounded-full border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             >
               <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="quit-app-btn"
+              onClick={handleShutdownApp}
+              aria-label="إغلاق البرنامج"
+              title="إغلاق ClipFlow من الخلفية"
+              className="rounded-full border border-slate-200 bg-white p-2 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+            >
+              <Power className="h-4 w-4" />
             </button>
           </div>
         </div>
