@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use image::{GrayImage, Luma};
 
-use crate::adapters::tool_locator::{ToolPaths, bg_command};
+use crate::adapters::tool_locator::{ToolPaths, bg_command, find_tool};
 use crate::domain::error::{AppResult, DomainError};
 #[cfg(test)]
 use crate::domain::template::BackgroundSpec;
@@ -34,11 +34,12 @@ impl FfmpegCompositor {
         Self { tools, encoder }
     }
 
-    fn ffmpeg(&self) -> AppResult<&Path> {
+    fn ffmpeg(&self) -> AppResult<PathBuf> {
         self.tools
             .ffmpeg
-            .as_deref()
-            .ok_or_else(|| DomainError::Tool("ffmpeg.exe not found in ./tools/ or PATH".into()))
+            .clone()
+            .or_else(|| find_tool("ffmpeg"))
+            .ok_or_else(|| DomainError::Tool("ffmpeg.exe not found yet — wait for first-run setup".into()))
     }
 }
 

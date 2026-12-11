@@ -5,7 +5,7 @@ use std::path::Path;
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use crate::adapters::tool_locator::{ToolPaths, bg_command};
+use crate::adapters::tool_locator::{ToolPaths, bg_command, find_tool};
 use crate::domain::error::{AppResult, DomainError};
 use crate::domain::template::SilenceConfig;
 use crate::ports::silence::{KeptSegment, SilenceAnalyzerPort};
@@ -45,7 +45,8 @@ impl SilenceAnalyzerPort for AutoEditorAdapter {
             .tools
             .auto_editor
             .clone()
-            .ok_or_else(|| DomainError::Tool("auto-editor.exe not found in ./tools/ or PATH".into()))?;
+            .or_else(|| find_tool("auto-editor"))
+            .ok_or_else(|| DomainError::Tool("auto-editor.exe not found yet — wait for first-run setup".into()))?;
         let media = media_path.to_path_buf();
         let cfg = cfg.clone();
 

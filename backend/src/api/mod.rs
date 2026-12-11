@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::adapters::tool_locator::ToolsStatus;
+use crate::adapters::tool_locator::ToolPaths;
+use crate::adapters::tools_bootstrap::{BootstrapState, ToolsBootstrapper};
 use crate::domain::auth::{AppSettings, PublicYoutubeAccount, PublishRequest};
 use crate::domain::captions::{CaptionCue, format_srt};
 use crate::domain::clip::{
@@ -35,7 +36,7 @@ struct EmbeddedUi;
 #[derive(Clone)]
 pub struct AppState {
     pub pipeline: PipelineService,
-    pub tools_status: ToolsStatus,
+    pub bootstrapper: ToolsBootstrapper,
     pub assets_dir: PathBuf,
     pub port: u16,
 }
@@ -54,6 +55,7 @@ impl IntoResponse for DomainError {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/tools/bootstrap", get(get_bootstrap).post(start_bootstrap))
         .route("/settings", get(get_settings).put(save_settings))
         .route("/settings/cookies", post(upload_cookies))
         .route("/settings/cookies/auto-import", post(auto_import_cookies))
@@ -100,8 +102,18 @@ async fn health(State(st): State<AppState>) -> Json<Value> {
         "ok": true,
         "encoder": st.pipeline.compositor.detected_encoder(),
         "encoderLabel": st.pipeline.compositor.detected_encoder().label(),
-        "tools": st.tools_status,
+        "tools": ToolPaths::discover().status(),
+        "bootstrap": st.bootstrapper.snapshot(),
     }))
+}
+
+async fn get_bootstrap(State(st): State<AppState>) -> Json<BootstrapState> {
+    Json(st.bootstrapper.snapshot())
+}
+
+async fn start_bootstrap(State(st): State<AppState>) -> Json<BootstrapState> {
+    st.bootstrapper.ensure_started();
+    Json(st.bootstrapper.snapshot())
 }
 
 async fn get_settings(State(st): State<AppState>) -> Result<Json<AppSettings>, DomainError> {

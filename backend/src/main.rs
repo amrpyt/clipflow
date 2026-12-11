@@ -19,6 +19,7 @@ use crate::adapters::auto_editor::AutoEditorAdapter;
 use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
 use crate::adapters::sqlite_store::SqliteStore;
 use crate::adapters::tool_locator::ToolPaths;
+use crate::adapters::tools_bootstrap::ToolsBootstrapper;
 use crate::adapters::youtube_api::YoutubeApiAdapter;
 use crate::adapters::yt_dlp::YtDlpAdapter;
 use crate::api::AppState;
@@ -82,7 +83,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let tools = ToolPaths::discover();
-    let tools_status = tools.status();
+    let bootstrapper = ToolsBootstrapper::new();
+    if !tools.missing().is_empty() {
+        bootstrapper.ensure_started();
+    }
 
     let store = Arc::new(SqliteStore::open(&db_path)?);
     let media = Arc::new(YtDlpAdapter::new(tools.clone()));
@@ -94,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Detected GPU/CPU encoder: {}", compositor.detected_encoder().label());
 
     let pipeline = PipelineService::new(store, media, silence, compositor, publisher);
-    let state = AppState { pipeline, tools_status, assets_dir, port };
+    let state = AppState { pipeline, bootstrapper, assets_dir, port };
 
     let app = api::router(state).layer(CorsLayer::permissive());
 

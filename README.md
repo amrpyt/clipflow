@@ -8,9 +8,9 @@ A fast, local, portable YouTube clipping & automation studio built with **Rust +
 
 ## التشغيل السريع (Quick Start — Windows)
 
-1. افتح صفحة [**Releases**](../../releases/latest) وحمّل ملف **`ClipFlow-v2.0.0-Windows-x64.zip`**.
-2. فك الضغط في أي مجلد على جهازك.
-3. اضغط دبل كليك على **`ClipFlow.exe`** — هيفتح البرنامج مباشرة في المتصفح بدون أي نافذة تيرمنال أو تثبيت!
+1. افتح صفحة [**Releases**](../../releases/latest) وحمّل ملف **`ClipFlow.exe`** (ملف واحد فقط ~10 MB — بدون ZIP وبدون فك ضغط!).
+2. اضغط دبل كليك على **`ClipFlow.exe`** — هيفتح البرنامج مباشرة في المتصفح بدون نافذة تيرمنال!
+3. في أول تشغيل فقط، البرنامج بيجهّز تلقائياً محرك الفيديو المضغوط (`FFmpeg Essentials` + `yt-dlp` + `auto-editor`) في الخلفية لمرة واحدة، وبعدها بيفتح في أقل من ثانية.
 
 ---
 

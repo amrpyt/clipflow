@@ -6,5 +6,6 @@ pub mod hls;
 pub mod render_plan;
 pub mod sqlite_store;
 pub mod tool_locator;
+pub mod tools_bootstrap;
 pub mod youtube_api;
 pub mod yt_dlp;

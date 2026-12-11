@@ -37,6 +37,36 @@ impl ToolPaths {
             auto_editor: self.auto_editor.as_ref().map(|p| p.to_string_lossy().into_owned()),
         }
     }
+
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.yt_dlp.is_none() {
+            out.push("yt-dlp");
+        }
+        if self.ffmpeg.is_none() {
+            out.push("ffmpeg");
+        }
+        if self.ffprobe.is_none() {
+            out.push("ffprobe");
+        }
+        if self.auto_editor.is_none() {
+            out.push("auto-editor");
+        }
+        out
+    }
+}
+
+/// Default per-user cache directory for auto-downloaded portable tools (`%LOCALAPPDATA%\ClipFlow\tools`).
+pub fn managed_tools_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(base).join("ClipFlow").join("tools");
+    }
+    #[cfg(not(windows))]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".local").join("share").join("clipflow").join("tools");
+    }
+    PathBuf::from("clipflow-tools")
 }
 
 pub fn find_tool(base_name: &str) -> Option<PathBuf> {
@@ -54,6 +84,11 @@ pub fn find_tool(base_name: &str) -> Option<PathBuf> {
                 return Some(cand);
             }
         }
+    }
+
+    let managed = managed_tools_dir().join(&exe_name);
+    if managed.is_file() {
+        return Some(managed);
     }
 
     if let Ok(path_var) = std::env::var("PATH") {

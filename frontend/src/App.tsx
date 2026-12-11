@@ -14,7 +14,7 @@ import {
   Youtube,
   Zap,
 } from "lucide-react";
-import { api } from "./api";
+import { api, type BootstrapState } from "./api";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { QueuePage } from "./pages/QueuePage";
 import { TemplateStudioPage } from "./pages/TemplateStudioPage";
@@ -43,6 +43,30 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
+
+  // Poll first-run auto-bootstrapper only if tools are not ready yet
+  useEffect(() => {
+    let active = true;
+    let timer: number | undefined;
+    async function poll() {
+      try {
+        const st = await api.getBootstrap();
+        if (!active) return;
+        setBootstrap(st);
+        if (!st.ready) {
+          timer = window.setTimeout(poll, 800);
+        }
+      } catch {
+        // ignore transient errors
+      }
+    }
+    poll();
+    return () => {
+      active = false;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, []);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -235,6 +259,42 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6">
+        {bootstrap && !bootstrap.ready && (
+          <div className="mb-5 rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    جاري تجهيز محرك الفيديو تلقائياً (لأول مرة فقط)
+                  </h3>
+                  <p className="text-xs text-slate-600">{bootstrap.step}</p>
+                </div>
+              </div>
+              <span dir="ltr" className="rounded-xl bg-indigo-50 px-3 py-1 font-mono text-sm font-bold text-indigo-700">
+                {Math.round(bootstrap.progress * 100)}%
+              </span>
+            </div>
+            <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+              <div
+                style={{ width: `${Math.max(4, Math.round(bootstrap.progress * 100))}%` }}
+                className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+              />
+            </div>
+            {bootstrap.error && (
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <span>{bootstrap.error}</span>
+                <button
+                  type="button"
+                  onClick={() => api.startBootstrap().then(setBootstrap).catch(() => {})}
+                  className="rounded-lg bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-700"
+                >
+                  إعادة المحاولة
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {tab === "discover" && (
           <DiscoverPage
             compositions={compositions}

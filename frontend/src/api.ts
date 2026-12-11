@@ -35,8 +35,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+export interface BootstrapState {
+  ready: boolean;
+  downloading: boolean;
+  progress: number;
+  step: string;
+  missing: string[];
+  error: string | null;
+}
+
 export const api = {
   health: () => request<HealthResponse>("/api/health"),
+  getBootstrap: () => request<BootstrapState>("/api/tools/bootstrap"),
+  startBootstrap: () => request<BootstrapState>("/api/tools/bootstrap", { method: "POST" }),
 
   getSettings: () => request<AppSettings>("/api/settings"),
   saveSettings: (s: AppSettings) =>
