@@ -728,6 +728,7 @@ fn snapshot_isolation_preserves_original_revision_after_template_edit() {
         local_source_path: None,
         silence_override: None,
         target_account_id: None,
+        hook_intro: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -930,6 +931,7 @@ async fn local_video_silence_cut_preserves_original_file() {
         local_source_path: Some(local_input.to_string_lossy().into_owned()),
         silence_override: Some(SilenceConfig { enabled: true, ..SilenceConfig::default() }),
         target_account_id: None,
+        hook_intro: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -1001,6 +1003,7 @@ fn per_item_template_and_channel_isolation_in_bulk_jobs() {
         local_source_path: None,
         silence_override: None,
         target_account_id: Some("acc-channel-1".into()),
+        hook_intro: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -1023,6 +1026,7 @@ fn per_item_template_and_channel_isolation_in_bulk_jobs() {
         local_source_path: None,
         silence_override: None,
         target_account_id: Some("acc-channel-2".into()),
+        hook_intro: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -1231,4 +1235,37 @@ fn sqlite_upsert_account_deduplicates_by_channel_id() {
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].id, "id-2");
     assert_eq!(all[0].channel_title, "My Channel Updated");
+}
+
+#[test]
+fn hook_intro_prompt_parser_and_local_suggester() {
+    use crate::domain::clip::TranscriptSegment;
+    use crate::domain::hook_intro::{build_hook_finder_prompt, parse_hook_response, suggest_hook_moments};
+
+    let segs = vec![
+        TranscriptSegment { start_sec: 2.0, end_sec: 5.0, text: "أهلاً بكم في البث".into() },
+        TranscriptSegment { start_sec: 15.0, end_sec: 19.0, text: "مفاجأة خطيرة واعتراف صادم!".into() },
+        TranscriptSegment { start_sec: 35.0, end_sec: 39.0, text: "مستحيل! فين الدليل على الكلام ده؟".into() },
+        TranscriptSegment { start_sec: 60.0, end_sec: 64.0, text: "تحدي مفتوح ورد قاضي!".into() },
+    ];
+    let prompt = build_hook_finder_prompt("مناظرة قوية", 0.0, 120.0, 3, &segs);
+    assert!(prompt.contains("HOOK: MM:SS - MM:SS"));
+    assert!(prompt.contains("مفاجأة خطيرة"));
+
+    let ai_reply = "\
+إليك أقوى 3 هوكات:
+- **HOOK: 00:15 - 00:19 | اعتراف صادم**
+- HOOK: 00:35 → 00:39 | سؤال خطير
+3) `01:00 إلى 01:04` - رد قاضي
+";
+    let parsed = parse_hook_response(ai_reply);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].start_sec, 15.0);
+    assert_eq!(parsed[0].end_sec, 19.0);
+    assert_eq!(parsed[1].start_sec, 35.0);
+    assert_eq!(parsed[2].start_sec, 60.0);
+
+    let suggested = suggest_hook_moments(&segs, 0.0, 120.0, 3);
+    assert_eq!(suggested.len(), 3);
+    assert!(suggested.iter().all(|m| m.start_sec >= 10.0));
 }

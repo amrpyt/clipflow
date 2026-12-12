@@ -1,0 +1,12 @@
+fn main() {
+    #[cfg(windows)]
+    {
+        if std::path::Path::new("assets/clipflow.ico").is_file() {
+            let mut res = winres::WindowsResource::new();
+            res.set_icon("assets/clipflow.ico");
+            res.set("ProductName", "ClipFlow");
+            res.set("FileDescription", "ClipFlow — YouTube Clipping & Automation Studio");
+            let _ = res.compile();
+        }
+    }
+}

@@ -6,5 +6,6 @@ pub mod clip;
 pub mod composition;
 pub mod edit_plan;
 pub mod error;
+pub mod hook_intro;
 pub mod job;
 pub mod template;

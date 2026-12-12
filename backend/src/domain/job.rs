@@ -42,6 +42,9 @@ pub struct BulkJob {
     /// Optional target YouTube account ID pre-selected for publishing this clip.
     #[serde(default)]
     pub target_account_id: Option<String>,
+    /// Optional dynamic Hook Intro ("تشاهدون في هذا الفيديو...") prepended with visual filter & flash transition.
+    #[serde(default)]
+    pub hook_intro: Option<super::hook_intro::HookIntroConfig>,
     pub stage: JobStage,
     pub progress: f32,
     pub status_message: String,

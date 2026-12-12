@@ -28,6 +28,9 @@ use crate::domain::clip::{
 };
 use crate::domain::composition::{ChannelBinding, CompositionDocument, validate_asset_id};
 use crate::domain::error::DomainError;
+use crate::domain::hook_intro::{
+    HookIntroConfig, build_hook_finder_prompt, parse_hook_response, suggest_hook_moments,
+};
 use crate::domain::job::{BulkJob, JobStage};
 use crate::domain::template::{MediaAsset, SilenceConfig, VideoTemplate};
 use crate::services::worker_pool::PipelineService;
@@ -81,7 +84,10 @@ pub fn router(state: AppState) -> Router {
         .route("/videos/transcript", post(fetch_transcript))
         .route("/videos/prompt/clips", post(build_clip_prompt))
         .route("/videos/prompt/seo", post(build_seo_prompt))
+        .route("/videos/prompt/hooks", post(build_hook_prompt))
         .route("/videos/parse-bulk", post(parse_bulk))
+        .route("/videos/parse-hooks", post(parse_hooks))
+        .route("/videos/suggest-hooks", post(suggest_hooks))
         .route("/videos/srt", post(export_srt))
         .route("/local/pick-video", post(pick_local_video))
         .route("/local/inspect", post(inspect_local_video))
@@ -99,9 +105,11 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/{id}/file", get(serve_asset_file))
         .route("/jobs", get(list_jobs))
         .route("/jobs/bulk", post(enqueue_bulk))
+        .route("/jobs/clear-finished", post(clear_finished_jobs))
         .route("/jobs/{id}", delete(delete_job))
         .route("/jobs/{id}/video", get(stream_job_video))
         .route("/jobs/{id}/waveform", get(job_waveform))
+        .route("/jobs/{id}/reveal", post(reveal_job_file))
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/jobs/{id}/retry", post(retry_job))
         .route("/jobs/{id}/publish", post(publish_job))
@@ -299,6 +307,56 @@ struct ParseBulkBody {
 async fn parse_bulk(Json(body): Json<ParseBulkBody>) -> Json<Value> {
     let clips = parse_bulk_timestamps(&body.text);
     Json(json!({ "clips": clips }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HookPromptBody {
+    video_title: String,
+    #[serde(default)]
+    clip_start_sec: f64,
+    #[serde(default)]
+    clip_end_sec: f64,
+    #[serde(default = "default_hook_count")]
+    hook_count: usize,
+    segments: Vec<TranscriptSegment>,
+}
+
+fn default_hook_count() -> usize {
+    3
+}
+
+async fn build_hook_prompt(Json(body): Json<HookPromptBody>) -> Json<Value> {
+    let prompt = build_hook_finder_prompt(
+        &body.video_title,
+        body.clip_start_sec,
+        body.clip_end_sec,
+        body.hook_count,
+        &body.segments,
+    );
+    Json(json!({ "prompt": prompt }))
+}
+
+async fn parse_hooks(Json(body): Json<ParseBulkBody>) -> Json<Value> {
+    let moments = parse_hook_response(&body.text);
+    Json(json!({ "moments": moments }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SuggestHooksBody {
+    segments: Vec<TranscriptSegment>,
+    #[serde(default)]
+    clip_start_sec: f64,
+    #[serde(default)]
+    clip_end_sec: f64,
+    #[serde(default = "default_hook_count")]
+    count: usize,
+}
+
+async fn suggest_hooks(Json(body): Json<SuggestHooksBody>) -> Json<Value> {
+    let moments = suggest_hook_moments(&body.segments, body.clip_start_sec, body.clip_end_sec, body.count);
+    Json(json!({ "moments": moments }))
 }
 
 #[derive(Deserialize)]
@@ -730,6 +788,8 @@ struct BulkClipItem {
     template_id: Option<String>,
     #[serde(default)]
     target_account_id: Option<String>,
+    #[serde(default)]
+    hook_intro: Option<HookIntroConfig>,
     title: String,
     start_sec: f64,
     end_sec: f64,
@@ -782,6 +842,7 @@ async fn enqueue_bulk(
             local_source_path: item.local_source_path.filter(|s| !s.trim().is_empty()),
             silence_override: body.silence_override.clone(),
             target_account_id: item.target_account_id.filter(|s| !s.trim().is_empty()),
+            hook_intro: item.hook_intro,
             stage: JobStage::Queued,
             progress: 0.0,
             status_message: "في الطابور...".into(),
@@ -804,6 +865,40 @@ async fn cancel_job(State(st): State<AppState>, Path(id): Path<String>) -> Resul
 
 async fn retry_job(State(st): State<AppState>, Path(id): Path<String>) -> Result<Json<BulkJob>, DomainError> {
     Ok(Json(st.pipeline.retry_job(&id)?))
+}
+
+async fn reveal_job_file(State(st): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, DomainError> {
+    let job = st
+        .pipeline
+        .store
+        .get_job(&id)?
+        .ok_or_else(|| DomainError::NotFound(format!("job {id}")))?;
+    let path_str = job
+        .output_file_path
+        .or(job.local_source_path)
+        .ok_or_else(|| DomainError::NotFound("لا يوجد ملف على الجهاز لهذه المهمة".into()))?;
+    let path = PathBuf::from(&path_str);
+    if !path.exists() {
+        return Err(DomainError::NotFound("الملف لم يعد موجوداً على الجهاز".into()));
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.to_string_lossy()))
+            .spawn();
+    }
+    Ok(Json(json!({ "ok": true, "path": path_str })))
+}
+
+async fn clear_finished_jobs(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
+    let mut removed = 0usize;
+    for j in st.pipeline.store.list_jobs()? {
+        if matches!(j.stage, JobStage::Done | JobStage::Failed | JobStage::Cancelled) {
+            st.pipeline.store.delete_job(&j.id)?;
+            removed += 1;
+        }
+    }
+    Ok(Json(json!({ "removed": removed })))
 }
 
 async fn delete_job(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {

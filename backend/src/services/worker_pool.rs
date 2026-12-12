@@ -453,6 +453,35 @@ impl PipelineService {
                 .await?
         };
 
+        // 4. Optional Dynamic Hook Intro ("تشاهدون في هذا الفيديو...") prepended with visual filter & flash transition
+        if let Some(hook_cfg) = job.hook_intro.clone()
+            && hook_cfg.enabled
+            && !hook_cfg.moments.is_empty()
+        {
+            self.update_progress(job_id, JobStage::Rendering, 0.96, "جاري تجهيز انترو الهوك والفلاش...".into());
+            let tools = crate::adapters::tool_locator::ToolPaths::discover();
+            if let (Some(ff), Some(fp)) = (tools.ffmpeg, tools.ffprobe) {
+                let raw_clone = raw_path.clone();
+                let rendered_clone = rendered_path.clone();
+                let origin_sec = (acq.media_origin_us as f64) / 1_000_000.0;
+                let hook_res = tokio::task::spawn_blocking(move || {
+                    crate::adapters::hook_compiler::render_hook_intro_and_prepend(
+                        &ff,
+                        &fp,
+                        &raw_clone,
+                        origin_sec,
+                        &rendered_clone,
+                        &hook_cfg,
+                    )
+                })
+                .await
+                .map_err(|e| DomainError::Tool(format!("hook join error: {e}")))?;
+                if let Err(e) = hook_res {
+                    tracing::warn!("hook intro skipped ({e}); keeping main rendered video");
+                }
+            }
+        }
+
         // Remove intermediate YouTube temp file immediately — NEVER delete user's original local source!
         if !is_local_source {
             let _ = std::fs::remove_file(&raw_path);

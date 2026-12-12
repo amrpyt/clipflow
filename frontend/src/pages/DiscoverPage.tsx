@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Check,
   ClipboardPaste,
   CopyPlus,
   FileText,
@@ -18,12 +17,15 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
+import { AiLaunchButtons } from "../components/AiLaunchButtons";
 import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
+import { HookIntroPanel, createDefaultHookIntro } from "../components/HookIntroPanel";
 import { Timeline, peaksFromTranscript } from "../editor/Timeline";
 import {
   fmtTime,
   type ChannelBinding,
   type CompositionDocument,
+  type HookIntroConfig,
   type PublicYoutubeAccount,
   type QualityPreset,
   type SilenceConfig,
@@ -75,6 +77,7 @@ interface ClipRow {
   title: string;
   templateId: string;
   targetAccountId: string;
+  hookIntro: HookIntroConfig;
   /** Optional analyzed metadata/transcript attached to this card when user opens Timeline. */
   analyzing?: boolean;
   meta?: VideoMetadata | null;
@@ -97,6 +100,7 @@ function makeRow(url = "", defaultTemplateId = "", defaultAccountId = ""): ClipR
     title: "",
     templateId: defaultTemplateId,
     targetAccountId: defaultAccountId,
+    hookIntro: createDefaultHookIntro(),
   };
 }
 
@@ -140,7 +144,6 @@ export const DiscoverPage: React.FC<Props> = ({
   // Friendly error + 1-click YouTube cookies recovery
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [copiedPromptRowId, setCopiedPromptRowId] = useState<string | null>(null);
   const didInitTplRef = useRef(Boolean(defaultTplId));
   const didInitAccRef = useRef(Boolean(defaultAccId));
 
@@ -275,19 +278,6 @@ export const DiscoverPage: React.FC<Props> = ({
     }
   }
 
-  async function handleCopyRowPrompt(row: ClipRow) {
-    if (!row.meta) return;
-    const { prompt } = await api.buildClipPrompt(
-      row.meta.title,
-      "أقوى المقاطع والمكالمات التي تجيب مشاهدات عالية",
-      row.segments ?? [],
-    );
-    await navigator.clipboard.writeText(prompt);
-    setCopiedPromptRowId(row.id);
-    onNotify("تم نسخ البرومبت + الترانسكريبت! الصقه في ChatGPT أو Gemini");
-    setTimeout(() => setCopiedPromptRowId(null), 2500);
-  }
-
   async function handleImportBulkText() {
     if (!importText.trim()) return;
     try {
@@ -325,6 +315,7 @@ export const DiscoverPage: React.FC<Props> = ({
       localSourcePath?: string | null;
       templateId?: string | null;
       targetAccountId?: string | null;
+      hookIntro?: HookIntroConfig | null;
       title: string;
       startSec: number;
       endSec: number;
@@ -343,6 +334,7 @@ export const DiscoverPage: React.FC<Props> = ({
         `مقطع #${i + 1}`;
       const rowTpl = r.templateId || null;
       const rowAcc = r.targetAccountId || null;
+      const rowHook = r.hookIntro.enabled && r.hookIntro.moments.length > 0 ? r.hookIntro : null;
 
       if (r.mode === "full") {
         validClips.push({
@@ -350,6 +342,7 @@ export const DiscoverPage: React.FC<Props> = ({
           localSourcePath: localPath || null,
           templateId: rowTpl,
           targetAccountId: rowAcc,
+          hookIntro: rowHook,
           title: baseTitle,
           startSec: 0,
           endSec: 0,
@@ -371,6 +364,7 @@ export const DiscoverPage: React.FC<Props> = ({
             localSourcePath: localPath || null,
             templateId: rowTpl,
             targetAccountId: rowAcc,
+            hookIntro: rowHook,
             title: r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtTime(s)} - ${fmtTime(e)})`,
             startSec: s,
             endSec: e,
@@ -830,14 +824,18 @@ export const DiscoverPage: React.FC<Props> = ({
                   )}
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleCopyRowPrompt(row)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                    >
-                      {copiedPromptRowId === row.id ? <Check className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
-                      {copiedPromptRowId === row.id ? "تم النسخ!" : "نسخ البرومبت لـ ChatGPT / Gemini"}
-                    </button>
+                    <AiLaunchButtons
+                      compact
+                      onNotify={onNotify}
+                      getPrompt={async () => {
+                        const { prompt } = await api.buildClipPrompt(
+                          row.meta!.title,
+                          "أقوى المقاطع والمكالمات التي تجيب مشاهدات عالية",
+                          row.segments ?? [],
+                        );
+                        return prompt;
+                      }}
+                    />
                     {(row.segments?.length ?? 0) > 0 && (
                       <button
                         type="button"
@@ -863,6 +861,17 @@ export const DiscoverPage: React.FC<Props> = ({
                   </div>
                 </div>
               )}
+
+              {/* Dynamic Hook Intro Builder ("تشاهدون في هذا الفيديو...") */}
+              <HookIntroPanel
+                config={row.hookIntro}
+                videoTitle={row.title || row.meta?.title || row.localFileName || `مقطع #${idx + 1}`}
+                clipStartSec={row.mode === "range" ? (parsedFrom ?? 0) : 0}
+                clipEndSec={row.mode === "range" ? (parsedTo ?? 0) : 0}
+                segments={row.segments ?? []}
+                onChange={(nextHook) => updateRow(row.id, { hookIntro: nextHook })}
+                onNotify={onNotify}
+              />
             </div>
           );
         })}

@@ -1,6 +1,25 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+/* BoardUI-inspired semantic design tokens (Light Mode + ClipFlow Violet/Indigo Accent) */
+@theme {
+  --color-background-full: #f8fafc;
+  --color-background-primary-default: #ffffff;
+  --color-background-secondary-default: #f1f5f9;
+  --color-background-secondary-hover: #e2e8f0;
+  --color-text-primary: #0f172a;
+  --color-text-secondary: #475569;
+  --color-text-tertiary: #64748b;
+  --color-text-placeholder: #94a3b8;
+  --color-border-button-default: #e2e8f0;
+  --color-separator-border: #e2e8f0;
+  --color-border-focus-ring: #7c3aed;
+  --color-accent-50: #f5f3ff;
+  --color-accent-100: #ede9fe;
+  --color-accent-200: #ddd6fe;
+  --color-accent-500: #8b5cf6;
+  --color-accent-600: #7c3aed;
+  --color-accent-700: #6d28d9;
+}
 
 @keyframes clipflow-shimmer {
   0% {
@@ -19,6 +38,8 @@
   html,
   body {
     font-family: "Google Sans", "Noto Sans Arabic", system-ui, -apple-system, sans-serif;
+    background-color: var(--color-background-full);
+    color: var(--color-text-primary);
   }
 
   ::-webkit-scrollbar {

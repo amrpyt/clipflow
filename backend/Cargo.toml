@@ -1,6 +1,6 @@
 [package]
 name = "clipflow"
-version = "2.1.2"
+version = "2.2.0"
 edition = "2024"
 description = "Local portable YouTube Clipping & Automation Studio (SOLID / Ports & Adapters)"
 
@@ -29,6 +29,9 @@ urlencoding = "2"
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
 
 [profile.release]
 lto = "thin"

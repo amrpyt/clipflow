@@ -220,6 +220,25 @@ export type JobStage =
   | "failed"
   | "cancelled";
 
+export interface HookMoment {
+  startSec: number;
+  endSec: number;
+  label: string;
+}
+
+export type CornerPosition = "topRight" | "topLeft" | "bottomRight" | "bottomLeft";
+export type HookVisualFilter = "cinematicContrast" | "dramaticNoir" | "warmHighlight" | "none";
+export type HookTransition = "whiteFlash" | "fastDipToBlack" | "crossfade";
+
+export interface HookIntroConfig {
+  enabled: boolean;
+  moments: HookMoment[];
+  badgeText: string;
+  badgePosition: CornerPosition;
+  visualFilter: HookVisualFilter;
+  transition: HookTransition;
+}
+
 export interface BulkJob {
   id: string;
   url: string;
@@ -230,6 +249,7 @@ export interface BulkJob {
   templateId: string | null;
   compositionSnapshot?: CompositionDocument | null;
   targetAccountId?: string | null;
+  hookIntro?: HookIntroConfig | null;
   stage: JobStage;
   progress: number;
   statusMessage: string;

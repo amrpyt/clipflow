@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="cfGrad" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="55%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="cfGlow" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#E0E7FF" stop-opacity="0.92"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#cfGrad)"/>
+  <rect x="6" y="6" width="52" height="52" rx="14" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <!-- Dynamic Play + Clip Spark -->
+  <path d="M24 19.5C24 17.8 25.85 16.75 27.3 17.62L46.1 28.92C47.5 29.77 47.5 31.83 46.1 32.68L27.3 43.98C25.85 44.85 24 43.8 24 42.1V19.5Z" fill="url(#cfGlow)"/>
+  <!-- Precision Cut Accent Line -->
+  <path d="M17 47L47 17" stroke="#A5F3FC" stroke-width="2.5" stroke-linecap="round" stroke-opacity="0.85"/>
+  <circle cx="47" cy="17" r="3" fill="#38BDF8"/>
+</svg>

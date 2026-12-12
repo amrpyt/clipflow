@@ -9,12 +9,13 @@ import {
   ExternalLink,
   FileText,
   Film,
+  FolderOpen,
   ImagePlus,
+  Layers,
   Loader2,
   PlayCircle,
   RotateCcw,
   Scissors,
-  Sparkles,
   Trash2,
   UploadCloud,
   X,
@@ -23,6 +24,8 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
+import { AiLaunchButtons } from "../components/AiLaunchButtons";
+import { BoardButtonGroup, BoardEmptyState, BoardStatCard } from "../components/boardui/BoardPrimitives";
 import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
 import { localizeError } from "../utils/errorLocalization";
@@ -93,7 +96,8 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
   const [publishError, setPublishError] = useState<string | null>(null);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"all" | "active" | "ready" | "done" | "failed">("all");
+  const [clearingFinished, setClearingFinished] = useState(false);
   const [transcriptModal, setTranscriptModal] = useState<{ title: string; text: string } | null>(null);
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
 
@@ -203,21 +207,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
     }
   }
 
-  async function handleCopySeoPrompt(job: BulkJob) {
-    try {
-      const { prompt } = await api.buildSeoPrompt(
-        job.title,
-        `(فترة الكليب: ${fmtTime(job.startSec)} إلى ${fmtTime(job.endSec)})`,
-      );
-      await navigator.clipboard.writeText(prompt);
-      setCopiedId(job.id);
-      onNotify("تم نسخ برومبت العناوين والصور المصغرة!");
-      setTimeout(() => setCopiedId(null), 2500);
-    } catch (err) {
-      setError(localizeError(err instanceof Error ? err.message : "تعذر نسخ البرومبت").friendly);
-    }
-  }
-
   async function handlePublishSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!publishTarget || publishing) return;
@@ -297,25 +286,88 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
     }
   }
 
+  const activeCount = jobs.filter((j) =>
+    ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage),
+  ).length;
+  const readyCount = jobs.filter((j) => j.stage === "ready").length;
+  const doneCount = jobs.filter((j) => j.stage === "done").length;
+  const failedCount = jobs.filter((j) => j.stage === "failed" || j.stage === "cancelled").length;
+  const filteredJobs = jobs.filter((j) => {
+    if (filter === "active") return ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage);
+    if (filter === "ready") return j.stage === "ready";
+    if (filter === "done") return j.stage === "done";
+    if (filter === "failed") return j.stage === "failed" || j.stage === "cancelled";
+    return true;
+  });
+
+  async function handleClearFinished() {
+    setClearingFinished(true);
+    try {
+      const { removed } = await api.clearFinishedJobs();
+      onNotify(removed > 0 ? `تم تنظيف ${removed} مهمة منتهية.` : "لا توجد مهام منتهية للتنظيف.");
+      onRefresh();
+    } catch (err) {
+      setError(localizeError(err instanceof Error ? err.message : "تعذر تنظيف المهام").friendly);
+    } finally {
+      setClearingFinished(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-4xl space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-900">المهام والنشر ({jobs.length})</h2>
-          <p className="text-xs text-slate-500">
-            تابع التحميل وقص السكتات والرندر لحظة بلحظة.
+          <h2 className="text-xl font-extrabold text-text-primary">المهام والنشر ({jobs.length})</h2>
+          <p className="text-xs text-text-tertiary">
+            تابع التحميل وقص السكتات وانترو الهوك والرندر لحظة بلحظة.
           </p>
         </div>
-        {hasActive && (
-          <span className="inline-flex items-center gap-2 rounded-full border border-violet-200 bg-violet-50 px-3.5 py-1.5 text-xs font-bold text-violet-700">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-violet-500 opacity-75" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-violet-600" />
+        <div className="flex items-center gap-2">
+          {hasActive && (
+            <span className="inline-flex items-center gap-2 rounded-full border border-accent-200 bg-accent-50 px-3.5 py-1.5 text-xs font-bold text-accent-700">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent-500 opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-accent-600" />
+              </span>
+              شغّال الآن لايف
             </span>
-            شغّال الآن لايف
-          </span>
-        )}
+          )}
+          {(doneCount > 0 || failedCount > 0) && (
+            <button
+              type="button"
+              disabled={clearingFinished}
+              onClick={handleClearFinished}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border-button-default bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-text-secondary hover:bg-background-secondary-default hover:text-text-primary disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              تنظيف المنتهي
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* BoardUI KPI Stat Cards */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <BoardStatCard label="إجمالي المقاطع" value={jobs.length} icon={<Layers className="h-5 w-5" />} tone="neutral" />
+        <BoardStatCard label="شغّال الآن" value={activeCount} icon={<Zap className="h-5 w-5" />} tone="accent" />
+        <BoardStatCard label="جاهز للنشر" value={readyCount} icon={<CheckCircle2 className="h-5 w-5" />} tone="success" />
+        <BoardStatCard label="تم النشر" value={doneCount} icon={<Youtube className="h-5 w-5" />} tone="danger" />
+      </div>
+
+      {/* BoardUI Filter ButtonGroup */}
+      {jobs.length > 0 && (
+        <BoardButtonGroup
+          value={filter}
+          onChange={setFilter}
+          options={[
+            { id: "all", label: "الكل", count: jobs.length },
+            { id: "active", label: "شغّال", count: activeCount },
+            { id: "ready", label: "جاهز للنشر", count: readyCount },
+            { id: "done", label: "منشور", count: doneCount },
+            { id: "failed", label: "فشل / ملغي", count: failedCount },
+          ]}
+        />
+      )}
 
       {error && (
         <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
@@ -323,13 +375,15 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
         </div>
       )}
 
-      {jobs.length === 0 ? (
-        <div className="rounded-3xl border border-slate-200 bg-white py-16 text-center text-sm text-slate-400 shadow-sm">
-          مفيش فيديوهات قيد التجهيز دلوقتي.
-        </div>
+      {filteredJobs.length === 0 ? (
+        <BoardEmptyState
+          icon={<Layers className="h-6 w-6" />}
+          title={jobs.length === 0 ? "مفيش فيديوهات قيد التجهيز دلوقتي" : "مفيش مهام في هذا الفلتر"}
+          description="أضف رابط فيديو أو ملف من شاشة «الكليبس» وهتتابع التجهيز والنشر هنا لحظة بلحظة."
+        />
       ) : (
         <div className="space-y-4">
-          {jobs.map((job) => {
+          {filteredJobs.map((job) => {
             const badge = STAGE_LABEL[job.stage] ?? STAGE_LABEL.queued;
             const pct = Math.round(Math.min(100, Math.max(0, job.progress * 100)));
             const isActive = ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(
@@ -540,25 +594,41 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                 {(job.stage === "ready" || job.stage === "done" || job.youtubeUrl) && (
                   <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
                     {job.stage === "ready" && job.outputFilePath && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewJob(job)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
-                      >
-                        <PlayCircle className="h-4 w-4 text-violet-600" />
-                        معاينة الفيديو
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewJob(job)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
+                        >
+                          <PlayCircle className="h-4 w-4 text-violet-600" />
+                          معاينة الفيديو
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api.revealJobFile(job.id).catch(() => onNotify("تعذر فتح المجلد"))
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          <FolderOpen className="h-4 w-4 text-amber-600" />
+                          فتح المجلد
+                        </button>
+                      </>
                     )}
 
                     {(job.stage === "ready" || job.stage === "done") && (
-                      <button
-                        type="button"
-                        onClick={() => handleCopySeoPrompt(job)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-bold text-violet-700 hover:bg-violet-100"
-                      >
-                        {copiedId === job.id ? <Check className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-                        {copiedId === job.id ? "تم النسخ!" : "برومبت العناوين والصور"}
-                      </button>
+                      <AiLaunchButtons
+                        compact
+                        labelPrefix="SEO"
+                        onNotify={onNotify}
+                        getPrompt={async () => {
+                          const { prompt } = await api.buildSeoPrompt(
+                            job.title,
+                            `(فترة الكليب: ${fmtTime(job.startSec)} إلى ${fmtTime(job.endSec)})`,
+                          );
+                          return prompt;
+                        }}
+                      />
                     )}
 
                     {job.stage === "ready" && (

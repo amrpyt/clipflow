@@ -3,6 +3,7 @@
 pub mod auto_editor;
 pub mod ffmpeg_compositor;
 pub mod hls;
+pub mod hook_compiler;
 pub mod render_plan;
 pub mod self_update;
 pub mod sqlite_store;

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
-  Clapperboard,
   Download,
   FolderOpen,
   Layers,
@@ -20,6 +19,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, type BootstrapState, type UpdateInfo } from "./api";
+import { BrandLogo } from "./components/BrandLogo";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { QueuePage } from "./pages/QueuePage";
 import { TemplateStudioPage } from "./pages/TemplateStudioPage";
@@ -299,9 +299,7 @@ export default function App() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           {/* Brand + Live Version Badge */}
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm">
-              <Clapperboard className="h-5 w-5" />
-            </div>
+            <BrandLogo size={36} className="shrink-0 drop-shadow-xs" />
             <div className="flex items-center gap-1.5">
               <span className="text-lg font-bold tracking-tight text-slate-900">ClipFlow</span>
               {appVersion && (

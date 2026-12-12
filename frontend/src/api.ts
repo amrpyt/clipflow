@@ -113,6 +113,32 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ clipTitle, clipTranscript }),
     }),
+  buildHookPrompt: (
+    videoTitle: string,
+    clipStartSec: number,
+    clipEndSec: number,
+    hookCount: number,
+    segments: TranscriptSegment[],
+  ) =>
+    request<{ prompt: string }>("/api/videos/prompt/hooks", {
+      method: "POST",
+      body: JSON.stringify({ videoTitle, clipStartSec, clipEndSec, hookCount, segments }),
+    }),
+  parseHooks: (text: string) =>
+    request<{ moments: import("./types").HookMoment[] }>("/api/videos/parse-hooks", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
+  suggestHooks: (
+    segments: TranscriptSegment[],
+    clipStartSec: number,
+    clipEndSec: number,
+    count = 3,
+  ) =>
+    request<{ moments: import("./types").HookMoment[] }>("/api/videos/suggest-hooks", {
+      method: "POST",
+      body: JSON.stringify({ segments, clipStartSec, clipEndSec, count }),
+    }),
 
   parseBulk: (text: string) =>
     request<{ clips: ParsedClipRange[] }>("/api/videos/parse-bulk", {
@@ -244,6 +270,7 @@ export const api = {
       localSourcePath?: string | null;
       templateId?: string | null;
       targetAccountId?: string | null;
+      hookIntro?: import("./types").HookIntroConfig | null;
       title: string;
       startSec: number;
       endSec: number;
@@ -259,6 +286,8 @@ export const api = {
   cancelJob: (id: string) => request<void>(`/api/jobs/${id}/cancel`, { method: "POST" }),
   retryJob: (id: string) => request<BulkJob>(`/api/jobs/${id}/retry`, { method: "POST" }),
   deleteJob: (id: string) => request<void>(`/api/jobs/${id}`, { method: "DELETE" }),
+  revealJobFile: (id: string) => request<{ ok: boolean; path: string }>(`/api/jobs/${id}/reveal`, { method: "POST" }),
+  clearFinishedJobs: () => request<{ removed: number }>("/api/jobs/clear-finished", { method: "POST" }),
   jobVideoUrl: (id: string) => `/api/jobs/${id}/video`,
   publishJob: (id: string, req: PublishRequest) =>
     request<{ videoId: string; url: string }>(`/api/jobs/${id}/publish`, {
