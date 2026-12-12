@@ -106,12 +106,18 @@ pub fn render_hook_intro_and_prepend(
         return Ok(());
     }
 
+    // Smart timestamp alignment:
+    // - If moment timestamps are >= media_origin_sec (absolute YouTube timestamps), shift by -media_origin_sec.
+    // - If moment timestamps are < media_origin_sec (relative clip timestamps like 00:30 - 00:35), use them directly!
     let valid_moments: Vec<(f64, f64)> = cfg
         .moments
         .iter()
         .filter_map(|m| {
-            let s = (m.start_sec - media_origin_sec).max(0.0);
-            let e = (m.end_sec - media_origin_sec).max(0.0);
+            let (s, e) = if media_origin_sec > 1.0 && m.start_sec >= media_origin_sec {
+                (m.start_sec - media_origin_sec, m.end_sec - media_origin_sec)
+            } else {
+                (m.start_sec.max(0.0), m.end_sec.max(0.0))
+            };
             (e > s + 0.4).then_some((s, e))
         })
         .collect();
@@ -206,17 +212,45 @@ pub fn render_hook_intro_and_prepend(
         return Err(DomainError::Tool(format!("hook intro render failed: {}", err.trim())));
     }
 
-    // Lossless concat: [hook_intro.mp4] + [main_video] -> [stitched.mp4]
+    // Universal lossless stitch via MPEG-TS bitstream bridge so libx264 hook + GPU QSV/NVENC main video
+    // ALWAYS share clean Annex-B SPS/PPS headers with zero playback glitches!
+    let hook_ts = tmp_dir.join("hook.ts");
+    let main_ts = tmp_dir.join("main.ts");
+    let to_ts = |src: &Path, dst: &Path| -> AppResult<()> {
+        let o = bg_command(ffmpeg)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(src)
+            .args(["-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts"])
+            .arg(dst)
+            .output()
+            .map_err(|e| DomainError::Tool(format!("ts bridge failed: {e}")))?;
+        if !o.status.success() {
+            return Err(DomainError::Tool(format!(
+                "ts bridge error: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            )));
+        }
+        Ok(())
+    };
+    to_ts(&hook_mp4, &hook_ts)?;
+    to_ts(main_video, &main_ts)?;
+
     let list_path = tmp_dir.join("concat.txt");
-    let esc_hook = hook_mp4.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-    let esc_main = main_video.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+    let esc_hook = hook_ts.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+    let esc_main = main_ts.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
     std::fs::write(&list_path, format!("file '{esc_hook}'\nfile '{esc_main}'\n"))?;
 
     let stitched = tmp_dir.join("stitched.mp4");
-    let cat_out = bg_command(ffmpeg)
+    let mut cat_cmd = bg_command(ffmpeg);
+    cat_cmd
         .args(["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"])
         .arg(&list_path)
-        .args(["-c", "copy", "-movflags", "+faststart"])
+        .args(["-c", "copy"]);
+    if has_audio {
+        cat_cmd.args(["-bsf:a", "aac_adtstoasc"]);
+    }
+    let cat_out = cat_cmd
+        .args(["-movflags", "+faststart"])
         .arg(&stitched)
         .output()
         .map_err(|e| DomainError::Tool(format!("hook concat failed: {e}")))?;

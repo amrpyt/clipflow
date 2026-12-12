@@ -166,6 +166,23 @@ export const HookIntroPanel: React.FC<Props> = ({
                 data-testid="hook-ai-paste-input"
                 value={aiPasteText}
                 onChange={(e) => setAiPasteText(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData("text");
+                  if (pasted && /\d{1,2}:\d{2}/.test(pasted)) {
+                    setTimeout(async () => {
+                      try {
+                        const { moments } = await api.parseHooks(pasted.trim());
+                        if (moments.length > 0) {
+                          onChange({ ...config, enabled: true, moments });
+                          setAiPasteText("");
+                          onNotify(`تم استخراج وتطبيق ${moments.length} لقطات هوك تلقائياً!`);
+                        }
+                      } catch {
+                        // user can still click تطبيق manually
+                      }
+                    }, 50);
+                  }
+                }}
                 placeholder={"HOOK: 03:12 - 03:17 | لحظة الاعتراف\nHOOK: 08:45 - 08:50 | الرد القاضي"}
                 className="flex-1 rounded-xl border border-border-button-default bg-background-primary-default p-2 font-mono text-[11px] text-text-primary outline-none focus:border-accent-500"
               />

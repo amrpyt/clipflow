@@ -27,6 +27,7 @@ import { api } from "../api";
 import { AiLaunchButtons } from "../components/AiLaunchButtons";
 import { BoardButtonGroup, BoardEmptyState, BoardStatCard } from "../components/boardui/BoardPrimitives";
 import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
+import { VideoPreviewPlayer } from "../components/VideoPreviewPlayer";
 import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
 import { localizeError } from "../utils/errorLocalization";
 
@@ -911,12 +912,10 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                 {previewError}
               </div>
             ) : (
-              <video
-                controls
-                autoPlay
+              <VideoPreviewPlayer
                 src={api.jobVideoUrl(previewJob.id)}
+                title={previewJob.title}
                 onError={() => setPreviewError("تعذر تشغيل ملف الفيديو — تأكد إنه لم يُحذف من الجهاز.")}
-                className="mx-auto max-h-[75vh] w-full rounded-2xl bg-black object-contain"
               />
             )}
           </div>
