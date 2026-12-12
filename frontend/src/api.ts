@@ -271,6 +271,7 @@ export const api = {
       templateId?: string | null;
       targetAccountId?: string | null;
       hookIntro?: import("./types").HookIntroConfig | null;
+      autoPublish?: PublishRequest | null;
       title: string;
       startSec: number;
       endSec: number;

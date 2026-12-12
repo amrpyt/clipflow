@@ -250,6 +250,7 @@ export interface BulkJob {
   compositionSnapshot?: CompositionDocument | null;
   targetAccountId?: string | null;
   hookIntro?: HookIntroConfig | null;
+  autoPublish?: PublishRequest | null;
   stage: JobStage;
   progress: number;
   statusMessage: string;

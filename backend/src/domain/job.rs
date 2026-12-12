@@ -45,6 +45,9 @@ pub struct BulkJob {
     /// Optional dynamic Hook Intro ("تشاهدون في هذا الفيديو...") prepended with visual filter & flash transition.
     #[serde(default)]
     pub hook_intro: Option<super::hook_intro::HookIntroConfig>,
+    /// Optional Auto-Publish configuration: automatically uploads to YouTube the moment rendering completes.
+    #[serde(default)]
+    pub auto_publish: Option<super::auth::PublishRequest>,
     pub stage: JobStage,
     pub progress: f32,
     pub status_message: String,

@@ -421,6 +421,11 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                           ? "فيديو كامل"
                           : `${fmtTime(job.startSec)} → ${fmtTime(job.endSec)}`}
                       </span>
+                      {job.autoPublish && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                          🚀 نشر تلقائي
+                        </span>
+                      )}
                       {isActive && !Number.isNaN(elapsedSec) && (
                         <span dir="ltr" className="font-mono text-xs text-slate-400">
                           ⏱ {fmtTime(elapsedSec)}

@@ -729,6 +729,7 @@ fn snapshot_isolation_preserves_original_revision_after_template_edit() {
         silence_override: None,
         target_account_id: None,
         hook_intro: None,
+        auto_publish: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -932,6 +933,7 @@ async fn local_video_silence_cut_preserves_original_file() {
         silence_override: Some(SilenceConfig { enabled: true, ..SilenceConfig::default() }),
         target_account_id: None,
         hook_intro: None,
+        auto_publish: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -1004,6 +1006,7 @@ fn per_item_template_and_channel_isolation_in_bulk_jobs() {
         silence_override: None,
         target_account_id: Some("acc-channel-1".into()),
         hook_intro: None,
+        auto_publish: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -1027,6 +1030,7 @@ fn per_item_template_and_channel_isolation_in_bulk_jobs() {
         silence_override: None,
         target_account_id: Some("acc-channel-2".into()),
         hook_intro: None,
+        auto_publish: None,
         stage: JobStage::Queued,
         progress: 0.0,
         status_message: String::new(),
@@ -1268,4 +1272,205 @@ fn hook_intro_prompt_parser_and_local_suggester() {
     let suggested = suggest_hook_moments(&segs, 0.0, 120.0, 3);
     assert_eq!(suggested.len(), 3);
     assert!(suggested.iter().all(|m| m.start_sec >= 10.0));
+}
+
+#[tokio::test]
+async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use async_trait::async_trait;
+
+    use crate::adapters::auto_editor::AutoEditorAdapter;
+    use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+    use crate::adapters::sqlite_store::SqliteStore;
+    use crate::adapters::tool_locator::ToolPaths;
+    use crate::adapters::yt_dlp::YtDlpAdapter;
+    use crate::domain::auth::{PublishRequest, YoutubeAccount};
+    use crate::domain::clip::QualityPreset;
+    use crate::domain::error::{AppResult, DomainError};
+    use crate::domain::job::{BulkJob, JobStage};
+    use crate::domain::template::SilenceConfig;
+    use crate::ports::repository::StorePort;
+    use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
+    use crate::services::worker_pool::PipelineService;
+
+    struct MockPublisher {
+        should_fail: bool,
+    }
+    #[async_trait]
+    impl YoutubePublisherPort for MockPublisher {
+        fn build_oauth_url(&self, _: &str, _: &str, _: &str) -> String { String::new() }
+        async fn exchange_code(&self, _: &str, _: &str, _: &str, _: &str) -> AppResult<YoutubeAccount> {
+            Err(DomainError::Youtube("unused".into()))
+        }
+        async fn refresh_if_needed(&self, _: &str, _: &str, acc: &YoutubeAccount) -> AppResult<YoutubeAccount> {
+            Ok(acc.clone())
+        }
+        async fn upload_video(
+            &self,
+            _: &YoutubeAccount,
+            _: &Path,
+            _: &PublishRequest,
+            _: Box<dyn Fn(f32, String) + Send + Sync>,
+        ) -> AppResult<UploadedVideo> {
+            if self.should_fail {
+                Err(DomainError::Youtube("simulated quota error".into()))
+            } else {
+                Ok(UploadedVideo {
+                    video_id: "VID_AUTO_123".into(),
+                    url: "https://youtu.be/VID_AUTO_123".into(),
+                })
+            }
+        }
+        async fn set_thumbnail(&self, _: &YoutubeAccount, _: &str, _: Vec<u8>, _: &str) -> AppResult<()> { Ok(()) }
+    }
+
+    let tools = ToolPaths::discover();
+    let Some(ffmpeg) = &tools.ffmpeg else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src.mp4");
+    let gen_status = std::process::Command::new(ffmpeg)
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=2", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(&src)
+        .status()
+        .unwrap();
+    assert!(gen_status.success());
+
+    let account = YoutubeAccount {
+        id: "acc-auto".into(),
+        channel_id: "UC_AUTO".into(),
+        channel_title: "Auto Channel".into(),
+        access_token: "tok".into(),
+        refresh_token: Some("ref".into()),
+        expires_at_epoch: chrono::Utc::now().timestamp() + 3600,
+    };
+
+    // Case 1: Auto-publish SUCCEEDS -> stage becomes Done, youtube_url set, local rendered file deleted!
+    let store1 = Arc::new(SqliteStore::open(&dir.path().join("db1.db")).unwrap());
+    let mut s1 = store1.get_settings().unwrap();
+    s1.output_dir = dir.path().join("out1").to_string_lossy().into_owned();
+    store1.save_settings(&s1).unwrap();
+    store1.upsert_account(&account).unwrap();
+
+    let pipe1 = PipelineService::new(
+        store1.clone(),
+        Arc::new(YtDlpAdapter::new(tools.clone())),
+        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(FfmpegCompositor::new(tools.clone())),
+        Arc::new(MockPublisher { should_fail: false }),
+    );
+    let job1 = BulkJob {
+        id: "auto-ok-1".into(),
+        url: String::new(),
+        title: "Auto Publish Success".into(),
+        start_sec: 0.0,
+        end_sec: 0.0,
+        quality: QualityPreset::Mp41080,
+        template_id: None,
+        composition_snapshot: None,
+        local_source_path: Some(src.to_string_lossy().into_owned()),
+        silence_override: Some(SilenceConfig { enabled: false, ..SilenceConfig::default() }),
+        target_account_id: Some("acc-auto".into()),
+        hook_intro: None,
+        auto_publish: Some(PublishRequest {
+            account_id: "acc-auto".into(),
+            title: String::new(),
+            description: "desc".into(),
+            tags: vec!["tag1".into()],
+            privacy_status: "unlisted".into(),
+            publish_at: None,
+            delete_local_after_upload: true,
+            thumbnail_asset_id: None,
+        }),
+        stage: JobStage::Queued,
+        progress: 0.0,
+        status_message: String::new(),
+        raw_file_path: None,
+        output_file_path: None,
+        youtube_video_id: None,
+        youtube_url: None,
+        error: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    pipe1.enqueue(job1).unwrap();
+    let mut final1 = None;
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        if let Some(j) = store1.get_job("auto-ok-1").unwrap()
+            && matches!(j.stage, JobStage::Done | JobStage::Failed)
+        {
+            final1 = Some(j);
+            break;
+        }
+    }
+    let j1 = final1.expect("job1 should finish");
+    assert_eq!(j1.stage, JobStage::Done);
+    assert_eq!(j1.youtube_video_id.as_deref(), Some("VID_AUTO_123"));
+    assert!(j1.output_file_path.is_none(), "delete_local_after_upload should clear output_file_path");
+
+    // Case 2: Auto-publish FAILS -> stage stays Ready and rendered file is PRESERVED on disk!
+    let store2 = Arc::new(SqliteStore::open(&dir.path().join("db2.db")).unwrap());
+    let mut s2 = store2.get_settings().unwrap();
+    s2.output_dir = dir.path().join("out2").to_string_lossy().into_owned();
+    store2.save_settings(&s2).unwrap();
+    store2.upsert_account(&account).unwrap();
+
+    let pipe2 = PipelineService::new(
+        store2.clone(),
+        Arc::new(YtDlpAdapter::new(tools.clone())),
+        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(FfmpegCompositor::new(tools.clone())),
+        Arc::new(MockPublisher { should_fail: true }),
+    );
+    let job2 = BulkJob {
+        id: "auto-fail-2".into(),
+        url: String::new(),
+        title: "Auto Publish Fallback".into(),
+        start_sec: 0.0,
+        end_sec: 0.0,
+        quality: QualityPreset::Mp41080,
+        template_id: None,
+        composition_snapshot: None,
+        local_source_path: Some(src.to_string_lossy().into_owned()),
+        silence_override: Some(SilenceConfig { enabled: false, ..SilenceConfig::default() }),
+        target_account_id: Some("acc-auto".into()),
+        hook_intro: None,
+        auto_publish: Some(PublishRequest {
+            account_id: "acc-auto".into(),
+            title: "Auto Publish Fallback".into(),
+            description: String::new(),
+            tags: Vec::new(),
+            privacy_status: "unlisted".into(),
+            publish_at: None,
+            delete_local_after_upload: true,
+            thumbnail_asset_id: None,
+        }),
+        stage: JobStage::Queued,
+        progress: 0.0,
+        status_message: String::new(),
+        raw_file_path: None,
+        output_file_path: None,
+        youtube_video_id: None,
+        youtube_url: None,
+        error: None,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+    pipe2.enqueue(job2).unwrap();
+    let mut final2 = None;
+    for _ in 0..80 {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        if let Some(j) = store2.get_job("auto-fail-2").unwrap()
+            && j.stage == JobStage::Ready
+            && j.error.is_some()
+        {
+            final2 = Some(j);
+            break;
+        }
+    }
+    let j2 = final2.expect("job2 should fall back to Ready with error");
+    assert_eq!(j2.stage, JobStage::Ready);
+    let preserved = j2.output_file_path.as_deref().map(Path::new).is_some_and(Path::is_file);
+    assert!(preserved, "rendered video MUST be preserved on disk if auto-publish fails");
+    let _ = AtomicBool::new(false);
 }

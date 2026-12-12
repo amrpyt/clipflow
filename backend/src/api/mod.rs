@@ -790,6 +790,8 @@ struct BulkClipItem {
     target_account_id: Option<String>,
     #[serde(default)]
     hook_intro: Option<HookIntroConfig>,
+    #[serde(default)]
+    auto_publish: Option<PublishRequest>,
     title: String,
     start_sec: f64,
     end_sec: f64,
@@ -830,6 +832,14 @@ async fn enqueue_bulk(
             Some(tid) => st.pipeline.store.get_latest_composition(tid)?,
             None => None,
         };
+        // Fail-fast validation for Auto-Publish so the user knows immediately if the channel is missing.
+        if let Some(ap) = &item.auto_publish
+            && (ap.account_id.trim().is_empty() || st.pipeline.store.get_account(&ap.account_id)?.is_none())
+        {
+            return Err(DomainError::InvalidInput(
+                "النشر التلقائي مفعّل لكن القناة المختارة غير مربوطة — اربط القناة أولاً.".into(),
+            ));
+        }
         let job = BulkJob {
             id: uuid::Uuid::new_v4().to_string(),
             url: item.url,
@@ -843,6 +853,7 @@ async fn enqueue_bulk(
             silence_override: body.silence_override.clone(),
             target_account_id: item.target_account_id.filter(|s| !s.trim().is_empty()),
             hook_intro: item.hook_intro,
+            auto_publish: item.auto_publish,
             stage: JobStage::Queued,
             progress: 0.0,
             status_message: "في الطابور...".into(),

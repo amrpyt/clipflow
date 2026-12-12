@@ -18,6 +18,11 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { AiLaunchButtons } from "../components/AiLaunchButtons";
+import {
+  AutoPublishPanel,
+  createDefaultAutoPublish,
+  type AutoPublishDraft,
+} from "../components/AutoPublishPanel";
 import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { HookIntroPanel, createDefaultHookIntro } from "../components/HookIntroPanel";
 import { Timeline, peaksFromTranscript } from "../editor/Timeline";
@@ -27,6 +32,7 @@ import {
   type CompositionDocument,
   type HookIntroConfig,
   type PublicYoutubeAccount,
+  type PublishRequest,
   type QualityPreset,
   type SilenceConfig,
   type TranscriptSegment,
@@ -78,6 +84,7 @@ interface ClipRow {
   templateId: string;
   targetAccountId: string;
   hookIntro: HookIntroConfig;
+  autoPublish: AutoPublishDraft;
   /** Optional analyzed metadata/transcript attached to this card when user opens Timeline. */
   analyzing?: boolean;
   meta?: VideoMetadata | null;
@@ -101,6 +108,7 @@ function makeRow(url = "", defaultTemplateId = "", defaultAccountId = ""): ClipR
     templateId: defaultTemplateId,
     targetAccountId: defaultAccountId,
     hookIntro: createDefaultHookIntro(),
+    autoPublish: createDefaultAutoPublish(),
   };
 }
 
@@ -316,6 +324,7 @@ export const DiscoverPage: React.FC<Props> = ({
       templateId?: string | null;
       targetAccountId?: string | null;
       hookIntro?: HookIntroConfig | null;
+      autoPublish?: PublishRequest | null;
       title: string;
       startSec: number;
       endSec: number;
@@ -336,6 +345,44 @@ export const DiscoverPage: React.FC<Props> = ({
       const rowAcc = r.targetAccountId || null;
       const rowHook = r.hookIntro.enabled && r.hookIntro.moments.length > 0 ? r.hookIntro : null;
 
+      let rowAutoPublish: PublishRequest | null = null;
+      if (r.autoPublish.enabled) {
+        const effectiveAcc = r.targetAccountId || accounts[0]?.id || "";
+        if (!effectiveAcc) {
+          setError(`في «مقطع #${i + 1}» فعّلت النشر التلقائي بدون ربط قناة يوتيوب — اربط قناتك أولاً.`);
+          return;
+        }
+        let publishAt: string | null = null;
+        let effectivePrivacy = r.autoPublish.privacyStatus;
+        if (r.autoPublish.scheduleEnabled) {
+          const dt = r.autoPublish.scheduleLocal ? new Date(r.autoPublish.scheduleLocal) : null;
+          if (!dt || Number.isNaN(dt.getTime()) || dt.getTime() <= Date.now() + 60_000) {
+            setError(`في «مقطع #${i + 1}» اختر وقت جدولة في المستقبل للنشر التلقائي.`);
+            return;
+          }
+          publishAt = dt.toISOString();
+          effectivePrivacy = "private";
+        }
+        let thumbId: string | null = null;
+        if (r.autoPublish.thumbFile) {
+          const uploaded = await api.uploadAsset("thumbnail", r.autoPublish.thumbFile);
+          thumbId = uploaded.id;
+        }
+        rowAutoPublish = {
+          accountId: effectiveAcc,
+          title: baseTitle,
+          description: r.autoPublish.description,
+          tags: r.autoPublish.tagsRaw
+            .split(/[,،\n]/)
+            .map((t) => t.trim())
+            .filter(Boolean),
+          privacyStatus: effectivePrivacy,
+          publishAt,
+          deleteLocalAfterUpload: r.autoPublish.deleteLocalAfterUpload,
+          thumbnailAssetId: thumbId,
+        };
+      }
+
       if (r.mode === "full") {
         validClips.push({
           url,
@@ -343,6 +390,7 @@ export const DiscoverPage: React.FC<Props> = ({
           templateId: rowTpl,
           targetAccountId: rowAcc,
           hookIntro: rowHook,
+          autoPublish: rowAutoPublish,
           title: baseTitle,
           startSec: 0,
           endSec: 0,
@@ -359,13 +407,16 @@ export const DiscoverPage: React.FC<Props> = ({
           setError(`راجع التوقيت في «مقطع #${i + 1}» — اكتب البداية والنهاية بشكل صحيح (مثال: 01:00 إلى 05:30).`);
           return;
         } else {
+          const clipTitle = r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtTime(s)} - ${fmtTime(e)})`;
+          if (rowAutoPublish) rowAutoPublish.title = clipTitle;
           validClips.push({
             url,
             localSourcePath: localPath || null,
             templateId: rowTpl,
             targetAccountId: rowAcc,
             hookIntro: rowHook,
-            title: r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtTime(s)} - ${fmtTime(e)})`,
+            autoPublish: rowAutoPublish,
+            title: clipTitle,
             startSec: s,
             endSec: e,
           });
@@ -871,6 +922,16 @@ export const DiscoverPage: React.FC<Props> = ({
                 segments={row.segments ?? []}
                 onChange={(nextHook) => updateRow(row.id, { hookIntro: nextHook })}
                 onNotify={onNotify}
+              />
+
+              {/* Per-Video Auto-Publish Toggle & Settings */}
+              <AutoPublishPanel
+                draft={row.autoPublish}
+                accounts={accounts}
+                selectedAccountId={row.targetAccountId}
+                onSelectAccount={(accId) => handleSelectRowChannel(row, accId)}
+                onConnectYoutube={onConnectYoutube}
+                onChange={(nextAp) => updateRow(row.id, { autoPublish: nextAp })}
               />
             </div>
           );

@@ -489,7 +489,7 @@ impl PipelineService {
 
         let final_dur = self.media.probe_duration(&rendered_path).await.ok();
 
-        if let Some(mut finished) = self.store.get_job(job_id)? {
+        let auto_pub_req = if let Some(mut finished) = self.store.get_job(job_id)? {
             finished.raw_file_path = None;
             finished.output_file_path = Some(rendered_path.to_string_lossy().into_owned());
             finished.stage = JobStage::Ready;
@@ -500,6 +500,23 @@ impl PipelineService {
             };
             self.store.upsert_job(&finished)?;
             self.emit(&finished);
+            finished.auto_publish.clone().map(|mut req| {
+                if req.title.trim().is_empty() {
+                    req.title = finished.title.clone();
+                }
+                req
+            })
+        } else {
+            None
+        };
+
+        // 5. Optional Auto-Publish: immediately upload to YouTube using pre-configured settings.
+        // Resilience guarantee: if upload fails, `publish_job` keeps stage=Ready and NEVER deletes the rendered file!
+        if let Some(pub_req) = auto_pub_req
+            && !cancel.load(Ordering::Relaxed)
+            && let Err(e) = self.publish_job(job_id, pub_req).await
+        {
+            tracing::warn!("auto-publish failed for job {job_id} ({e}); rendered file preserved in Ready stage");
         }
         Ok(())
     }
