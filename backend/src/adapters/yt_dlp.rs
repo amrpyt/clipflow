@@ -58,6 +58,7 @@ pub fn is_bot_or_format_error(stderr: &str) -> bool {
         || low.contains("http error 403")
         || low.contains("requested format is not available")
         || low.contains("only images are available")
+        || low.contains("ffmpeg exited with code")
         || low.contains("cookies")
 }
 

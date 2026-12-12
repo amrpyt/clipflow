@@ -719,14 +719,20 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                   </select>
                 )}
 
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="عنوان الفيديو"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-slate-900"
-                />
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    required
+                    maxLength={100}
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="عنوان الفيديو (بحد أقصى 100 حرف)"
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-slate-900"
+                  />
+                  <div className="flex justify-end text-[10px] text-slate-400" dir="ltr">
+                    {title.length} / 100
+                  </div>
+                </div>
 
                 <textarea
                   rows={3}

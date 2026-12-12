@@ -37,6 +37,14 @@ export function localizeError(raw: string | null | undefined): {
   if (low.includes("cancelled by user") || low.includes("ملغي")) {
     return { friendly: "تم إلغاء المهمة.", technical: null, isBotCheck: false };
   }
+  if (low.includes("ffmpeg exited with code")) {
+    return {
+      friendly:
+        "انقطع الاتصال المؤقت من يوتيوب أثناء التحميل — اضغط «إعادة المحاولة»، ولو بتحمّل عدة فيديوهات معاً قلّل العدد من الإعدادات.",
+      technical: clean,
+      isBotCheck: false,
+    };
+  }
   if (low.includes("requested format is not available")) {
     return {
       friendly: "الجودة المطلوبة غير متوفرة حالياً لهذا الفيديو — جرّب جودة أقل أو إعادة المحاولة.",

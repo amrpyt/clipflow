@@ -567,7 +567,7 @@ export const DiscoverPage: React.FC<Props> = ({
                     ) : (
                       <SlidersHorizontal className="h-3.5 w-3.5 text-violet-600" />
                     )}
-                    التايم لاين
+                    التايم لاين والترانسكريبت
                   </button>
                 </div>
               ) : (

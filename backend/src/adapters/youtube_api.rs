@@ -163,7 +163,19 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
     ) -> AppResult<UploadedVideo> {
         use tokio::io::AsyncReadExt;
 
-        if req.title.trim().is_empty() {
+        // YouTube Data API v3 rejects titles > 100 chars or containing `<` / `>` / control chars.
+        let clean_title: String = req
+            .title
+            .chars()
+            .filter(|c| !c.is_control() && *c != '<' && *c != '>')
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(100)
+            .collect();
+        if clean_title.is_empty() {
             return Err(DomainError::InvalidInput("عنوان الفيديو مطلوب قبل النشر".into()));
         }
         let mut file = tokio::fs::File::open(video_path).await?;
@@ -187,7 +199,7 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
 
         let metadata = json!({
             "snippet": {
-                "title": req.title,
+                "title": clean_title,
                 "description": req.description,
                 "tags": req.tags,
                 "categoryId": "22"
