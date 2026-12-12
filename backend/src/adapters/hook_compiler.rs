@@ -50,13 +50,37 @@ fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, u32, bool) 
     (w, h, fps, has_audio)
 }
 
+fn probe_duration_sec(ffprobe: &Path, media: &Path) -> f64 {
+    bg_command(ffprobe)
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1"])
+        .arg(media)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(0.0)
+}
+
 fn build_hook_badge_ass(badge_text: &str, pos: CornerPosition, cw: u32, ch: u32, total_dur_sec: f64) -> String {
     let align = pos.ass_alignment();
-    let font_size = ((ch as f32 * 0.036).round() as u32).clamp(24, 52);
-    let margin_h = ((cw as f32 * 0.035).round() as u32).max(28);
-    let margin_v = ((ch as f32 * 0.045).round() as u32).max(28);
-    let end_ts = fmt_ass_time(total_dur_sec.max(1.0));
+    let font_size = ((ch as f32 * 0.040).round() as u32).clamp(26, 56);
+    let margin_h = ((cw as f32 * 0.035).round() as u32).max(30);
+    let margin_v = ((ch as f32 * 0.045).round() as u32).max(30);
+    let dur = total_dur_sec.max(1.0);
+    let end_ts = fmt_ass_time(dur);
     let safe_text = badge_text.trim().replace('\n', "\\N");
+
+    // Smooth pulsing broadcast glow/flash animation every 0.65s (bright -> soft dim -> bright)
+    let mut pulse_tags = String::from("\\fad(180,180)");
+    let total_ms = (dur * 1000.0) as u64;
+    let mut t = 300u64;
+    while t + 650 <= total_ms {
+        let mid = t + 325;
+        let end = t + 650;
+        pulse_tags.push_str(&format!("\\t({t},{mid},\\alpha&H68&)\\t({mid},{end},\\alpha&H00&)"));
+        t = end;
+    }
+
     format!(
         "[Script Info]\n\
         ScriptType: v4.00+\n\
@@ -65,10 +89,10 @@ fn build_hook_badge_ass(badge_text: &str, pos: CornerPosition, cw: u32, ch: u32,
         ScaledBorderAndShadow: yes\n\n\
         [V4+ Styles]\n\
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-        Style: HookBadge,Tahoma,{font_size},&H00FFFFFF,&H000000FF,&H40000000,&HB0120B2E,1,0,0,0,100,100,0,0,3,10,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
+        Style: HookBadge,Noto Sans Arabic,{font_size},&H00FFFFFF,&H000000FF,&H207C3AED,&HC00F0A1E,1,0,0,0,100,100,0,0,3,12,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
         [Events]\n\
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
-        Dialogue: 0,0:00:00.00,{end_ts},HookBadge,,0,0,0,,{{\\fad(180,180)}}{safe_text}\n"
+        Dialogue: 0,0:00:00.00,{end_ts},HookBadge,,0,0,0,,{{{pulse_tags}}}{safe_text}\n"
     )
 }
 
@@ -106,19 +130,24 @@ pub fn render_hook_intro_and_prepend(
         return Ok(());
     }
 
-    // Smart timestamp alignment:
-    // - If moment timestamps are >= media_origin_sec (absolute YouTube timestamps), shift by -media_origin_sec.
-    // - If moment timestamps are < media_origin_sec (relative clip timestamps like 00:30 - 00:35), use them directly!
+    // Strict timestamp alignment against the actual downloaded `raw_source` window [media_origin_sec, media_origin_sec + raw_dur]:
+    let raw_dur = probe_duration_sec(ffprobe, raw_source);
     let valid_moments: Vec<(f64, f64)> = cfg
         .moments
         .iter()
         .filter_map(|m| {
-            let (s, e) = if media_origin_sec > 1.0 && m.start_sec >= media_origin_sec {
-                (m.start_sec - media_origin_sec, m.end_sec - media_origin_sec)
+            let (s, e) = if media_origin_sec > 1.0 {
+                // Downloaded clip starts at `media_origin_sec` of the original video — ONLY accept moments inside this window!
+                if m.start_sec >= media_origin_sec - 1.0 {
+                    ((m.start_sec - media_origin_sec).max(0.0), (m.end_sec - media_origin_sec).max(0.0))
+                } else {
+                    return None;
+                }
             } else {
                 (m.start_sec.max(0.0), m.end_sec.max(0.0))
             };
-            (e > s + 0.4).then_some((s, e))
+            let clamped_e = if raw_dur > 0.5 { e.min(raw_dur) } else { e };
+            (clamped_e > s + 0.4).then_some((s, clamped_e))
         })
         .collect();
     if valid_moments.is_empty() {

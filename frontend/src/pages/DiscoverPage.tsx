@@ -917,6 +917,7 @@ export const DiscoverPage: React.FC<Props> = ({
               <HookIntroPanel
                 config={row.hookIntro}
                 videoTitle={row.title || row.meta?.title || row.localFileName || `مقطع #${idx + 1}`}
+                videoUrl={row.sourceKind === "youtube" ? row.url : undefined}
                 clipStartSec={row.mode === "range" ? (parsedFrom ?? 0) : 0}
                 clipEndSec={row.mode === "range" ? (parsedTo ?? 0) : 0}
                 segments={row.segments ?? []}

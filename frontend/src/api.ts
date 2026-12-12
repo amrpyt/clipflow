@@ -124,10 +124,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ videoTitle, clipStartSec, clipEndSec, hookCount, segments }),
     }),
-  parseHooks: (text: string) =>
+  parseHooks: (text: string, clipStartSec?: number, clipEndSec?: number) =>
     request<{ moments: import("./types").HookMoment[] }>("/api/videos/parse-hooks", {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({
+        text,
+        clipStartSec: clipStartSec && clipEndSec && clipEndSec > clipStartSec ? clipStartSec : null,
+        clipEndSec: clipStartSec && clipEndSec && clipEndSec > clipStartSec ? clipEndSec : null,
+      }),
     }),
   suggestHooks: (
     segments: TranscriptSegment[],

@@ -29,7 +29,7 @@ use crate::domain::clip::{
 use crate::domain::composition::{ChannelBinding, CompositionDocument, validate_asset_id};
 use crate::domain::error::DomainError;
 use crate::domain::hook_intro::{
-    HookIntroConfig, build_hook_finder_prompt, parse_hook_response, suggest_hook_moments,
+    HookIntroConfig, build_hook_finder_prompt, parse_hook_response_in_range, suggest_hook_moments,
 };
 use crate::domain::job::{BulkJob, JobStage};
 use crate::domain::template::{MediaAsset, SilenceConfig, VideoTemplate};
@@ -337,8 +337,18 @@ async fn build_hook_prompt(Json(body): Json<HookPromptBody>) -> Json<Value> {
     Json(json!({ "prompt": prompt }))
 }
 
-async fn parse_hooks(Json(body): Json<ParseBulkBody>) -> Json<Value> {
-    let moments = parse_hook_response(&body.text);
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ParseHooksBody {
+    text: String,
+    #[serde(default)]
+    clip_start_sec: Option<f64>,
+    #[serde(default)]
+    clip_end_sec: Option<f64>,
+}
+
+async fn parse_hooks(Json(body): Json<ParseHooksBody>) -> Json<Value> {
+    let moments = parse_hook_response_in_range(&body.text, body.clip_start_sec, body.clip_end_sec);
     Json(json!({ "moments": moments }))
 }
 
@@ -965,7 +975,7 @@ async fn stream_job_video(
             )
                 .into_response());
         }
-        let max_chunk = 4 * 1024 * 1024;
+        let max_chunk = 2 * 1024 * 1024;
         let end = b
             .trim()
             .parse::<u64>()
@@ -991,6 +1001,7 @@ async fn stream_job_video(
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static("video/mp4")),
                 (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
+                (header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600")),
                 (header::CONTENT_LENGTH, HeaderValue::from_str(&len.to_string()).unwrap()),
                 (
                     header::CONTENT_RANGE,

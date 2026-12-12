@@ -14,6 +14,7 @@ import {
 interface Props {
   config: HookIntroConfig;
   videoTitle: string;
+  videoUrl?: string;
   clipStartSec: number;
   clipEndSec: number;
   segments: TranscriptSegment[];
@@ -25,7 +26,7 @@ export function createDefaultHookIntro(): HookIntroConfig {
   return {
     enabled: false,
     moments: [],
-    badgeText: "تشاهدون في هذا الفيديو...",
+    badgeText: "تشاهدون في هذه الحلقة 🔥",
     badgePosition: "topRight",
     visualFilter: "cinematicContrast",
     transition: "whiteFlash",
@@ -33,12 +34,14 @@ export function createDefaultHookIntro(): HookIntroConfig {
 }
 
 /**
- * Modular Progressive-Disclosure Hook Intro Panel ("تشاهدون في هذا الفيديو...")
- * Supports 1-click ChatGPT/Gemini Round-Trip, instant local auto-suggestion, and full manual editing.
+ * Modular Progressive-Disclosure Hook Intro Panel ("تشاهدون في هذه الحلقة 🔥")
+ * Supports 1-click ChatGPT/Gemini Round-Trip (auto-fetching transcript scoped to clip range),
+ * instant local auto-suggestion, and full manual editing.
  */
 export const HookIntroPanel: React.FC<Props> = ({
   config,
   videoTitle,
+  videoUrl,
   clipStartSec,
   clipEndSec,
   segments,
@@ -49,19 +52,30 @@ export const HookIntroPanel: React.FC<Props> = ({
   const [parsing, setParsing] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
 
-  async function handleAutoSuggest() {
-    if (segments.length === 0) {
-      onNotify("افتح «التايم لاين» الأول لجلب الترانسكريبت، أو الصق توقيتات الهوك يدوياً.");
-      return;
+  async function ensureSegments(): Promise<TranscriptSegment[]> {
+    if (segments.length > 0) return segments;
+    if (videoUrl && videoUrl.trim()) {
+      onNotify("جاري سحب ترانسكريبت المقطع المحدد تلقائياً...");
+      const res = await api.fetchTranscript(videoUrl.trim());
+      return res.segments ?? [];
     }
+    return [];
+  }
+
+  async function handleAutoSuggest() {
     setSuggesting(true);
     try {
-      const { moments } = await api.suggestHooks(segments, clipStartSec, clipEndSec, 3);
+      const segs = await ensureSegments();
+      if (segs.length === 0) {
+        onNotify("لا يوجد ترانسكريبت لهذا الفيديو — تقدر تضيف لقطات الهوك يدوياً.");
+        return;
+      }
+      const { moments } = await api.suggestHooks(segs, clipStartSec, clipEndSec, 3);
       if (moments.length === 0) {
         onNotify("لم يتم العثور على لقطات كافية داخل هذا النطاق — جرب إضافتها يدوياً أو عبر ChatGPT.");
       } else {
         onChange({ ...config, enabled: true, moments });
-        onNotify(`تم اقتراح ${moments.length} لقطات هوك عالية الريتنشن تلقائياً!`);
+        onNotify(`تم اقتراح ${moments.length} لقطات هوك من داخل نطاق المقطع فقط!`);
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "تعذر اقتراح الهوكات");
@@ -74,13 +88,13 @@ export const HookIntroPanel: React.FC<Props> = ({
     if (!aiPasteText.trim()) return;
     setParsing(true);
     try {
-      const { moments } = await api.parseHooks(aiPasteText.trim());
+      const { moments } = await api.parseHooks(aiPasteText.trim(), clipStartSec, clipEndSec);
       if (moments.length === 0) {
-        onNotify("لم يتم التعرف على توقيتات في النص — تأكد من وجود صيغة مثل 03:12 - 03:17.");
+        onNotify("لم يتم العثور على توقيتات داخل نطاق المقطع المحدد — تأكد إن التوقيتات بين البداية والنهاية.");
       } else {
         onChange({ ...config, enabled: true, moments });
         setAiPasteText("");
-        onNotify(`تم استخراج ${moments.length} لقطات هوك من رد الذكاء الاصطناعي بنجاح!`);
+        onNotify(`تم استخراج ${moments.length} لقطات هوك من داخل نطاق المقطع بنجاح!`);
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "تعذر تحليل الرد");
@@ -133,12 +147,13 @@ export const HookIntroPanel: React.FC<Props> = ({
                 labelPrefix="هوكات بـ"
                 onNotify={onNotify}
                 getPrompt={async () => {
+                  const segs = await ensureSegments();
                   const { prompt } = await api.buildHookPrompt(
                     videoTitle || "فيديو يوتيوب",
                     clipStartSec,
                     clipEndSec,
                     3,
-                    segments,
+                    segs,
                   );
                   return prompt;
                 }}
@@ -171,11 +186,11 @@ export const HookIntroPanel: React.FC<Props> = ({
                   if (pasted && /\d{1,2}:\d{2}/.test(pasted)) {
                     setTimeout(async () => {
                       try {
-                        const { moments } = await api.parseHooks(pasted.trim());
+                        const { moments } = await api.parseHooks(pasted.trim(), clipStartSec, clipEndSec);
                         if (moments.length > 0) {
                           onChange({ ...config, enabled: true, moments });
                           setAiPasteText("");
-                          onNotify(`تم استخراج وتطبيق ${moments.length} لقطات هوك تلقائياً!`);
+                          onNotify(`تم استخراج وتطبيق ${moments.length} لقطات هوك من داخل نطاق المقطع تلقائياً!`);
                         }
                       } catch {
                         // user can still click تطبيق manually

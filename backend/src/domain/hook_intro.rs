@@ -87,7 +87,7 @@ pub struct HookIntroConfig {
 }
 
 fn default_badge_text() -> String {
-    "تشاهدون في هذا الفيديو...".into()
+    "تشاهدون في هذه الحلقة 🔥".into()
 }
 
 impl Default for HookIntroConfig {
@@ -123,24 +123,50 @@ pub fn build_hook_finder_prompt(
     };
     let transcript = format_transcript_text(&filtered);
     let range_note = if clip_end_sec > clip_start_sec {
-        format!("نطاق المقطع: من {} إلى {}", fmt_time(clip_start_sec), fmt_time(clip_end_sec))
+        format!(
+            "نطاق المقطع المحدد فقط: من {} إلى {} (ممنوع تماماً اختيار أي توقيت خارج هذا النطاق!)",
+            fmt_time(clip_start_sec),
+            fmt_time(clip_end_sec)
+        )
     } else {
         "نطاق المقطع: الفيديو كامل".into()
     };
 
     format!(
-        "أنت مونتير يوتيوب محترف (Senior YouTube Retention Editor) متخصص في صناعة انترو الهوك (تشاهدون في هذا الفيديو).\n\
+        "أنت مونتير يوتيوب محترف (Senior YouTube Retention Editor) متخصص في صناعة انترو الهوك (تشاهدون في هذه الحلقة).\n\
         الفيديو: \"{video_title}\"\n\
         {range_note}\n\n\
-        المطلوب:\n\
-        1. اختار أقوى {count} لقطات سريعة ومثيرة (كل لقطة من 3 إلى 6 ثواني فقط) تشد المشاهد في أول 15 ثانية من الفيديو بدون ما تحرق النهاية.\n\
-        2. تجنّب أول 10 ثواني من المقطع عشان الكلام ما يتكررش مباشرة بعد الانترو.\n\
-        3. اكتب النتيجة في سطور بهذا الشكل الدقيق فقط عشان برنامجي يفهمها تلقائياً:\n\
+        قواعد صارمة:\n\
+        1. اختار أقوى {count} لقطات سريعة ومثيرة (كل لقطة من 3 إلى 6 ثواني فقط) من داخل النطاق المحدد أعلاه فقط لا غير.\n\
+        2. تجنّب أول 10 ثواني من بداية المقطع عشان الكلام ما يتكررش مباشرة بعد الانترو.\n\
+        3. استخدم نفس التوقيتات المكتوبة في الترانسكريبت بالضبط، واكتب النتيجة بهذا الشكل القياسي فقط:\n\
         HOOK: MM:SS - MM:SS | وصف قصير للقطة\n\
         (أو HOOK: HH:MM:SS - HH:MM:SS | وصف قصير)\n\n\
         --- الترانسكريبت بالتوقيت ---\n\
         {transcript}"
     )
+}
+
+/// Parse ChatGPT / Gemini responses into [`HookMoment`]s, optionally enforcing strict clip window `[clip_start, clip_end]`.
+pub fn parse_hook_response_in_range(
+    input: &str,
+    clip_start_sec: Option<f64>,
+    clip_end_sec: Option<f64>,
+) -> Vec<HookMoment> {
+    let all = parse_hook_response(input);
+    match (clip_start_sec, clip_end_sec) {
+        (Some(cs), Some(ce)) if ce > cs => all
+            .into_iter()
+            .filter(|m| m.start_sec >= cs - 1.0 && m.end_sec <= ce + 1.0)
+            .map(|mut m| {
+                m.start_sec = m.start_sec.max(cs);
+                m.end_sec = m.end_sec.min(ce);
+                m
+            })
+            .filter(|m| m.end_sec > m.start_sec + 0.5)
+            .collect(),
+        _ => all,
+    }
 }
 
 /// Parse ChatGPT / Gemini responses (even with markdown bullets, bolding, or Arabic dashes) into [`HookMoment`]s.
