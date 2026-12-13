@@ -27,9 +27,17 @@ pub struct AcquisitionResult {
 
 #[async_trait]
 pub trait MediaSourcePort: Send + Sync {
-    async fn fetch_metadata(&self, url: &str, cookies_file: Option<&str>) -> AppResult<VideoMetadata>;
+    async fn fetch_metadata(
+        &self,
+        url: &str,
+        cookies_file: Option<&str>,
+    ) -> AppResult<VideoMetadata>;
 
-    async fn fetch_transcript(&self, url: &str, cookies_file: Option<&str>) -> AppResult<Vec<TranscriptSegment>>;
+    async fn fetch_transcript(
+        &self,
+        url: &str,
+        cookies_file: Option<&str>,
+    ) -> AppResult<Vec<TranscriptSegment>>;
 
     async fn extract_frame_png(&self, source_url_or_path: &str, at_sec: f64) -> AppResult<Vec<u8>>;
 

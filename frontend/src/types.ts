@@ -9,6 +9,7 @@ export interface ToolsStatus {
 
 export interface HealthResponse {
   ok: boolean;
+  version: string;
   encoder: string;
   encoderLabel: string;
   tools: ToolsStatus;
@@ -46,26 +47,6 @@ export interface ParsedClipRange {
   endSec: number;
 }
 
-export interface LogoOverlay {
-  assetId: string;
-  xPct: number;
-  yPct: number;
-  widthPct: number;
-  opacity: number;
-}
-
-export type BackgroundSpec =
-  | { kind: "solidColor"; hex: string }
-  | { kind: "imageAsset"; assetId: string }
-  | { kind: "blurredVideo"; sigma: number };
-
-export interface FrameStyle {
-  scalePct: number;
-  cornerRadiusPx: number;
-  canvasWidth: number;
-  canvasHeight: number;
-}
-
 export interface SilenceConfig {
   enabled: boolean;
   thresholdDb: number;
@@ -73,17 +54,6 @@ export interface SilenceConfig {
   marginAfter: number;
   minCut: number;
   minClip: number;
-}
-
-export interface VideoTemplate {
-  id: string;
-  name: string;
-  frame: FrameStyle;
-  background: BackgroundSpec;
-  logos: LogoOverlay[];
-  silence: SilenceConfig;
-  normalizeAudio?: boolean;
-  createdAt: string;
 }
 
 // ─── CompositionDocument v2 ─────────────────────────────────────────────────
@@ -178,7 +148,16 @@ export interface CaptionStyle {
   positionY: number;
   maxCharsPerLine: number;
   rtl: boolean;
+  /** Style-only canvas sample. It is not exported as a timed subtitle cue. */
   sampleText: string;
+  /** Manually authored/imported source-timeline cues; timestamps are integer microseconds. */
+  cues?: CaptionCue[];
+}
+
+export interface CaptionCue {
+  startUs: number;
+  endUs: number;
+  text: string;
 }
 
 export interface CompositionDocument {
@@ -216,6 +195,7 @@ export type JobStage =
   | "rendering"
   | "ready"
   | "uploading"
+  | "uploadUncertain"
   | "done"
   | "failed"
   | "cancelled";
@@ -297,4 +277,13 @@ export function fmtTime(secs: number): string {
   const s = total % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/** Editable cut points retain millisecond precision; whole-second display stays compact. */
+export function fmtClipTime(secs: number): string {
+  if (!Number.isFinite(secs)) return "00:00";
+  const millis = Math.round(Math.max(0, secs) * 1000);
+  const remainder = millis % 1000;
+  return `${fmtTime(Math.floor(millis / 1000))}${remainder
+    ? `.${String(remainder).padStart(3, "0").replace(/0+$/, "")}` : ""}`;
 }

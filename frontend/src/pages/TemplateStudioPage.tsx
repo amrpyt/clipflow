@@ -11,9 +11,14 @@ import {
   createInitialEditorState,
   editorReducer,
   loadEditorDraft,
+  persistSavedEditorDraft,
+  rememberEditorSelection,
   saveEditorDraft,
+  selectInitialEditorDocument,
 } from "../editor/editorState";
 import { clamp } from "../editor/geometry";
+import { validateImportedComposition } from "../editor/validateComposition";
+import { MAX_CAPTION_CUES, validCaptionCue } from "../editor/captionCues";
 import type { CompositionDocument, MediaAsset } from "../types";
 
 interface Props {
@@ -31,8 +36,8 @@ export const TemplateStudioPage: React.FC<Props> = ({
 }) => {
   const [state, dispatch] = useReducer(
     editorReducer,
-    compositions[0] ?? createDefaultComposition("قالب قناتي"),
-    createInitialEditorState,
+    compositions,
+    (initialCompositions) => createInitialEditorState(selectInitialEditorDocument(initialCompositions)),
   );
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -47,18 +52,24 @@ export const TemplateStudioPage: React.FC<Props> = ({
   const previewUrlRef = useRef<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const didInitRef = useRef(compositions.length > 0);
+  const pendingDraftRef = useRef<CompositionDocument | null>(null);
+  const savingRef = useRef(false);
+  const latestDocRef = useRef(state.doc);
+  latestDocRef.current = state.doc;
 
-  // Sync first composition ONCE on initial load — never overwrite when user clicks "جديد"
+  // Sync saved preferred composition ONCE when async startup finishes.
   useEffect(() => {
     if (!didInitRef.current && compositions.length > 0) {
       didInitRef.current = true;
-      dispatch({ type: "LOAD_DOC", doc: compositions[0] });
+      if (!state.dirty) {
+        dispatch({ type: "LOAD_DOC", doc: selectInitialEditorDocument(compositions) });
+      }
     }
-  }, [compositions]);
+  }, [compositions, state.dirty]);
 
-  // Check for autosaved draft when switching templates (only if genuinely different and not a brand-new template)
+  // Offer unsaved drafts for both saved compositions and new, unsaved compositions.
   useEffect(() => {
-    if (!state.doc.templateId) {
+    if (state.dirty) {
       setRestorableDraft(null);
       return;
     }
@@ -72,18 +83,29 @@ export const TemplateStudioPage: React.FC<Props> = ({
     } else {
       setRestorableDraft(null);
     }
-  }, [state.doc.templateId, state.doc.revisionId]);
+  }, [state.doc.templateId, state.doc.revisionId, state.dirty]);
 
-  // Autosave dirty changes
+  // Coalesce continuous drag/slider changes into one storage write.
   useEffect(() => {
-    if (state.dirty) {
+    pendingDraftRef.current = state.dirty ? state.doc : null;
+    if (!state.dirty) return;
+    const timer = window.setTimeout(() => {
       saveEditorDraft(state.doc);
-    }
+      if (pendingDraftRef.current === state.doc) pendingDraftRef.current = null;
+    }, 350);
+    return () => window.clearTimeout(timer);
   }, [state.doc, state.dirty]);
 
-  // Revoke preview blob URL on unmount
+  // Flush pending drafts before tab switches, page refreshes or unmount.
   useEffect(() => {
+    const flush = () => {
+      if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
+      pendingDraftRef.current = null;
+    };
+    window.addEventListener("beforeunload", flush);
     return () => {
+      window.removeEventListener("beforeunload", flush);
+      flush();
       previewAbortRef.current?.abort();
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     };
@@ -99,7 +121,8 @@ export const TemplateStudioPage: React.FC<Props> = ({
       }
 
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
+        || tag === "BUTTON" || (e.target as HTMLElement | null)?.isContentEditable) return;
 
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyZ") {
         e.preventDefault();
@@ -153,39 +176,64 @@ export const TemplateStudioPage: React.FC<Props> = ({
   const selectedLayer =
     state.doc.layers.find((l) => l.id === state.selectedLayerId) ?? null;
 
+  function invalidatePreview() {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    previewUrlRef.current = null;
+    setPreviewUrl(null);
+    setPreviewLoading(false);
+    setShowAuthoritative(false);
+  }
+
   async function handleSave() {
+    if (savingRef.current) return;
     if (!state.doc.name.trim()) {
       setError("اكتب اسم للتمبلت الأول.");
       return;
     }
+    const captionCues = state.doc.captions?.cues ?? [];
+    if (captionCues.length > MAX_CAPTION_CUES || captionCues.some((cue) => !validCaptionCue(cue))) {
+      setError("راجع مقاطع الترجمة: كل مقطع لازم يحتوي على نص وتوقيت صحيح قبل حفظ القالب.");
+      return;
+    }
+    const submittedDoc = state.doc;
+    savingRef.current = true;
     setSaving(true);
     setError(null);
     setInfo(null);
     try {
-      const saved = await api.saveComposition(state.doc);
-      clearEditorDraft(state.doc.templateId || "new");
-      clearEditorDraft(saved.templateId);
+      const saved = await api.saveComposition(submittedDoc);
+      const hasNewerEdits = latestDocRef.current !== submittedDoc;
+      pendingDraftRef.current = persistSavedEditorDraft(submittedDoc, latestDocRef.current, saved);
+      rememberEditorSelection(saved.templateId);
       setRestorableDraft(null);
-      dispatch({ type: "MARK_SAVED", doc: saved });
-      setInfo(`تم حفظ النسخة بنجاح (${saved.revisionId.slice(0, 8)}).`);
+      dispatch({ type: "MARK_SAVED", doc: saved, sourceDoc: submittedDoc });
+      setInfo(hasNewerEdits
+        ? "اتحفظت نسخة، ولسه فيه تعديلات أحدث محتاجة حفظ."
+        : `تم حفظ النسخة بنجاح (${saved.revisionId.slice(0, 8)}).`);
       onNotify(`تم حفظ القالب "${saved.name}" بنجاح!`);
       onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "فشل حفظ القالب");
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   async function handleDelete() {
+    if (savingRef.current) return;
     if (!state.doc.templateId) return;
     if (!window.confirm(`هل أنت متأكد من حذف القالب "${state.doc.name}"؟`)) return;
     setError(null);
     try {
       await api.deleteComposition(state.doc.templateId);
       clearEditorDraft(state.doc.templateId);
+      invalidatePreview();
       onNotify("تم حذف القالب.");
       const remaining = compositions.filter((c) => c.templateId !== state.doc.templateId);
+      rememberEditorSelection(remaining[0]?.templateId ?? "");
       dispatch({
         type: "LOAD_DOC",
         doc: remaining[0] ?? createDefaultComposition("قالب جديد"),
@@ -204,6 +252,10 @@ export const TemplateStudioPage: React.FC<Props> = ({
     setError(null);
     try {
       const url = await api.previewComposition(state.doc, undefined, 5, ctrl.signal);
+      if (ctrl.signal.aborted || previewAbortRef.current !== ctrl) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = url;
       setPreviewUrl(url);
@@ -213,7 +265,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
         setError(err instanceof Error ? err.message : "فشلت معاينة FFmpeg");
       }
     } finally {
-      setPreviewLoading(false);
+      if (previewAbortRef.current === ctrl) setPreviewLoading(false);
     }
   }
 
@@ -247,11 +299,11 @@ export const TemplateStudioPage: React.FC<Props> = ({
   }
 
   async function handleImportJson(file: File) {
+    if (savingRef.current) return;
     try {
-      const parsed = JSON.parse(await file.text()) as CompositionDocument;
-      if (parsed.schemaVersion !== 2 || !Array.isArray(parsed.layers)) {
-        throw new Error("ملف القالب غير متوافق مع الإصدار 2.");
-      }
+      const parsed = validateImportedComposition(JSON.parse(await file.text()));
+      invalidatePreview();
+      rememberEditorSelection("");
       dispatch({ type: "LOAD_DOC", doc: { ...parsed, templateId: "", revisionId: "" }, dirty: true });
       setInfo("تم استيراد القالب. اضغط «حفظ النسخة» لحفظه.");
     } catch (err) {
@@ -271,16 +323,24 @@ export const TemplateStudioPage: React.FC<Props> = ({
         previewLoading={previewLoading}
         nameInputRef={nameInputRef}
         onSelectComposition={(tid) => {
+          if (savingRef.current) return;
           const found = compositions.find((c) => c.templateId === tid);
           if (found) {
-            setShowAuthoritative(false);
+            if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
+            didInitRef.current = true;
+            rememberEditorSelection(tid);
+            invalidatePreview();
             setError(null);
             setInfo(null);
             dispatch({ type: "LOAD_DOC", doc: found });
           }
         }}
         onNewComposition={() => {
-          setShowAuthoritative(false);
+          if (savingRef.current) return;
+          if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
+          didInitRef.current = true;
+          rememberEditorSelection("");
+          invalidatePreview();
           setError(null);
           setInfo(null);
           const nextNum = compositions.length + 1;
@@ -296,7 +356,11 @@ export const TemplateStudioPage: React.FC<Props> = ({
           });
         }}
         onDuplicateComposition={() => {
-          setShowAuthoritative(false);
+          if (savingRef.current) return;
+          if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
+          didInitRef.current = true;
+          rememberEditorSelection("");
+          invalidatePreview();
           setError(null);
           setInfo(null);
           dispatch({
@@ -317,6 +381,8 @@ export const TemplateStudioPage: React.FC<Props> = ({
         }}
         onDeleteComposition={handleDelete}
         onChangeName={(name) => dispatch({ type: "SET_NAME", name })}
+        onBeginInteraction={() => dispatch({ type: "BEGIN_INTERACTION" })}
+        onCommitInteraction={() => dispatch({ type: "COMMIT_INTERACTION" })}
         onSelectAspect={(width, height) => dispatch({ type: "UPDATE_CANVAS", patch: { width, height } })}
         onUndo={() => dispatch({ type: "UNDO" })}
         onRedo={() => dispatch({ type: "REDO" })}
@@ -415,6 +481,8 @@ export const TemplateStudioPage: React.FC<Props> = ({
           onUpdateAudio={(patch) => dispatch({ type: "UPDATE_AUDIO", patch })}
           onUpdateSilence={(patch) => dispatch({ type: "UPDATE_SILENCE", patch })}
           onUpdateCaptions={(patch) => dispatch({ type: "UPDATE_CAPTIONS", patch })}
+          onBeginInteraction={() => dispatch({ type: "BEGIN_INTERACTION" })}
+          onCommitInteraction={() => dispatch({ type: "COMMIT_INTERACTION" })}
           onUploadBackground={(f) => handleUploadAsset("background", f)}
         />
       </div>

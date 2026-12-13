@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { ClipboardPaste, Plus, Trash2, Wand2, Zap } from "lucide-react";
 import { api } from "@/api";
 import { AiLaunchButtons } from "@/components/AiLaunchButtons";
@@ -51,18 +51,33 @@ export const HookIntroPanel: React.FC<Props> = ({
   const [aiPasteText, setAiPasteText] = useState("");
   const [parsing, setParsing] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const transcriptCacheRef = useRef<{ url: string; promise: Promise<TranscriptSegment[]> } | null>(null);
+  const pasteTokenRef = useRef(0);
+  const configRef = useRef(config);
+  configRef.current = config;
+  const scopeRef = useRef("");
+  scopeRef.current = `${videoUrl?.trim() || ""}|${clipStartSec}|${clipEndSec}`;
 
   async function ensureSegments(): Promise<TranscriptSegment[]> {
     if (segments.length > 0) return segments;
-    if (videoUrl && videoUrl.trim()) {
+    const url = videoUrl?.trim();
+    if (url) {
+      if (transcriptCacheRef.current?.url === url) return transcriptCacheRef.current.promise;
       onNotify("جاري سحب ترانسكريبت المقطع المحدد تلقائياً...");
-      const res = await api.fetchTranscript(videoUrl.trim());
-      return res.segments ?? [];
+      const promise = api.fetchTranscript(url).then((res) => res.segments ?? []);
+      transcriptCacheRef.current = { url, promise };
+      try {
+        return await promise;
+      } catch (err) {
+        if (transcriptCacheRef.current?.promise === promise) transcriptCacheRef.current = null;
+        throw err;
+      }
     }
     return [];
   }
 
   async function handleAutoSuggest() {
+    const scope = scopeRef.current;
     setSuggesting(true);
     try {
       const segs = await ensureSegments();
@@ -71,10 +86,11 @@ export const HookIntroPanel: React.FC<Props> = ({
         return;
       }
       const { moments } = await api.suggestHooks(segs, clipStartSec, clipEndSec, 3);
+      if (scopeRef.current !== scope) return;
       if (moments.length === 0) {
         onNotify("لم يتم العثور على لقطات كافية داخل هذا النطاق — جرب إضافتها يدوياً أو عبر ChatGPT.");
       } else {
-        onChange({ ...config, enabled: true, moments });
+        onChange({ ...configRef.current, enabled: true, moments });
         onNotify(`تم اقتراح ${moments.length} لقطات هوك من داخل نطاق المقطع فقط!`);
       }
     } catch (err) {
@@ -86,13 +102,16 @@ export const HookIntroPanel: React.FC<Props> = ({
 
   async function handleParseAiReply() {
     if (!aiPasteText.trim()) return;
+    const scope = scopeRef.current;
+    ++pasteTokenRef.current;
     setParsing(true);
     try {
       const { moments } = await api.parseHooks(aiPasteText.trim(), clipStartSec, clipEndSec);
+      if (scopeRef.current !== scope) return;
       if (moments.length === 0) {
         onNotify("لم يتم العثور على توقيتات داخل نطاق المقطع المحدد — تأكد إن التوقيتات بين البداية والنهاية.");
       } else {
-        onChange({ ...config, enabled: true, moments });
+        onChange({ ...configRef.current, enabled: true, moments });
         setAiPasteText("");
         onNotify(`تم استخراج ${moments.length} لقطات هوك من داخل نطاق المقطع بنجاح!`);
       }
@@ -184,11 +203,13 @@ export const HookIntroPanel: React.FC<Props> = ({
                 onPaste={(e) => {
                   const pasted = e.clipboardData.getData("text");
                   if (pasted && /\d{1,2}:\d{2}/.test(pasted)) {
+                    const token = ++pasteTokenRef.current;
+                    const scope = scopeRef.current;
                     setTimeout(async () => {
                       try {
                         const { moments } = await api.parseHooks(pasted.trim(), clipStartSec, clipEndSec);
-                        if (moments.length > 0) {
-                          onChange({ ...config, enabled: true, moments });
+                        if (moments.length > 0 && scopeRef.current === scope && pasteTokenRef.current === token) {
+                          onChange({ ...configRef.current, enabled: true, moments });
                           setAiPasteText("");
                           onNotify(`تم استخراج وتطبيق ${moments.length} لقطات هوك من داخل نطاق المقطع تلقائياً!`);
                         }

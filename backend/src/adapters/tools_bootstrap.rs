@@ -6,20 +6,37 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use tokio_stream::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tokio_stream::StreamExt;
 
+use crate::adapters::process::BoundedCommand;
+use crate::adapters::release_integrity::{
+    MAX_RELEASE_DOWNLOAD, ReleaseSelector, resolve_github_asset,
+};
 use crate::adapters::tool_locator::{ToolPaths, bg_command, managed_tools_dir};
 
-const YT_DLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
-const AUTO_EDITOR_URL: &str =
-    "https://github.com/WyattBlue/auto-editor/releases/latest/download/auto-editor-windows-x86_64.exe";
-const DENO_URL: &str = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip";
-const FFMPEG_MIRRORS: &[&str] = &[
-    "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-    "https://github.com/amrpyt/clipflow/releases/download/v2.0.0/ClipFlow-v2.0.0-Windows-x64.zip",
-    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+// Only mirrors with independently fetched GitHub Release SHA-256 digests can be used.
+// Gyan's plain ZIP endpoint is intentionally excluded until a trusted checksum is available.
+const FFMPEG_MIRRORS: &[(&str, &str, ReleaseSelector, &str)] = &[
+    (
+        "yt-dlp",
+        "FFmpeg-Builds",
+        ReleaseSelector::Tag("latest"),
+        "ffmpeg-master-latest-win64-gpl.zip",
+    ),
+    (
+        "BtbN",
+        "FFmpeg-Builds",
+        ReleaseSelector::Tag("latest"),
+        "ffmpeg-master-latest-win64-gpl.zip",
+    ),
+    (
+        "amrpyt",
+        "clipflow",
+        ReleaseSelector::Tag("v2.0.0"),
+        "ClipFlow-v2.0.0-Windows-x64.zip",
+    ),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -40,7 +57,11 @@ pub struct ToolsBootstrapper {
 
 impl ToolsBootstrapper {
     pub fn new() -> Self {
-        let missing: Vec<String> = ToolPaths::discover().missing().into_iter().map(String::from).collect();
+        let missing: Vec<String> = ToolPaths::discover()
+            .missing()
+            .into_iter()
+            .map(String::from)
+            .collect();
         let ready = missing.is_empty();
         Self {
             state: Arc::new(Mutex::new(BootstrapState {
@@ -61,7 +82,11 @@ impl ToolsBootstrapper {
     pub fn snapshot(&self) -> BootstrapState {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !s.downloading {
-            let missing: Vec<String> = ToolPaths::discover().missing().into_iter().map(String::from).collect();
+            let missing: Vec<String> = ToolPaths::discover()
+                .missing()
+                .into_iter()
+                .map(String::from)
+                .collect();
             s.ready = missing.is_empty();
             s.missing = missing;
             if s.ready {
@@ -74,7 +99,11 @@ impl ToolsBootstrapper {
     /// Spawn background download of any missing tools (idempotent — safe to call multiple times).
     pub fn ensure_started(&self) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let missing: Vec<String> = ToolPaths::discover().missing().into_iter().map(String::from).collect();
+        let missing: Vec<String> = ToolPaths::discover()
+            .missing()
+            .into_iter()
+            .map(String::from)
+            .collect();
         if missing.is_empty() {
             guard.ready = true;
             guard.downloading = false;
@@ -103,8 +132,11 @@ impl ToolsBootstrapper {
                 g.error = Some(err);
             } else {
                 let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
-                let still_missing: Vec<String> =
-                    ToolPaths::discover().missing().into_iter().map(String::from).collect();
+                let still_missing: Vec<String> = ToolPaths::discover()
+                    .missing()
+                    .into_iter()
+                    .map(String::from)
+                    .collect();
                 g.downloading = false;
                 g.missing = still_missing.clone();
                 g.ready = still_missing.is_empty();
@@ -125,7 +157,10 @@ fn set_progress(state: &Arc<Mutex<BootstrapState>>, progress: f32, step: impl In
     g.step = step.into();
 }
 
-async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) -> Result<(), String> {
+async fn run_bootstrap(
+    state: Arc<Mutex<BootstrapState>>,
+    missing: Vec<String>,
+) -> Result<(), String> {
     let tools_dir = managed_tools_dir();
     std::fs::create_dir_all(&tools_dir).map_err(|e| format!("failed to create tools dir: {e}"))?;
 
@@ -142,11 +177,20 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
 
     if need_ytdlp {
         set_progress(&state, 0.08, "تحميل محرك يوتيوب (yt-dlp)... 1/4");
+        let asset = resolve_github_asset(
+            &client,
+            "yt-dlp",
+            "yt-dlp",
+            ReleaseSelector::Latest,
+            "yt-dlp.exe",
+        )
+        .await?;
         download_file_atomic(
             &client,
-            YT_DLP_URL,
+            &asset.url,
             &tools_dir.join("yt-dlp.exe"),
             b"MZ",
+            &asset.sha256,
             &state,
             0.08,
             0.25,
@@ -157,11 +201,20 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
 
     if need_ae {
         set_progress(&state, 0.28, "تحميل محرك قص السكتات (auto-editor)... 2/4");
+        let asset = resolve_github_asset(
+            &client,
+            "WyattBlue",
+            "auto-editor",
+            ReleaseSelector::Latest,
+            "auto-editor-windows-x86_64.exe",
+        )
+        .await?;
         download_file_atomic(
             &client,
-            AUTO_EDITOR_URL,
+            &asset.url,
             &tools_dir.join("auto-editor.exe"),
             b"MZ",
+            &asset.sha256,
             &state,
             0.28,
             0.48,
@@ -175,19 +228,40 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
         let zip_path = tools_dir.join("ffmpeg-essentials.zip");
         let mut last_err = String::new();
         let mut downloaded_ok = false;
-        for (i, mirror) in FFMPEG_MIRRORS.iter().enumerate() {
+        for (i, &(owner, repo, selector, asset_name)) in FFMPEG_MIRRORS.iter().enumerate() {
             let label = if i == 0 {
                 "تحميل محرك الرندر (FFmpeg)..."
             } else {
                 "جاري التحميل من سيرفر احتياطي (FFmpeg)..."
             };
-            match download_file_atomic(&client, mirror, &zip_path, b"PK", &state, 0.50, 0.88, label).await {
+            let verified =
+                match resolve_github_asset(&client, owner, repo, selector, asset_name).await {
+                    Ok(asset) => asset,
+                    Err(e) => {
+                        last_err = format!("{owner}/{repo} rejected: {e}");
+                        tracing::warn!("{last_err}");
+                        continue;
+                    }
+                };
+            match download_file_atomic(
+                &client,
+                &verified.url,
+                &zip_path,
+                b"PK",
+                &verified.sha256,
+                &state,
+                0.50,
+                0.88,
+                label,
+            )
+            .await
+            {
                 Ok(()) => {
                     downloaded_ok = true;
                     break;
                 }
                 Err(e) => {
-                    tracing::warn!("FFmpeg mirror {} failed: {e}", mirror);
+                    tracing::warn!("FFmpeg mirror {owner}/{repo} failed: {e}");
                     last_err = e;
                 }
             }
@@ -204,22 +278,37 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
         let zip_clone = zip_path.clone();
         let ext_clone = extract_dir.clone();
         let tools_clone = tools_dir.clone();
-        tokio::task::spawn_blocking(move || extract_ffmpeg_binaries(&zip_clone, &ext_clone, &tools_clone))
-            .await
-            .map_err(|e| format!("extract join error: {e}"))??;
+        tokio::task::spawn_blocking(move || {
+            extract_ffmpeg_binaries(&zip_clone, &ext_clone, &tools_clone)
+        })
+        .await
+        .map_err(|e| format!("extract join error: {e}"))??;
 
         let _ = std::fs::remove_file(&zip_path);
         let _ = std::fs::remove_dir_all(&extract_dir);
     }
 
     if need_deno {
-        set_progress(&state, 0.91, "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 4/4");
+        set_progress(
+            &state,
+            0.91,
+            "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 4/4",
+        );
         let deno_zip = tools_dir.join("deno.zip");
+        let asset = resolve_github_asset(
+            &client,
+            "denoland",
+            "deno",
+            ReleaseSelector::Latest,
+            "deno-x86_64-pc-windows-msvc.zip",
+        )
+        .await?;
         download_file_atomic(
             &client,
-            DENO_URL,
+            &asset.url,
             &deno_zip,
             b"PK",
+            &asset.sha256,
             &state,
             0.91,
             0.97,
@@ -228,32 +317,91 @@ async fn run_bootstrap(state: Arc<Mutex<BootstrapState>>, missing: Vec<String>) 
         .await?;
         let zip_clone = deno_zip.clone();
         let tools_clone = tools_dir.clone();
-        tokio::task::spawn_blocking(move || extract_single_binary(&zip_clone, &tools_clone, "deno.exe"))
-            .await
-            .map_err(|e| format!("deno extract join error: {e}"))??;
+        tokio::task::spawn_blocking(move || {
+            extract_single_binary(&zip_clone, &tools_clone, "deno.exe")
+        })
+        .await
+        .map_err(|e| format!("deno extract join error: {e}"))??;
         let _ = std::fs::remove_file(&deno_zip);
     }
 
     Ok(())
 }
 
-fn rename_with_retry(from: &Path, to: &Path) -> Result<(), String> {
-    let mut last_err = String::new();
-    for attempt in 0..10 {
-        if to.exists() {
-            let _ = std::fs::remove_file(to);
+/// Stage all verified executables before touching installed versions; roll back
+/// every affected path if any move fails.
+pub(crate) fn install_verified_files(files: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    for (src, dest) in files {
+        if !std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_file()) {
+            return Err(format!(
+                "verified tool source missing or not regular: {}",
+                src.display()
+            ));
         }
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                last_err = e.to_string();
-                if attempt < 9 {
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                }
-            }
+        if std::fs::symlink_metadata(dest).is_ok_and(|m| !m.file_type().is_file()) {
+            return Err(format!(
+                "tool destination is not a regular file: {}",
+                dest.display()
+            ));
         }
     }
-    Err(format!("rename failed after retries: {last_err}"))
+    let nonce = uuid::Uuid::new_v4();
+    let mut staged = Vec::new();
+    for (src, dest) in files {
+        let name = dest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| "invalid executable destination name".to_string())?;
+        let staging = dest.with_file_name(format!("{name}.{nonce}.new"));
+        if let Err(e) = std::fs::rename(src, &staging) {
+            for (temp, _) in &staged {
+                let _ = std::fs::remove_file(temp);
+            }
+            return Err(format!("failed to stage verified binary: {e}"));
+        }
+        staged.push((staging, dest.clone()));
+    }
+    let mut backups = Vec::new();
+    let mut installed = Vec::new();
+    let result: Result<(), String> = (|| {
+        for (_, dest) in &staged {
+            if dest.exists() {
+                let name = dest
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("binary");
+                let backup = dest.with_file_name(format!("{name}.{nonce}.backup"));
+                std::fs::rename(dest, &backup)
+                    .map_err(|e| format!("failed to back up existing binary: {e}"))?;
+                backups.push((dest.clone(), backup));
+            }
+        }
+        for (temp, dest) in &staged {
+            std::fs::rename(temp, dest)
+                .map_err(|e| format!("failed to activate verified binary: {e}"))?;
+            installed.push(dest.clone());
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for dest in installed {
+            let _ = std::fs::remove_file(dest);
+        }
+        let mut rollback_error = String::new();
+        for (dest, backup) in backups.iter().rev() {
+            if let Err(restore) = std::fs::rename(backup, dest) {
+                rollback_error = format!("; backup preserved at {}: {restore}", backup.display());
+            }
+        }
+        for (temp, _) in staged {
+            let _ = std::fs::remove_file(temp);
+        }
+        return Err(format!("{e}{rollback_error}"));
+    }
+    for (_, backup) in backups {
+        let _ = std::fs::remove_file(backup);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -262,6 +410,7 @@ async fn download_file_atomic(
     url: &str,
     dest: &Path,
     expected_magic: &[u8],
+    expected_sha256: &[u8; 32],
     state: &Arc<Mutex<BootstrapState>>,
     p_start: f32,
     p_end: f32,
@@ -275,20 +424,34 @@ async fn download_file_atomic(
         return Err(format!("HTTP {} downloading {url}", resp.status()));
     }
     let total = resp.content_length().unwrap_or(0);
+    if total > MAX_RELEASE_DOWNLOAD {
+        return Err(format!("{label}: download exceeds safe size limit"));
+    }
     let part = dest.with_extension("part");
+    if std::fs::symlink_metadata(&part).is_ok() {
+        std::fs::remove_file(&part)
+            .map_err(|e| format!("cannot remove stale tool staging file: {e}"))?;
+    }
     let mut file = tokio::fs::File::create(&part)
         .await
         .map_err(|e| format!("create file failed: {e}"))?;
 
     let mut downloaded: u64 = 0;
+    let mut digest = Sha256::new();
     let mut header_buf: Vec<u8> = Vec::with_capacity(expected_magic.len());
     let mut stream = resp.bytes_stream();
     let res: Result<(), String> = async {
-        while let Some(chunk) = tokio::time::timeout(std::time::Duration::from_secs(30), stream.next())
-            .await
-            .map_err(|_| format!("توقف التحميل (انتهت المهلة) أثناء {label}"))?
+        while let Some(chunk) =
+            tokio::time::timeout(std::time::Duration::from_secs(30), stream.next())
+                .await
+                .map_err(|_| format!("توقف التحميل (انتهت المهلة) أثناء {label}"))?
         {
             let bytes = chunk.map_err(|e| format!("stream error: {e}"))?;
+            downloaded = downloaded.saturating_add(bytes.len() as u64);
+            if downloaded > MAX_RELEASE_DOWNLOAD {
+                return Err(format!("{label}: download exceeds safe size limit"));
+            }
+            digest.update(&bytes);
             if header_buf.len() < expected_magic.len() {
                 let need = expected_magic.len() - header_buf.len();
                 header_buf.extend_from_slice(&bytes[..bytes.len().min(need)]);
@@ -296,7 +459,6 @@ async fn download_file_atomic(
             tokio::io::AsyncWriteExt::write_all(&mut file, &bytes)
                 .await
                 .map_err(|e| format!("write error: {e}"))?;
-            downloaded += bytes.len() as u64;
             if total > 0 {
                 let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
                 let mb = downloaded as f64 / (1024.0 * 1024.0);
@@ -314,6 +476,11 @@ async fn download_file_atomic(
         if downloaded < 16_384 || !header_buf.starts_with(expected_magic) {
             return Err(format!("الملف المحمّل غير صالح أو تالف ({label})"));
         }
+        if digest.finalize().as_slice() != expected_sha256 {
+            return Err(format!(
+                "{label}: SHA-256 mismatch; downloaded file rejected"
+            ));
+        }
         Ok(())
     }
     .await;
@@ -326,7 +493,7 @@ async fn download_file_atomic(
 
     let part_clone = part.clone();
     let dest_clone = dest.to_path_buf();
-    tokio::task::spawn_blocking(move || rename_with_retry(&part_clone, &dest_clone))
+    tokio::task::spawn_blocking(move || install_verified_files(&[(part_clone, dest_clone)]))
         .await
         .map_err(|e| format!("rename join error: {e}"))?
         .inspect_err(|_| {
@@ -335,7 +502,11 @@ async fn download_file_atomic(
     Ok(())
 }
 
-fn extract_ffmpeg_binaries(zip_path: &Path, extract_dir: &Path, tools_dir: &Path) -> Result<(), String> {
+fn extract_ffmpeg_binaries(
+    zip_path: &Path,
+    extract_dir: &Path,
+    tools_dir: &Path,
+) -> Result<(), String> {
     let tar_bin = if Path::new(r"C:\Windows\System32\tar.exe").is_file() {
         PathBuf::from(r"C:\Windows\System32\tar.exe")
     } else {
@@ -346,35 +517,39 @@ fn extract_ffmpeg_binaries(zip_path: &Path, extract_dir: &Path, tools_dir: &Path
         .arg(zip_path)
         .args(["-C"])
         .arg(extract_dir)
-        .output()
+        .bounded_output(120)
         .map_err(|e| format!("tar extract failed: {e}"))?;
     if !out.status.success() {
-        return Err(format!("tar failed: {}", String::from_utf8_lossy(&out.stderr)));
+        return Err(format!(
+            "tar failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
 
     // Locate ffmpeg.exe and ffprobe.exe inside extracted subfolder and move only those two (drop ffplay/docs!)
-    let mut found_ffmpeg = false;
-    let mut found_ffprobe = false;
-    for entry in walk_files(extract_dir) {
-        if let Some(name) = entry.file_name().and_then(|n| n.to_str()) {
-            if name.eq_ignore_ascii_case("ffmpeg.exe") {
-                let dst = tools_dir.join("ffmpeg.exe");
-                rename_with_retry(&entry, &dst)?;
-                found_ffmpeg = true;
-            } else if name.eq_ignore_ascii_case("ffprobe.exe") {
-                let dst = tools_dir.join("ffprobe.exe");
-                rename_with_retry(&entry, &dst)?;
-                found_ffprobe = true;
-            }
-        }
-    }
-    if !found_ffmpeg || !found_ffprobe {
-        return Err("ffmpeg.exe or ffprobe.exe missing inside downloaded archive".into());
-    }
-    Ok(())
+    let files = walk_files(extract_dir);
+    let locate = |wanted: &str| {
+        files
+            .iter()
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+            })
+            .cloned()
+            .ok_or_else(|| format!("{wanted} missing inside verified archive"))
+    };
+    install_verified_files(&[
+        (locate("ffmpeg.exe")?, tools_dir.join("ffmpeg.exe")),
+        (locate("ffprobe.exe")?, tools_dir.join("ffprobe.exe")),
+    ])
 }
 
-fn extract_single_binary(zip_path: &Path, tools_dir: &Path, target_name: &str) -> Result<(), String> {
+fn extract_single_binary(
+    zip_path: &Path,
+    tools_dir: &Path,
+    target_name: &str,
+) -> Result<(), String> {
     let tar_bin = if Path::new(r"C:\Windows\System32\tar.exe").is_file() {
         PathBuf::from(r"C:\Windows\System32\tar.exe")
     } else {
@@ -387,17 +562,22 @@ fn extract_single_binary(zip_path: &Path, tools_dir: &Path, target_name: &str) -
         .arg(zip_path)
         .args(["-C"])
         .arg(&tmp_dir)
-        .output()
+        .bounded_output(120)
         .map_err(|e| format!("tar extract failed: {e}"))?;
     if !out.status.success() {
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(format!("tar failed: {}", String::from_utf8_lossy(&out.stderr)));
+        return Err(format!(
+            "tar failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
-    let found = walk_files(&tmp_dir)
-        .into_iter()
-        .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(target_name)));
+    let found = walk_files(&tmp_dir).into_iter().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
+    });
     let res = match found {
-        Some(src) => rename_with_retry(&src, &tools_dir.join(target_name)),
+        Some(src) => install_verified_files(&[(src, tools_dir.join(target_name))]),
         None => Err(format!("{target_name} missing after extract")),
     };
     let _ = std::fs::remove_dir_all(&tmp_dir);

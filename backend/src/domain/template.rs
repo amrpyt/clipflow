@@ -17,7 +17,11 @@ pub struct LogoOverlay {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum BackgroundSpec {
     SolidColor { hex: String },
     ImageAsset { asset_id: String },
@@ -26,7 +30,9 @@ pub enum BackgroundSpec {
 
 impl Default for BackgroundSpec {
     fn default() -> Self {
-        Self::SolidColor { hex: "#0f0f14".into() }
+        Self::SolidColor {
+            hex: "#0f0f14".into(),
+        }
     }
 }
 

@@ -3,12 +3,12 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::domain::auth::{AppSettings, YoutubeAccount};
 use crate::domain::composition::{ChannelBinding, CompositionDocument};
 use crate::domain::error::{AppResult, DomainError};
-use crate::domain::job::BulkJob;
+use crate::domain::job::{BulkJob, JobStage, JobWorkspaceRecord};
 use crate::domain::template::{MediaAsset, VideoTemplate};
 use crate::ports::repository::StorePort;
 
@@ -29,6 +29,8 @@ impl SqliteStore {
              CREATE TABLE IF NOT EXISTS templates (id TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS assets    (id TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS jobs      (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS job_workspaces (job_id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS bulk_requests (id TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS accounts  (id TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS kv        (k TEXT PRIMARY KEY, v TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS composition_revisions (
@@ -45,18 +47,132 @@ impl SqliteStore {
              );",
         )
         .map_err(|e| DomainError::Storage(e.to_string()))?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn replay_on_conn(
+        c: &Connection,
+        key: &str,
+        fingerprint: &[u8; 32],
+    ) -> AppResult<Option<Vec<BulkJob>>> {
+        let row: Option<(Vec<u8>, String)> = c
+            .query_row(
+                "SELECT fingerprint, json FROM bulk_requests WHERE id = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        match row {
+            Some((original, _)) if original.as_slice() != fingerprint => Err(
+                DomainError::InvalidInput("requestId was reused with a different batch".into()),
+            ),
+            Some((_, json)) => serde_json::from_str(&json)
+                .map(Some)
+                .map_err(|e| DomainError::Storage(e.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    fn insert_jobs_on_conn(c: &Connection, jobs: &[BulkJob]) -> AppResult<()> {
+        for job in jobs {
+            let json =
+                serde_json::to_string(job).map_err(|e| DomainError::Storage(e.to_string()))?;
+            c.execute(
+                "INSERT INTO jobs (id, created_at, json) VALUES (?1, ?2, ?3)",
+                params![job.id, job.created_at, json],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Evaluate every historical revision and in-flight snapshot under one DB lock.
+    /// A damaged document fails closed: it must not permit destructive asset removal.
+    fn asset_referenced_on_conn(c: &Connection, asset_id: &str) -> AppResult<bool> {
+        let mut revisions = c
+            .prepare("SELECT json FROM composition_revisions")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = revisions
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        for row in rows {
+            let raw = row.map_err(|e| DomainError::Storage(e.to_string()))?;
+            let doc: CompositionDocument = serde_json::from_str(&raw).map_err(|e| {
+                DomainError::Storage(format!("invalid saved composition revision: {e}"))
+            })?;
+            if doc.referenced_asset_ids().iter().any(|id| id == asset_id) {
+                return Ok(true);
+            }
+        }
+        let mut templates = c
+            .prepare("SELECT json FROM templates")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = templates
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        for row in rows {
+            let raw = row.map_err(|e| DomainError::Storage(e.to_string()))?;
+            let v1: VideoTemplate = serde_json::from_str(&raw)
+                .map_err(|e| DomainError::Storage(format!("invalid saved legacy template: {e}")))?;
+            if CompositionDocument::from_v1(&v1)
+                .referenced_asset_ids()
+                .iter()
+                .any(|id| id == asset_id)
+            {
+                return Ok(true);
+            }
+        }
+        let mut jobs = c
+            .prepare("SELECT json FROM jobs")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = jobs
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        for row in rows {
+            let raw = row.map_err(|e| DomainError::Storage(e.to_string()))?;
+            let job: BulkJob = serde_json::from_str(&raw)
+                .map_err(|e| DomainError::Storage(format!("invalid saved job: {e}")))?;
+            if matches!(
+                job.stage,
+                JobStage::Queued
+                    | JobStage::Downloading
+                    | JobStage::AnalyzingSilence
+                    | JobStage::Rendering
+                    | JobStage::Ready
+                    | JobStage::Uploading
+                    | JobStage::UploadUncertain
+            ) && (job
+                .composition_snapshot
+                .as_ref()
+                .is_some_and(|doc| doc.referenced_asset_ids().iter().any(|id| id == asset_id))
+                || job
+                    .auto_publish
+                    .as_ref()
+                    .and_then(|p| p.thumbnail_asset_id.as_deref())
+                    == Some(asset_id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
 impl StorePort for SqliteStore {
     fn list_templates(&self) -> AppResult<Vec<VideoTemplate>> {
         let c = self.lock();
-        let mut stmt = c.prepare("SELECT json FROM templates").map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = c
+            .prepare("SELECT json FROM templates")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| DomainError::Storage(e.to_string()))?;
@@ -73,7 +189,11 @@ impl StorePort for SqliteStore {
     fn get_template(&self, id: &str) -> AppResult<Option<VideoTemplate>> {
         let c = self.lock();
         let row: Option<String> = c
-            .query_row("SELECT json FROM templates WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT json FROM templates WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(row.and_then(|s| serde_json::from_str(&s).ok()))
@@ -82,7 +202,10 @@ impl StorePort for SqliteStore {
     fn upsert_template(&self, tpl: &VideoTemplate) -> AppResult<()> {
         let json = serde_json::to_string(tpl).map_err(|e| DomainError::Storage(e.to_string()))?;
         self.lock()
-            .execute("INSERT OR REPLACE INTO templates (id, json) VALUES (?1, ?2)", params![tpl.id, json])
+            .execute(
+                "INSERT OR REPLACE INTO templates (id, json) VALUES (?1, ?2)",
+                params![tpl.id, json],
+            )
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -111,7 +234,9 @@ impl StorePort for SqliteStore {
         {
             let c = self.lock();
             let mut stmt = c
-                .prepare("SELECT json FROM composition_revisions ORDER BY created_at ASC, rowid ASC")
+                .prepare(
+                    "SELECT json FROM composition_revisions ORDER BY created_at ASC, rowid ASC",
+                )
                 .map_err(|e| DomainError::Storage(e.to_string()))?;
             let rows = stmt
                 .query_map([], |r| r.get::<_, String>(0))
@@ -150,7 +275,9 @@ impl StorePort for SqliteStore {
         {
             return Ok(Some(doc));
         }
-        Ok(self.get_template(template_id)?.map(|v1| CompositionDocument::from_v1(&v1)))
+        Ok(self
+            .get_template(template_id)?
+            .map(|v1| CompositionDocument::from_v1(&v1)))
     }
 
     fn list_composition_revisions(&self, template_id: &str) -> AppResult<Vec<CompositionDocument>> {
@@ -172,12 +299,23 @@ impl StorePort for SqliteStore {
     }
 
     fn delete_composition(&self, template_id: &str) -> AppResult<()> {
-        let c = self.lock();
-        c.execute("DELETE FROM composition_revisions WHERE template_id = ?1", params![template_id])
+        let mut c = self.lock();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| DomainError::Storage(e.to_string()))?;
-        c.execute("DELETE FROM templates WHERE id = ?1", params![template_id])
+        tx.execute(
+            "DELETE FROM composition_revisions WHERE template_id = ?1",
+            params![template_id],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM templates WHERE id = ?1", params![template_id])
             .map_err(|e| DomainError::Storage(e.to_string()))?;
-        c.execute("DELETE FROM channel_bindings WHERE template_id = ?1", params![template_id])
+        tx.execute(
+            "DELETE FROM channel_bindings WHERE template_id = ?1",
+            params![template_id],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        tx.commit()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -215,37 +353,23 @@ impl StorePort for SqliteStore {
 
     fn delete_channel_binding(&self, channel_key: &str) -> AppResult<()> {
         self.lock()
-            .execute("DELETE FROM channel_bindings WHERE channel_key = ?1", params![channel_key])
+            .execute(
+                "DELETE FROM channel_bindings WHERE channel_key = ?1",
+                params![channel_key],
+            )
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
 
     fn asset_is_referenced(&self, asset_id: &str) -> AppResult<bool> {
-        for doc in self.list_compositions()? {
-            if doc.referenced_asset_ids().iter().any(|id| id == asset_id) {
-                return Ok(true);
-            }
-        }
-        // Also protect assets referenced by active queued/rendering jobs' immutable snapshots!
-        for job in self.list_jobs()? {
-            if matches!(
-                job.stage,
-                crate::domain::job::JobStage::Queued
-                    | crate::domain::job::JobStage::Downloading
-                    | crate::domain::job::JobStage::AnalyzingSilence
-                    | crate::domain::job::JobStage::Rendering
-            ) && let Some(snap) = job.composition_snapshot
-                && snap.referenced_asset_ids().iter().any(|id| id == asset_id)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Self::asset_referenced_on_conn(&self.lock(), asset_id)
     }
 
     fn list_assets(&self) -> AppResult<Vec<MediaAsset>> {
         let c = self.lock();
-        let mut stmt = c.prepare("SELECT json FROM assets").map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = c
+            .prepare("SELECT json FROM assets")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| DomainError::Storage(e.to_string()))?;
@@ -262,7 +386,9 @@ impl StorePort for SqliteStore {
     fn get_asset(&self, id: &str) -> AppResult<Option<MediaAsset>> {
         let c = self.lock();
         let row: Option<String> = c
-            .query_row("SELECT json FROM assets WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row("SELECT json FROM assets WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(row.and_then(|s| serde_json::from_str(&s).ok()))
@@ -271,14 +397,27 @@ impl StorePort for SqliteStore {
     fn insert_asset(&self, asset: &MediaAsset) -> AppResult<()> {
         let json = serde_json::to_string(asset).map_err(|e| DomainError::Storage(e.to_string()))?;
         self.lock()
-            .execute("INSERT OR REPLACE INTO assets (id, json) VALUES (?1, ?2)", params![asset.id, json])
+            .execute(
+                "INSERT OR REPLACE INTO assets (id, json) VALUES (?1, ?2)",
+                params![asset.id, json],
+            )
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
 
     fn delete_asset(&self, id: &str) -> AppResult<()> {
-        self.lock()
-            .execute("DELETE FROM assets WHERE id = ?1", params![id])
+        let mut c = self.lock();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        if Self::asset_referenced_on_conn(&tx, id)? {
+            return Err(DomainError::InvalidInput(
+                "asset is referenced by a saved revision or active job".into(),
+            ));
+        }
+        tx.execute("DELETE FROM assets WHERE id = ?1", params![id])
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        tx.commit()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -304,7 +443,9 @@ impl StorePort for SqliteStore {
     fn get_job(&self, id: &str) -> AppResult<Option<BulkJob>> {
         let c = self.lock();
         let row: Option<String> = c
-            .query_row("SELECT json FROM jobs WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row("SELECT json FROM jobs WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(row.and_then(|s| serde_json::from_str(&s).ok()))
@@ -321,6 +462,57 @@ impl StorePort for SqliteStore {
         Ok(())
     }
 
+    fn insert_jobs_atomic(&self, jobs: &[BulkJob]) -> AppResult<()> {
+        let mut c = self.lock();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Self::insert_jobs_on_conn(&tx, jobs)?;
+        tx.commit()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn bulk_replay(&self, key: &str, fingerprint: &[u8; 32]) -> AppResult<Option<Vec<BulkJob>>> {
+        Self::replay_on_conn(&self.lock(), key, fingerprint)
+    }
+
+    fn insert_bulk_request(
+        &self,
+        key: &str,
+        fingerprint: &[u8; 32],
+        jobs: &[BulkJob],
+    ) -> AppResult<Option<Vec<BulkJob>>> {
+        let mut c = self.lock();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        if let Some(previous) = Self::replay_on_conn(&tx, key, fingerprint)? {
+            return Ok(Some(previous));
+        }
+        Self::insert_jobs_on_conn(&tx, jobs)?;
+        let json = serde_json::to_string(jobs).map_err(|e| DomainError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO bulk_requests (id, fingerprint, json) VALUES (?1, ?2, ?3)",
+            params![key, fingerprint.as_slice(), json],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(None)
+    }
+
+    fn transition_job(&self, job: &BulkJob, expected_stage: JobStage) -> AppResult<bool> {
+        let json = serde_json::to_string(job).map_err(|e| DomainError::Storage(e.to_string()))?;
+        let expected = serde_json::to_string(&expected_stage)
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let changed = self.lock().execute(
+            "UPDATE jobs SET json = ?1 WHERE id = ?2 AND created_at = ?3 AND json_extract(json, '$.stage') = json_extract(?4, '$')",
+            params![json, job.id, job.created_at, expected],
+        ).map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(changed == 1)
+    }
+
     fn delete_job(&self, id: &str) -> AppResult<()> {
         self.lock()
             .execute("DELETE FROM jobs WHERE id = ?1", params![id])
@@ -328,9 +520,52 @@ impl StorePort for SqliteStore {
         Ok(())
     }
 
+    fn upsert_job_workspace(&self, workspace: &JobWorkspaceRecord) -> AppResult<()> {
+        let json =
+            serde_json::to_string(workspace).map_err(|e| DomainError::Storage(e.to_string()))?;
+        self.lock()
+            .execute(
+                "INSERT INTO job_workspaces (job_id, attempt_id, json) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(job_id) DO UPDATE SET attempt_id = excluded.attempt_id, json = excluded.json",
+                params![workspace.job_id, workspace.attempt_id, json],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn list_job_workspaces(&self) -> AppResult<Vec<JobWorkspaceRecord>> {
+        let c = self.lock();
+        let mut stmt = c
+            .prepare("SELECT json FROM job_workspaces")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut workspaces = Vec::new();
+        for row in rows {
+            let json = row.map_err(|e| DomainError::Storage(e.to_string()))?;
+            workspaces.push(
+                serde_json::from_str(&json).map_err(|e| DomainError::Storage(e.to_string()))?,
+            );
+        }
+        Ok(workspaces)
+    }
+
+    fn delete_job_workspace(&self, job_id: &str, attempt_id: &str) -> AppResult<()> {
+        self.lock()
+            .execute(
+                "DELETE FROM job_workspaces WHERE job_id = ?1 AND attempt_id = ?2",
+                params![job_id, attempt_id],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
     fn list_accounts(&self) -> AppResult<Vec<YoutubeAccount>> {
         let c = self.lock();
-        let mut stmt = c.prepare("SELECT json FROM accounts").map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = c
+            .prepare("SELECT json FROM accounts")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| DomainError::Storage(e.to_string()))?;
@@ -347,7 +582,11 @@ impl StorePort for SqliteStore {
     fn get_account(&self, id: &str) -> AppResult<Option<YoutubeAccount>> {
         let c = self.lock();
         let row: Option<String> = c
-            .query_row("SELECT json FROM accounts WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row(
+                "SELECT json FROM accounts WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
             .optional()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(row.and_then(|s| serde_json::from_str(&s).ok()))
@@ -358,15 +597,43 @@ impl StorePort for SqliteStore {
         let existing_same_channel: Vec<String> = self
             .list_accounts()?
             .into_iter()
-            .filter(|a| !acc.channel_id.is_empty() && a.channel_id == acc.channel_id && a.id != acc.id)
+            .filter(|a| {
+                !acc.channel_id.is_empty() && a.channel_id == acc.channel_id && a.id != acc.id
+            })
             .map(|a| a.id)
             .collect();
         let json = serde_json::to_string(acc).map_err(|e| DomainError::Storage(e.to_string()))?;
-        let c = self.lock();
+        let mut c = self.lock();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
         for old_id in existing_same_channel {
-            let _ = c.execute("DELETE FROM accounts WHERE id = ?1", params![old_id]);
+            tx.execute("DELETE FROM accounts WHERE id = ?1", params![old_id])
+                .map_err(|e| DomainError::Storage(e.to_string()))?;
         }
-        c.execute("INSERT OR REPLACE INTO accounts (id, json) VALUES (?1, ?2)", params![acc.id, json])
+        tx.execute(
+            "INSERT OR REPLACE INTO accounts (id, json) VALUES (?1, ?2)",
+            params![acc.id, json],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        // Migrate title-keyed legacy bindings to the stable YouTube channel ID.
+        // An existing ID-based binding always wins over a stale title binding.
+        if !acc.channel_id.trim().is_empty() && !acc.channel_title.trim().is_empty() {
+            let stable_exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM channel_bindings WHERE channel_key = ?1)",
+                    params![acc.channel_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| DomainError::Storage(e.to_string()))?;
+            if !stable_exists {
+                tx.execute(
+                    "UPDATE channel_bindings SET channel_key = ?1 WHERE channel_key = ?2 COLLATE NOCASE",
+                    params![acc.channel_id, acc.channel_title],
+                ).map_err(|e| DomainError::Storage(e.to_string()))?;
+            }
+        }
+        tx.commit()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -387,7 +654,9 @@ impl StorePort for SqliteStore {
         if let Some(s) = row
             && let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&s)
         {
-            if parsed.google_client_id.trim().is_empty() || parsed.google_client_id.starts_with("32102556178-") {
+            if parsed.google_client_id.trim().is_empty()
+                || parsed.google_client_id.starts_with("32102556178-")
+            {
                 parsed.google_client_id = DEFAULT_GOOGLE_CLIENT_ID.into();
                 parsed.google_client_secret = DEFAULT_GOOGLE_CLIENT_SECRET.into();
             }
@@ -407,9 +676,13 @@ impl StorePort for SqliteStore {
     }
 
     fn save_settings(&self, settings: &AppSettings) -> AppResult<()> {
-        let json = serde_json::to_string(settings).map_err(|e| DomainError::Storage(e.to_string()))?;
+        let json =
+            serde_json::to_string(settings).map_err(|e| DomainError::Storage(e.to_string()))?;
         self.lock()
-            .execute("INSERT OR REPLACE INTO kv (k, v) VALUES ('settings', ?1)", params![json])
+            .execute(
+                "INSERT OR REPLACE INTO kv (k, v) VALUES ('settings', ?1)",
+                params![json],
+            )
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -427,11 +700,19 @@ const DEFAULT_GOOGLE_CLIENT_SECRET: &str = match option_env!("CLIPFLOW_GOOGLE_CL
 fn default_output_dir() -> String {
     #[cfg(windows)]
     if let Ok(home) = std::env::var("USERPROFILE") {
-        return std::path::PathBuf::from(home).join("Downloads").join("ClipFlow").to_string_lossy().into_owned();
+        return std::path::PathBuf::from(home)
+            .join("Downloads")
+            .join("ClipFlow")
+            .to_string_lossy()
+            .into_owned();
     }
     #[cfg(not(windows))]
     if let Ok(home) = std::env::var("HOME") {
-        return std::path::PathBuf::from(home).join("Downloads").join("ClipFlow").to_string_lossy().into_owned();
+        return std::path::PathBuf::from(home)
+            .join("Downloads")
+            .join("ClipFlow")
+            .to_string_lossy()
+            .into_owned();
     }
     "ClipFlow-Output".into()
 }

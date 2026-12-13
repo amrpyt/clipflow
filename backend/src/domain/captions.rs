@@ -28,6 +28,10 @@ pub struct CaptionStyle {
     /// Optional sample caption text used in Template Studio preview.
     #[serde(default)]
     pub sample_text: String,
+    /// Source-media-relative subtitle cues in integer microseconds.
+    /// Empty by default for existing projects and templates.
+    #[serde(default)]
+    pub cues: Vec<CaptionCue>,
 }
 
 fn default_font_size() -> u32 {
@@ -63,7 +67,8 @@ impl Default for CaptionStyle {
             position_y: default_pos_y(),
             max_chars_per_line: default_max_chars(),
             rtl: default_rtl(),
-            sample_text: "معاينة الترجمة العربية التلقائية".into(),
+            sample_text: "معاينة شكل الترجمة".into(),
+            cues: Vec::new(),
         }
     }
 }
@@ -77,14 +82,37 @@ pub struct CaptionCue {
     pub text: String,
 }
 
+/// Validate persisted/imported subtitle cues before they reach FFmpeg or storage.
+pub fn validate_caption_cues(cues: &[CaptionCue]) -> Result<(), String> {
+    if cues.len() > 10_000 {
+        return Err("caption cue count exceeds 10,000".into());
+    }
+    for (index, cue) in cues.iter().enumerate() {
+        if cue.start_us < 0 || cue.end_us <= cue.start_us || cue.end_us > 86_400_000_000 {
+            return Err(format!("caption cue {} has invalid timing", index + 1));
+        }
+        if cue.text.trim().is_empty()
+            || cue.text.len() > 4096
+            || cue
+                .text
+                .chars()
+                .any(|c| c == '\0' || (c.is_control() && c != '\n' && c != '\r' && c != '\t'))
+        {
+            return Err(format!("caption cue {} has invalid text", index + 1));
+        }
+    }
+    Ok(())
+}
+
 /// Retime source-relative caption cues through an [`EditPlan`]'s retained speech intervals.
 ///
 /// Any portion of a cue falling inside removed silence or outside trim bounds is dropped;
 /// overlapping parts are mapped cleanly into contiguous output timeline timestamps.
-#[allow(dead_code)]
 pub fn retime_captions_for_edit_plan(cues: &[CaptionCue], plan: &EditPlan) -> Vec<CaptionCue> {
     let mut out = Vec::new();
-    for cue in cues {
+    let mut ordered: Vec<_> = cues.iter().collect();
+    ordered.sort_by_key(|cue| (cue.start_us, cue.end_us));
+    for cue in ordered {
         let text = cue.text.trim();
         if text.is_empty() || cue.end_us <= cue.start_us {
             continue;
@@ -203,7 +231,12 @@ fn hex_to_ass_color(hex: &str, alpha_0_to_1: f32) -> String {
 }
 
 /// Generate a libass-compatible `.ass` subtitle script with Arabic RTL directional marks and pill box.
-pub fn format_ass_subtitle(cues: &[CaptionCue], style: &CaptionStyle, canvas_w: u32, canvas_h: u32) -> String {
+pub fn format_ass_subtitle(
+    cues: &[CaptionCue],
+    style: &CaptionStyle,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> String {
     let font_size = style.font_size.clamp(16, 120);
     let primary = hex_to_ass_color(&style.text_color, 1.0);
     let back = hex_to_ass_color(&style.bg_color, style.bg_opacity);
@@ -227,7 +260,10 @@ pub fn format_ass_subtitle(cues: &[CaptionCue], style: &CaptionStyle, canvas_w: 
         let body = wrapped
             .into_iter()
             .map(|line| {
-                let escaped = line.replace('\\', "\\\\").replace('{', "(").replace('}', ")");
+                let escaped = line
+                    .replace('\\', "\\\\")
+                    .replace('{', "(")
+                    .replace('}', ")");
                 if style.rtl {
                     format!("\u{202B}{escaped}\u{202C}")
                 } else {

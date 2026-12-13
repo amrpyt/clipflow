@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CalendarClock,
   Check,
@@ -30,6 +30,8 @@ import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { VideoPreviewPlayer } from "../components/VideoPreviewPlayer";
 import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
 import { localizeError } from "../utils/errorLocalization";
+import { parsePublishTags } from "./discoverModel";
+import { singleFlight } from "../utils/singleFlight";
 
 interface Props {
   jobs: BulkJob[];
@@ -46,6 +48,7 @@ const STAGE_LABEL: Record<JobStage, { text: string; cls: string }> = {
   rendering: { text: "تجهيز ورندر GPU", cls: "bg-violet-100 text-violet-800" },
   ready: { text: "جاهز للنشر!", cls: "bg-emerald-100 text-emerald-800" },
   uploading: { text: "جاري الرفع ليوتيوب", cls: "bg-indigo-100 text-indigo-800" },
+  uploadUncertain: { text: "نتيجة الرفع غير مؤكدة", cls: "bg-amber-100 text-amber-800" },
   done: { text: "تم النشر ✓", cls: "bg-emerald-600 text-white" },
   failed: { text: "حصلت مشكلة", cls: "bg-rose-100 text-rose-800" },
   cancelled: { text: "ملغي", cls: "bg-slate-100 text-slate-500" },
@@ -70,6 +73,7 @@ function stepIndex(stage: JobStage): number {
       return 2;
     case "ready":
     case "uploading":
+    case "uploadUncertain":
     case "done":
       return 3;
     default:
@@ -78,6 +82,7 @@ function stepIndex(stage: JobStage): number {
 }
 
 export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnectYoutube, onRefresh }) => {
+  const publishOnceRef = useRef(singleFlight());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [publishTarget, setPublishTarget] = useState<BulkJob | null>(null);
   const [previewJob, setPreviewJob] = useState<BulkJob | null>(null);
@@ -197,6 +202,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
 
   async function handleDeleteJob(jobId: string) {
     if (busyJobId === jobId) return;
+    if (!window.confirm("حذف المهمة والملفات الناتجة منها؟ الملف الأصلي المحلي لن يُحذف.")) return;
     setBusyJobId(jobId);
     try {
       await api.deleteJob(jobId);
@@ -208,8 +214,26 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
     }
   }
 
+  async function handleResolveUpload(job: BulkJob, published: boolean) {
+    if (busyJobId === job.id) return;
+    const videoId = published ? window.prompt("بعد مراجعة استوديو يوتيوب، أدخل معرف الفيديو المنشور (11 حرفًا):")?.trim() : undefined;
+    if (published && !videoId) return;
+    if (!published && !window.confirm("هل راجعت القناة وتأكدت أن الفيديو لم يُنشر؟ إعادة الرفع قد تنشر نسخة مكررة إذا لم تتأكد.")) return;
+    setBusyJobId(job.id);
+    setError(null);
+    try {
+      await api.resolveUpload(job.id, videoId ? { videoId } : { confirmedNotUploaded: true });
+      onRefresh();
+    } catch (err) {
+      setError(localizeError(err instanceof Error ? err.message : "تعذر تأكيد نتيجة الرفع").friendly);
+    } finally {
+      setBusyJobId(null);
+    }
+  }
+
   async function handlePublishSubmit(e: React.FormEvent) {
     e.preventDefault();
+    await publishOnceRef.current(async () => {
     if (!publishTarget || publishing) return;
     const targetAccount = accounts.some((a) => a.id === accountId) ? accountId : accounts[0]?.id;
     if (!targetAccount) {
@@ -236,10 +260,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
         publishAt = dt.toISOString();
         effectivePrivacy = "private";
       }
-      const tags = tagsRaw
-        .split(/[,،\n]/)
-        .map((t) => t.trim())
-        .filter(Boolean);
+      const tags = parsePublishTags(tagsRaw);
 
       let thumbnailAssetId: string | null = null;
       if (thumbFile) {
@@ -268,6 +289,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
     } finally {
       setPublishing(false);
     }
+    });
   }
 
   async function handleGetPublishedTranscript(job: BulkJob) {
@@ -292,12 +314,12 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
   ).length;
   const readyCount = jobs.filter((j) => j.stage === "ready").length;
   const doneCount = jobs.filter((j) => j.stage === "done").length;
-  const failedCount = jobs.filter((j) => j.stage === "failed" || j.stage === "cancelled").length;
+  const failedCount = jobs.filter((j) => j.stage === "failed" || j.stage === "cancelled" || j.stage === "uploadUncertain").length;
   const filteredJobs = jobs.filter((j) => {
     if (filter === "active") return ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage);
     if (filter === "ready") return j.stage === "ready";
     if (filter === "done") return j.stage === "done";
-    if (filter === "failed") return j.stage === "failed" || j.stage === "cancelled";
+    if (filter === "failed") return j.stage === "failed" || j.stage === "cancelled" || j.stage === "uploadUncertain";
     return true;
   });
 
@@ -503,7 +525,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
 
                     <button
                       type="button"
-                      disabled={busyJobId === job.id}
+                      disabled={busyJobId === job.id || job.stage === "uploading" || job.stage === "uploadUncertain"}
                       onClick={() => handleDeleteJob(job.id)}
                       aria-label="حذف"
                       title="حذف المهمة"
@@ -597,9 +619,18 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                 )}
 
                 {/* Action Buttons when Ready / Published */}
-                {(job.stage === "ready" || job.stage === "done" || job.youtubeUrl) && (
+                {job.stage === "uploadUncertain" && (
+                  <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    <p>راجع الفيديوهات في استوديو يوتيوب بالحساب المقصود أولاً. لن يتم تكرار الرفع أو حذف الملف تلقائياً.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" disabled={busyJobId === job.id} onClick={() => handleResolveUpload(job, true)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-semibold">تم النشر — إدخال معرف الفيديو</button>
+                      <button type="button" disabled={busyJobId === job.id} onClick={() => handleResolveUpload(job, false)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-semibold">تأكدت أنه لم يُنشر</button>
+                    </div>
+                  </div>
+                )}
+                {(job.stage === "ready" || job.stage === "done" || job.stage === "uploadUncertain" || job.youtubeUrl) && (
                   <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                    {job.stage === "ready" && job.outputFilePath && (
+                    {(job.stage === "ready" || job.stage === "uploadUncertain" || job.stage === "done") && job.outputFilePath && (
                       <>
                         <button
                           type="button"
@@ -685,7 +716,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
       {/* Clean Publish Modal */}
       {publishTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-label="النشر على قناتك" className="w-full max-w-lg space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">النشر على قناتك</h3>
               <button
@@ -896,6 +927,9 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`معاينة: ${previewJob.title}`}
             className="w-full max-w-3xl space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -930,7 +964,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
       {/* Transcript Viewer Modal */}
       {transcriptModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-2xl space-y-3 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+          <div role="dialog" aria-modal="true" aria-label="نص الفيديو" className="w-full max-w-2xl space-y-3 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="truncate text-sm font-bold text-slate-900">{transcriptModal.title}</h3>
               <button

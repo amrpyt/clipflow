@@ -12,7 +12,11 @@ use crate::domain::template::{BackgroundSpec, SilenceConfig, VideoTemplate};
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum CanvasBackground {
     Solid { color: String },
     Image { asset_id: String },
@@ -21,7 +25,9 @@ pub enum CanvasBackground {
 
 impl Default for CanvasBackground {
     fn default() -> Self {
-        Self::Solid { color: "#101018".into() }
+        Self::Solid {
+            color: "#101018".into(),
+        }
     }
 }
 
@@ -168,7 +174,11 @@ pub struct AudioPolicy {
 
 impl Default for AudioPolicy {
     fn default() -> Self {
-        Self { normalize: true, gain_db: 0.0, mute: false }
+        Self {
+            normalize: true,
+            gain_db: 0.0,
+            mute: false,
+        }
     }
 }
 
@@ -257,6 +267,24 @@ impl CompositionDocument {
                 self.canvas.width, self.canvas.height
             )));
         }
+        match self.canvas.fps_mode.as_str() {
+            "source" => {}
+            "fixed" => {
+                let fps = self.canvas.fixed_fps.ok_or_else(|| {
+                    DomainError::InvalidInput("fixed fpsMode requires fixedFps".into())
+                })?;
+                if fps.num == 0
+                    || fps.den == 0
+                    || (fps.num as u64) < 10 * (fps.den as u64)
+                    || (fps.num as u64) > 120 * (fps.den as u64)
+                {
+                    return Err(DomainError::InvalidInput(
+                        "fixedFps must be a positive rational frame rate between 10 and 120".into(),
+                    ));
+                }
+            }
+            _ => return Err(DomainError::InvalidInput("unsupported fpsMode".into())),
+        }
         let mut source_count = 0usize;
         for layer in &self.layers {
             match layer {
@@ -276,10 +304,19 @@ impl CompositionDocument {
                         || (c.left + c.right) >= 0.95
                         || (c.top + c.bottom) >= 0.95
                     {
-                        return Err(DomainError::InvalidInput(format!("invalid crop bounds on layer {}", v.id)));
+                        return Err(DomainError::InvalidInput(format!(
+                            "invalid crop bounds on layer {}",
+                            v.id
+                        )));
                     }
-                    if !v.corner_radius.is_finite() || v.corner_radius < 0.0 || v.corner_radius > 0.5 {
-                        return Err(DomainError::InvalidInput(format!("invalid cornerRadius on layer {}", v.id)));
+                    if !v.corner_radius.is_finite()
+                        || v.corner_radius < 0.0
+                        || v.corner_radius > 0.5
+                    {
+                        return Err(DomainError::InvalidInput(format!(
+                            "invalid cornerRadius on layer {}",
+                            v.id
+                        )));
                     }
                 }
                 LayerSpec::Image(img) => {
@@ -297,6 +334,8 @@ impl CompositionDocument {
         if let CanvasBackground::Image { asset_id } = &self.canvas.background {
             validate_asset_id(asset_id)?;
         }
+        crate::domain::captions::validate_caption_cues(&self.captions.cues)
+            .map_err(DomainError::InvalidInput)?;
         Ok(())
     }
 
@@ -329,8 +368,12 @@ impl CompositionDocument {
 
         let background = match &v1.background {
             BackgroundSpec::SolidColor { hex } => CanvasBackground::Solid { color: hex.clone() },
-            BackgroundSpec::ImageAsset { asset_id } => CanvasBackground::Image { asset_id: asset_id.clone() },
-            BackgroundSpec::BlurredVideo { sigma } => CanvasBackground::BlurredSource { sigma: *sigma },
+            BackgroundSpec::ImageAsset { asset_id } => CanvasBackground::Image {
+                asset_id: asset_id.clone(),
+            },
+            BackgroundSpec::BlurredVideo { sigma } => {
+                CanvasBackground::BlurredSource { sigma: *sigma }
+            }
         };
 
         let mut layers = vec![LayerSpec::SourceVideo(SourceVideoLayer {
@@ -441,7 +484,10 @@ impl CompositionDocument {
     }
 
     /// Validate that every referenced asset ID exists in `asset_paths`.
-    pub fn verify_assets_present(&self, asset_paths: &HashMap<String, std::path::PathBuf>) -> AppResult<()> {
+    pub fn verify_assets_present(
+        &self,
+        asset_paths: &HashMap<String, std::path::PathBuf>,
+    ) -> AppResult<()> {
         for id in self.referenced_asset_ids() {
             match asset_paths.get(&id) {
                 Some(p) if p.exists() => {}
@@ -475,7 +521,9 @@ fn validate_transform(t: &LayerTransform, layer_id: &str) -> AppResult<()> {
         || !t.anchor_y.is_finite()
         || !t.rotation_deg.is_finite()
     {
-        return Err(DomainError::InvalidInput(format!("invalid transform on layer '{layer_id}'")));
+        return Err(DomainError::InvalidInput(format!(
+            "invalid transform on layer '{layer_id}'"
+        )));
     }
     Ok(())
 }
@@ -488,9 +536,13 @@ pub fn validate_asset_id(id: &str) -> AppResult<()> {
         || s.contains('\\')
         || s.contains("..")
         || s.contains(':')
-        || !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !s
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err(DomainError::InvalidInput(format!("invalid asset identifier '{id}'")));
+        return Err(DomainError::InvalidInput(format!(
+            "invalid asset identifier '{id}'"
+        )));
     }
     Ok(())
 }

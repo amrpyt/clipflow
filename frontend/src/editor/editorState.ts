@@ -9,9 +9,11 @@ import type {
   SourceVideoLayer,
 } from "../types";
 import { clamp, clampCrop } from "./geometry";
+import { validateImportedComposition } from "./validateComposition";
 
 const MAX_HISTORY = 60;
 const DRAFT_KEY_PREFIX = "clipflow_editor_draft_v2_";
+const LAST_SELECTION_KEY = "clipflow_editor_last_selected_v2";
 
 export function createDefaultComposition(name = "قالب جديد"): CompositionDocument {
   const sourceLayer: SourceVideoLayer = {
@@ -73,7 +75,8 @@ export function createDefaultComposition(name = "قالب جديد"): Compositio
       positionY: 0.84,
       maxCharsPerLine: 34,
       rtl: true,
-      sampleText: "معاينة الترجمة العربية التلقائية",
+      sampleText: "معاينة شكل الترجمة",
+      cues: [],
     },
     createdAt: "",
   };
@@ -91,7 +94,7 @@ export interface EditorState {
 
 export type EditorAction =
   | { type: "LOAD_DOC"; doc: CompositionDocument; dirty?: boolean }
-  | { type: "MARK_SAVED"; doc: CompositionDocument }
+  | { type: "MARK_SAVED"; doc: CompositionDocument; sourceDoc?: CompositionDocument }
   | { type: "SELECT_LAYER"; layerId: string | null }
   | { type: "SET_NAME"; name: string }
   | { type: "UPDATE_CANVAS"; patch: Partial<CanvasSpec> }
@@ -123,6 +126,17 @@ export function createInitialEditorState(doc: CompositionDocument): EditorState 
 function pushHistory(past: CompositionDocument[], snapshot: CompositionDocument): CompositionDocument[] {
   const next = [...past, snapshot];
   return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+}
+
+function recordEdit(state: EditorState, doc: CompositionDocument): EditorState {
+  if (state.doc === doc) return state;
+  return {
+    ...state,
+    doc,
+    past: state.interactionBase ? state.past : pushHistory(state.past, state.doc),
+    future: [],
+    dirty: true,
+  };
 }
 
 function applyLayerPatch(doc: CompositionDocument, layerId: string, patch: Partial<LayerSpec>): CompositionDocument {
@@ -159,52 +173,51 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         interactionBase: null,
       };
 
-    case "MARK_SAVED":
+    case "MARK_SAVED": {
+      if (action.sourceDoc && state.doc !== action.sourceDoc) {
+        // The user kept editing while the server saved an older revision.
+        if (state.doc.templateId !== action.sourceDoc.templateId) return state;
+        const adoptRevision = (doc: CompositionDocument): CompositionDocument =>
+          doc.templateId === action.sourceDoc!.templateId
+            ? {
+                ...doc,
+                templateId: action.doc.templateId,
+                revisionId: action.doc.revisionId,
+                createdAt: action.doc.createdAt,
+              }
+            : doc;
+        return {
+          ...state,
+          doc: adoptRevision(state.doc),
+          past: state.past.map(adoptRevision),
+          future: state.future.map(adoptRevision),
+          interactionBase: state.interactionBase ? adoptRevision(state.interactionBase) : null,
+          dirty: true,
+        };
+      }
       return {
         ...state,
         doc: action.doc,
         dirty: false,
         interactionBase: null,
       };
+    }
 
     case "SELECT_LAYER":
       return { ...state, selectedLayerId: action.layerId };
 
     case "SET_NAME":
-      return {
-        ...state,
-        doc: { ...state.doc, name: action.name },
-        past: pushHistory(state.past, state.doc),
-        future: [],
-        dirty: true,
-      };
+      return state.doc.name === action.name
+        ? state : recordEdit(state, { ...state.doc, name: action.name });
 
     case "UPDATE_CANVAS":
-      return {
-        ...state,
-        doc: { ...state.doc, canvas: { ...state.doc.canvas, ...action.patch } },
-        past: pushHistory(state.past, state.doc),
-        future: [],
-        dirty: true,
-      };
+      return recordEdit(state, { ...state.doc, canvas: { ...state.doc.canvas, ...action.patch } });
 
     case "UPDATE_AUDIO":
-      return {
-        ...state,
-        doc: { ...state.doc, audioPolicy: { ...state.doc.audioPolicy, ...action.patch } },
-        past: pushHistory(state.past, state.doc),
-        future: [],
-        dirty: true,
-      };
+      return recordEdit(state, { ...state.doc, audioPolicy: { ...state.doc.audioPolicy, ...action.patch } });
 
     case "UPDATE_SILENCE":
-      return {
-        ...state,
-        doc: { ...state.doc, silence: { ...state.doc.silence, ...action.patch } },
-        past: pushHistory(state.past, state.doc),
-        future: [],
-        dirty: true,
-      };
+      return recordEdit(state, { ...state.doc, silence: { ...state.doc.silence, ...action.patch } });
 
     case "UPDATE_CAPTIONS": {
       const current: CaptionStyle = state.doc.captions ?? {
@@ -216,15 +229,10 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         positionY: 0.84,
         maxCharsPerLine: 34,
         rtl: true,
-        sampleText: "معاينة الترجمة العربية التلقائية",
+        sampleText: "معاينة شكل الترجمة",
+        cues: [],
       };
-      return {
-        ...state,
-        doc: { ...state.doc, captions: { ...current, ...action.patch } },
-        past: pushHistory(state.past, state.doc),
-        future: [],
-        dirty: true,
-      };
+      return recordEdit(state, { ...state.doc, captions: { ...current, ...action.patch } });
     }
 
     case "BEGIN_INTERACTION":
@@ -251,14 +259,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
 
     case "UPDATE_LAYER": {
       const nextDoc = applyLayerPatch(state.doc, action.layerId, action.patch);
-      if (nextDoc === state.doc) return state;
-      return {
-        ...state,
-        doc: nextDoc,
-        past: pushHistory(state.past, state.doc),
-        future: [],
-        dirty: true,
-      };
+      return recordEdit(state, nextDoc);
     }
 
     case "ADD_IMAGE_LAYER": {
@@ -393,16 +394,66 @@ export function saveEditorDraft(doc: CompositionDocument): void {
   }
 }
 
+/** Persist unsaved edits after an async save without deleting the replacement draft. */
+export function persistSavedEditorDraft(
+  submittedDoc: CompositionDocument,
+  currentDoc: CompositionDocument,
+  savedDoc: CompositionDocument,
+): CompositionDocument | null {
+  if (submittedDoc.templateId !== currentDoc.templateId) return null;
+  if (submittedDoc !== currentDoc) {
+    const nextDraft: CompositionDocument = {
+      ...currentDoc,
+      templateId: savedDoc.templateId,
+      revisionId: savedDoc.revisionId,
+      createdAt: savedDoc.createdAt,
+    };
+    saveEditorDraft(nextDraft);
+    if (submittedDoc.templateId !== savedDoc.templateId) {
+      clearEditorDraft(submittedDoc.templateId || "new");
+    }
+    return nextDraft;
+  }
+  clearEditorDraft(submittedDoc.templateId || "new");
+  clearEditorDraft(savedDoc.templateId);
+  return null;
+}
+
 export function loadEditorDraft(templateId: string): CompositionDocument | null {
   try {
     const raw = localStorage.getItem(DRAFT_KEY_PREFIX + (templateId || "new"));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as CompositionDocument;
-    if (parsed?.schemaVersion === 2 && Array.isArray(parsed.layers)) return parsed;
-    return null;
+    const parsed = validateImportedComposition(JSON.parse(raw));
+    if ((parsed.templateId || "") !== (templateId === "new" ? "" : templateId)) return null;
+    return parsed;
   } catch {
     return null;
   }
+}
+
+export function rememberEditorSelection(templateId: string): void {
+  try {
+    localStorage.setItem(LAST_SELECTION_KEY, templateId || "new");
+  } catch {
+    // A blocked storage API must never prevent editing.
+  }
+}
+
+/** null means no remembered selection; "" is an explicitly selected new template. */
+export function getLastEditorSelection(): string | null {
+  try {
+    const saved = localStorage.getItem(LAST_SELECTION_KEY);
+    return saved === null ? null : saved === "new" ? "" : saved;
+  } catch {
+    return null;
+  }
+}
+
+export function selectInitialEditorDocument(compositions: CompositionDocument[]): CompositionDocument {
+  const preferred = getLastEditorSelection();
+  if (preferred === "") return createDefaultComposition("قالب جديد");
+  return compositions.find((doc) => doc.templateId === preferred)
+    ?? compositions[0] ?? createDefaultComposition("قالب قناتي");
 }
 
 export function clearEditorDraft(templateId: string): void {

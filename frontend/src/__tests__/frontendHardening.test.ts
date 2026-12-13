@@ -1,0 +1,209 @@
+import { describe, expect, spyOn, test } from "bun:test";
+import { api } from "../api";
+import { createDefaultComposition, createInitialEditorState, editorReducer, getLastEditorSelection, loadEditorDraft, persistSavedEditorDraft, rememberEditorSelection, selectInitialEditorDocument } from "../editor/editorState";
+import { validateImportedComposition } from "../editor/validateComposition";
+import { isCurrentAnalysis, parsePublishTags, resolveBoundTemplateId, validateClipRange } from "../pages/discoverModel";
+import { singleFlight } from "../utils/singleFlight";
+import { SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
+import { fmtClipTime } from "../types";
+
+describe("safe composition imports", () => {
+  test("accepts valid version 2 documents", () => {
+    const doc = createDefaultComposition("قالب");
+    expect(validateImportedComposition(doc)).toEqual(doc);
+  });
+
+  test("rejects incomplete and invalid documents before loading React", () => {
+    const doc = createDefaultComposition();
+    expect(() => validateImportedComposition({ schemaVersion: 2, layers: [] })).toThrow();
+    expect(() => validateImportedComposition({ ...doc, canvas: undefined })).toThrow();
+    expect(() => validateImportedComposition({ ...doc, layers: [] })).toThrow();
+    expect(() => validateImportedComposition({ ...doc, layers: [{ kind: "unsupported" }] })).toThrow();
+    expect(() => validateImportedComposition({ ...doc, layers: [{ ...doc.layers[0], opacity: 1.5 }] })).toThrow();
+  });
+});
+
+describe("editor drafts and grouped history", () => {
+  test("restores last selected template including a new unsaved one", () => {
+    const original = globalThis.localStorage;
+    const values = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } },
+    });
+    try {
+      const saved = { ...createDefaultComposition("موجود"), templateId: "saved", revisionId: "rev" };
+      rememberEditorSelection(saved.templateId);
+      expect(getLastEditorSelection()).toBe("saved");
+      expect(selectInitialEditorDocument([saved])).toEqual(saved);
+      rememberEditorSelection("");
+      expect(getLastEditorSelection()).toBe("");
+      expect(selectInitialEditorDocument([saved]).templateId).toBe("");
+    } finally {
+      if (original) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
+  test("combines repeated slider updates and naming in a single undo step", () => {
+    const initial = createInitialEditorState(createDefaultComposition("أصل"));
+    let state = editorReducer(initial, { type: "BEGIN_INTERACTION" });
+    state = editorReducer(state, { type: "SET_NAME", name: "ق" });
+    state = editorReducer(state, { type: "SET_NAME", name: "قالب" });
+    state = editorReducer(state, { type: "UPDATE_AUDIO", patch: { gainDb: 3 } });
+    state = editorReducer(state, { type: "COMMIT_INTERACTION" });
+    expect(state.past).toHaveLength(1);
+    state = editorReducer(state, { type: "UNDO" });
+    expect(state.doc.name).toBe("أصل");
+    expect(state.doc.audioPolicy.gainDb).toBe(0);
+  });
+
+  test("a slow save does not overwrite edits made while it was in flight", () => {
+    const source = createDefaultComposition("أول اسم");
+    let state = createInitialEditorState(source);
+    state = editorReducer(state, { type: "SET_NAME", name: "تعديل أحدث" });
+    const saved = { ...source, templateId: "saved-id", revisionId: "rev-1" };
+    state = editorReducer(state, { type: "MARK_SAVED", doc: saved, sourceDoc: source });
+    expect(state.doc.name).toBe("تعديل أحدث");
+    expect(state.doc.templateId).toBe("saved-id");
+    expect(state.dirty).toBe(true);
+  });
+
+  test("a save preserves the newer draft for the same saved template ID", () => {
+    const original = globalThis.localStorage;
+    const values = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => { values.set(key, value); },
+        removeItem: (key: string) => { values.delete(key); },
+      },
+    });
+    try {
+      const submitted = { ...createDefaultComposition("قديم"), templateId: "abc", revisionId: "rev1" };
+      const latest = { ...submitted, name: "جديد" };
+      const saved = { ...submitted, revisionId: "rev2" };
+      const nextDraft = persistSavedEditorDraft(submitted, latest, saved);
+      expect(nextDraft?.name).toBe("جديد");
+      expect(nextDraft?.revisionId).toBe("rev2");
+      expect(loadEditorDraft("abc")?.name).toBe("جديد");
+      const flushed = persistSavedEditorDraft(nextDraft!, nextDraft!, { ...nextDraft!, revisionId: "rev3" });
+      expect(flushed).toBeNull();
+      expect(loadEditorDraft("abc")).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
+  test("an old save never assigns its server revision to an unrelated newly opened template", () => {
+    const original = globalThis.localStorage;
+    const values = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => { values.set(key, value); },
+        removeItem: (key: string) => { values.delete(key); },
+      },
+    });
+    try {
+      const submitted = { ...createDefaultComposition("قديم"), templateId: "first", revisionId: "old" };
+      const other = { ...createDefaultComposition("مستقل"), templateId: "second", revisionId: "second-rev" };
+      const saved = { ...submitted, revisionId: "new" };
+      expect(persistSavedEditorDraft(submitted, other, saved)).toBeNull();
+      expect(loadEditorDraft("first")).toBeNull();
+      expect(loadEditorDraft("second")).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+});
+
+describe("discover card correctness", () => {
+  test("formats editable millisecond cuts without changing whole-second time displays", () => {
+    expect(fmtClipTime(0)).toBe("00:00");
+    expect(fmtClipTime(0.25)).toBe("00:00.25");
+    expect(fmtClipTime(62.075)).toBe("01:02.075");
+    expect(fmtClipTime(1.9999)).toBe("00:02");
+  });
+  test("channel IDs have priority; old title bindings remain readable", () => {
+    const account = { id: "account", channelId: "UC_123", channelTitle: "عنوان قديم" };
+    const docs = [{ ...createDefaultComposition(), templateId: "old" }, { ...createDefaultComposition(), templateId: "new" }];
+    const legacy = [{ channelKey: "عنوان قديم", templateId: "old", updatedAt: "" }];
+    expect(resolveBoundTemplateId(account, legacy, docs)).toBe("old");
+    expect(resolveBoundTemplateId(account, [...legacy, { channelKey: "UC_123", templateId: "new", updatedAt: "" }], docs)).toBe("new");
+    expect(resolveBoundTemplateId(account, [...legacy, { channelKey: "UC_123", templateId: "deleted", updatedAt: "" }], docs)).toBe("old");
+    expect(resolveBoundTemplateId(account, [], docs)).toBeNull();
+  });
+
+  test("stale metadata is rejected and short clips stay within duration", () => {
+    expect(isCurrentAnalysis("url A", "url B", "youtube")).toBe(false);
+    expect(isCurrentAnalysis(" url A ", "url A", "youtube")).toBe(true);
+    expect(isCurrentAnalysis("url A", "url A", "local")).toBe(false);
+    expect(validateClipRange(0, 8, 7)).toBe(false);
+    expect(validateClipRange(0, 7, 7)).toBe(true);
+    expect(parsePublishTags("one, اتنين،three\nfour")).toEqual(["one", "اتنين", "three", "four"]);
+  });
+});
+
+test("duplicate submit attempts share the first asynchronous action only", async () => {
+  const run = singleFlight();
+  let release!: () => void;
+  let count = 0;
+  const first = run(async () => {
+    count++;
+    await new Promise<void>((resolve) => { release = resolve; });
+    return 10;
+  });
+  const duplicate = await run(async () => { count++; return 20; });
+  expect(duplicate).toBeUndefined();
+  expect(count).toBe(1);
+  release();
+  expect(await first).toBe(10);
+  expect(await run(async () => ++count)).toBe(2);
+});
+
+test("all screens share identical automatic, fast, and disabled silence policies", () => {
+  expect(SILENCE_PRESET_CONFIGS.auto.thresholdDb).toBe(-32);
+  expect(SILENCE_PRESET_CONFIGS.fast.minClip).toBe(0.08);
+  expect(SILENCE_PRESET_CONFIGS.off.enabled).toBe(false);
+  expect(SILENCE_PRESET_CONFIGS.off.thresholdDb).toBe(SILENCE_PRESET_CONFIGS.auto.thresholdDb);
+});
+
+test("multipart uploads retain the original text error without forcing JSON content type", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(new Response("رفض الملف", { status: 413 }));
+  try {
+    await expect(api.uploadCookies(new File(["test"], "cookies.txt"))).rejects.toThrow("رفض الملف");
+    const init = fetchSpy.mock.calls[0][1]!;
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).has("Content-Type")).toBe(false);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test("composition preview surfaces a plain-text backend error", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(new Response("FFmpeg probe failed", { status: 502 }));
+  try {
+    await expect(api.previewComposition(createDefaultComposition())).rejects.toThrow("FFmpeg probe failed");
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test("bulk API carries stable request ID and explicit no-template intent", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]", { headers: { "Content-Type": "application/json" } }));
+  try {
+    await api.enqueueBulk([
+      { url: "https://youtube.com/watch?v=123", title: "اختبار", startSec: 0, endSec: 0, templateId: null, forceNeutral: true },
+    ], "mp41080", null, null, "client-id-123");
+    const body = JSON.parse(String(fetchSpy.mock.calls[0][1]?.body));
+    expect(body.requestId).toBe("client-id-123");
+    expect(body.clips[0].forceNeutral).toBe(true);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});

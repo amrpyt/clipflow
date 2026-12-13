@@ -1,19 +1,19 @@
 //! Single-pass FFmpeg compositor with hardware-encoder probing and anti-aliased rounded-corner masks.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::adapters::process::{self, BoundedCommand};
 use async_trait::async_trait;
 use image::{GrayImage, Luma};
+use std::time::Duration;
 
 use crate::adapters::tool_locator::{ToolPaths, bg_command, find_tool};
+use crate::domain::edit_plan::RationalFps;
 use crate::domain::error::{AppResult, DomainError};
-#[cfg(test)]
-use crate::domain::template::BackgroundSpec;
 use crate::domain::template::VideoTemplate;
 use crate::ports::compositor::{HwEncoder, RenderRequest, VideoCompositorPort};
 use crate::ports::silence::KeptSegment;
@@ -47,7 +47,9 @@ impl FfmpegCompositor {
             .ffmpeg
             .clone()
             .or_else(|| find_tool("ffmpeg"))
-            .ok_or_else(|| DomainError::Tool("ffmpeg.exe not found yet — wait for first-run setup".into()))
+            .ok_or_else(|| {
+                DomainError::Tool("ffmpeg.exe not found yet — wait for first-run setup".into())
+            })
     }
 
     /// Lazily probe GPU encoder once `ffmpeg.exe` becomes available (e.g., right after first-run auto-bootstrap).
@@ -86,7 +88,7 @@ fn probe_best_encoder(ffmpeg: &Path) -> HwEncoder {
                 "null",
                 "-",
             ])
-            .output()
+            .bounded_output(60)
             .is_ok_and(|o| o.status.success());
         if ok {
             return enc;
@@ -96,7 +98,12 @@ fn probe_best_encoder(ffmpeg: &Path) -> HwEncoder {
 }
 
 /// Generate a crisp anti-aliased rounded-rectangle grayscale mask PNG (`255` inside, `0` outside).
-pub fn generate_rounded_mask_png(width: u32, height: u32, radius_px: u32, out_path: &Path) -> AppResult<()> {
+pub fn generate_rounded_mask_png(
+    width: u32,
+    height: u32,
+    radius_px: u32,
+    out_path: &Path,
+) -> AppResult<()> {
     let w = width.max(2);
     let h = height.max(2);
     let r = (radius_px as f32).min((w.min(h) as f32) / 2.0);
@@ -142,7 +149,7 @@ pub struct ExtraInput {
     pub path: PathBuf,
     pub loop_video: bool,
     pub is_concat_demuxer: bool,
-    pub framerate: Option<f64>,
+    pub framerate: Option<RationalFps>,
 }
 
 pub struct BuiltFiltergraph {
@@ -154,20 +161,28 @@ pub struct BuiltFiltergraph {
 }
 
 /// Parse an ffprobe FPS fraction such as `"60/1"` or `"30000/1001"`.
-pub fn parse_fps_fraction(raw: &str) -> Option<f64> {
+pub fn parse_fps_fraction(raw: &str) -> Option<RationalFps> {
     let s = raw.trim();
-    if let Some((n, d)) = s.split_once('/') {
-        let num = n.trim().parse::<f64>().ok()?;
-        let den = d.trim().parse::<f64>().ok()?;
-        if num > 0.0 && den > 0.0 {
-            return Some((num / den).clamp(10.0, 120.0));
+    let (num, den) = if let Some((n, d)) = s.split_once('/') {
+        (n.trim().parse::<u32>().ok()?, d.trim().parse::<u32>().ok()?)
+    } else {
+        let fps = s.parse::<f64>().ok()?;
+        if !fps.is_finite() || fps <= 0.0 {
+            return None;
         }
-    } else if let Ok(v) = s.parse::<f64>()
-        && v > 0.0
-    {
-        return Some(v.clamp(10.0, 120.0));
+        ((fps.clamp(10.0, 120.0) * 1000.0).round() as u32, 1000)
+    };
+    if num == 0 || den == 0 {
+        return None;
     }
-    None
+    let fps = num as f64 / den as f64;
+    Some(if fps < 10.0 {
+        RationalFps { num: 10, den: 1 }
+    } else if fps > 120.0 {
+        RationalFps { num: 120, den: 1 }
+    } else {
+        RationalFps { num, den }
+    })
 }
 
 /// Build an FFmpeg `concat` demuxer manifest using `inpoint`/`outpoint` for O(1) constant-RAM audio cutting.
@@ -180,191 +195,14 @@ pub fn build_concat_audio_manifest(input_video: &Path, segs: &[KeptSegment]) -> 
     for s in segs {
         let start = s.start_sec.max(0.0);
         let end = s.end_sec.max(start + 0.01);
-        out.push_str(&format!("file '{escaped}'\ninpoint {start:.6}\noutpoint {end:.6}\n"));
+        out.push_str(&format!(
+            "file '{escaped}'\ninpoint {start:.6}\noutpoint {end:.6}\n"
+        ));
     }
     out
 }
 
-/// Build the legacy v1 FFmpeg filtergraph script (kept for unit-test parity; production uses `compile_render_plan`).
-#[cfg(test)]
-pub fn build_filtergraph(
-    template: &VideoTemplate,
-    asset_paths: &HashMap<String, PathBuf>,
-    kept_segments: Option<&[KeptSegment]>,
-    is_still_preview: bool,
-    source_fps: f64,
-    audio_concat_manifest: Option<PathBuf>,
-) -> AppResult<BuiltFiltergraph> {
-    let fps = source_fps.clamp(10.0, 120.0);
-    let cw = (template.frame.canvas_width.max(320) / 2) * 2;
-    let ch = (template.frame.canvas_height.max(180) / 2) * 2;
-    let scale_pct = template.frame.scale_pct.clamp(50.0, 100.0) / 100.0;
-    let vw = (((cw as f32 * scale_pct).round() as u32).max(64) / 2) * 2;
-    let vh = (((ch as f32 * scale_pct).round() as u32).max(64) / 2) * 2;
-
-    let mut extra_inputs: Vec<ExtraInput> = Vec::new();
-    let mut temp_files: Vec<PathBuf> = Vec::new();
-    let mut filters: Vec<String> = Vec::new();
-
-    // 1. Optional silence-cut on input 0 (video via O(1) `select`, audio via O(1) `concat` demuxer manifest).
-    let (v_src, raw_audio_spec) = if !is_still_preview
-        && let Some(segs) = kept_segments
-        && !segs.is_empty()
-    {
-        let expr = segs
-            .iter()
-            .map(|s| format!("between(t,{:.4},{:.4})", s.start_sec.max(0.0), s.end_sec.max(s.start_sec + 0.01)))
-            .collect::<Vec<_>>()
-            .join("+");
-        filters.push(format!("[0:v]select='{expr}',setpts=N/FRAME_RATE/TB[v_cut]"));
-
-        let audio_src = if let Some(manifest_path) = audio_concat_manifest {
-            let a_idx = extra_inputs.len() + 1;
-            extra_inputs.push(ExtraInput {
-                path: manifest_path.clone(),
-                loop_video: false,
-                is_concat_demuxer: true,
-                framerate: None,
-            });
-            temp_files.push(manifest_path);
-            format!("[{a_idx}:a]")
-        } else {
-            "[0:a]".to_string()
-        };
-        ("[v_cut]".to_string(), Some(audio_src))
-    } else if is_still_preview {
-        ("[0:v]".to_string(), None)
-    } else {
-        ("[0:v]".to_string(), Some("[0:a]".to_string()))
-    };
-
-    // Optional pro voice leveling (`dynaudnorm`) for call-in / debate clips.
-    let audio_out_label = if let Some(a_in) = raw_audio_spec {
-        if template.normalize_audio {
-            filters.push(format!("{a_in}dynaudnorm=f=150:g=15:p=0.95[a_out]"));
-            Some("[a_out]".to_string())
-        } else if a_in == "[0:a]" {
-            Some("0:a?".to_string())
-        } else {
-            filters.push(format!("{a_in}asetpts=PTS-STARTPTS[a_out]"));
-            Some("[a_out]".to_string())
-        }
-    } else {
-        None
-    };
-
-    // Split v_src if blurred video background is selected.
-    let v_for_fg = if matches!(template.background, BackgroundSpec::BlurredVideo { .. }) {
-        filters.push(format!("{v_src}split=2[v_fg_in][v_bg_in]"));
-        "[v_fg_in]"
-    } else {
-        v_src.as_str()
-    };
-
-    // 2. Scale foreground video to fit inside vw x vh and pad/crop cleanly to vw x vh.
-    filters.push(format!(
-        "{v_for_fg}scale={vw}:{vh}:force_original_aspect_ratio=decrease,pad={vw}:{vh}:(ow-iw)/2:(oh-ih)/2:black,format=rgba[v_scaled]"
-    ));
-
-    // 3. Apply rounded corners alpha mask if radius > 0.
-    let fg_label = if template.frame.corner_radius_px > 0 {
-        let mask_path = std::env::temp_dir().join(format!("clipflow-mask-{}.png", uuid::Uuid::new_v4()));
-        generate_rounded_mask_png(vw, vh, template.frame.corner_radius_px, &mask_path)?;
-        let mask_idx = extra_inputs.len() + 1;
-        extra_inputs.push(ExtraInput {
-            path: mask_path.clone(),
-            loop_video: false,
-            is_concat_demuxer: false,
-            framerate: None,
-        });
-        temp_files.push(mask_path);
-        filters.push(format!("[{mask_idx}:v]format=gray[v_mask]"));
-        filters.push("[v_scaled][v_mask]alphamerge[v_round]".to_string());
-        "[v_round]"
-    } else {
-        "[v_scaled]"
-    };
-
-    // 4. Build background canvas (cw x ch) matching real source FPS.
-    match &template.background {
-        BackgroundSpec::SolidColor { hex } => {
-            let safe_hex = sanitize_hex_color(hex);
-            filters.push(format!("color=c=0x{safe_hex}:s={cw}x{ch}:r={fps:.2},format=rgba[bg]"));
-        }
-        BackgroundSpec::BlurredVideo { sigma } => {
-            let s = sigma.clamp(2.0, 60.0);
-            filters.push(format!(
-                "[v_bg_in]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},gblur=sigma={s:.1},format=rgba[bg]"
-            ));
-        }
-        BackgroundSpec::ImageAsset { asset_id } => {
-            if let Some(bg_path) = asset_paths.get(asset_id) {
-                let idx = extra_inputs.len() + 1;
-                extra_inputs.push(ExtraInput {
-                    path: bg_path.clone(),
-                    loop_video: !is_still_preview,
-                    is_concat_demuxer: false,
-                    framerate: (!is_still_preview).then_some(fps),
-                });
-                filters.push(format!(
-                    "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},format=rgba[bg]"
-                ));
-            } else {
-                filters.push(format!("color=c=0x0f0f14:s={cw}x{ch}:r={fps:.2},format=rgba[bg]"));
-            }
-        }
-    }
-
-    // 5. Center foreground video over background.
-    let ox = (cw - vw) / 2;
-    let oy = (ch - vh) / 2;
-    let shortest = if is_still_preview { "" } else { ":shortest=1" };
-    filters.push(format!("[bg]{fg_label}overlay={ox}:{oy}{shortest}[comp0]"));
-
-    // 6. Overlay all configured PNG logos.
-    let mut cur = "[comp0]".to_string();
-    for (i, logo) in template.logos.iter().enumerate() {
-        let Some(logo_path) = asset_paths.get(&logo.asset_id) else { continue };
-        let idx = extra_inputs.len() + 1;
-        extra_inputs.push(ExtraInput {
-            path: logo_path.clone(),
-            loop_video: false,
-            is_concat_demuxer: false,
-            framerate: None,
-        });
-        let lw = ((cw as f32 * logo.width_pct.clamp(2.0, 60.0) / 100.0).round() as u32).max(16);
-        let lx = ((cw as f32 * logo.x_pct.clamp(0.0, 100.0) / 100.0).round() as i32).max(0);
-        let ly = ((ch as f32 * logo.y_pct.clamp(0.0, 100.0) / 100.0).round() as i32).max(0);
-        let alpha = logo.opacity.clamp(0.05, 1.0);
-        let scaled_lbl = format!("[logo_{i}]");
-        let next_lbl = format!("[comp_{}]", i + 1);
-        filters.push(format!(
-            "[{idx}:v]scale={lw}:-1,format=rgba,colorchannelmixer=aa={alpha:.2}{scaled_lbl}"
-        ));
-        filters.push(format!("{cur}{scaled_lbl}overlay={lx}:{ly}{next_lbl}"));
-        cur = next_lbl;
-    }
-
-    // Final yuv420p conversion for universal YouTube/player compatibility.
-    let final_lbl = "[v_out]".to_string();
-    filters.push(format!("{cur}format=yuv420p{final_lbl}"));
-
-    Ok(BuiltFiltergraph {
-        extra_inputs,
-        script: filters.join(";\n"),
-        video_out_label: final_lbl,
-        audio_out_label,
-        temp_files,
-    })
-}
-
-#[cfg(test)]
-fn sanitize_hex_color(raw: &str) -> String {
-    let hex: String = raw.trim().trim_start_matches('#').chars().filter(|c| c.is_ascii_hexdigit()).take(6).collect();
-    if hex.len() == 6 { hex } else { "0f0f14".into() }
-}
-
-fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<f64> {
+fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<RationalFps> {
     let out = bg_command(ffprobe)
         .args([
             "-v",
@@ -377,7 +215,7 @@ fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<f64> {
             "default=noprint_wrappers=1:nokey=1",
         ])
         .arg(input)
-        .output()
+        .bounded_output(60)
         .ok()?;
     parse_fps_fraction(&String::from_utf8_lossy(&out.stdout))
 }
@@ -395,14 +233,14 @@ fn probe_has_audio(ffprobe: &Path, input: &Path) -> bool {
             "csv=p=0",
         ])
         .arg(input)
-        .output()
+        .bounded_output(60)
     else {
         return true;
     };
     !String::from_utf8_lossy(&out.stdout).trim().is_empty()
 }
 
-struct TempFilesGuard(Vec<PathBuf>);
+pub(super) struct TempFilesGuard(pub Vec<PathBuf>);
 impl Drop for TempFilesGuard {
     fn drop(&mut self) {
         for p in &self.0 {
@@ -418,20 +256,29 @@ fn run_ffmpeg_encode(
     output_video: &Path,
     script_path: &Path,
     built: &BuiltFiltergraph,
-    source_fps: f64,
+    source_fps: RationalFps,
     encoder: HwEncoder,
     expected_secs: f64,
     cancel: &Arc<AtomicBool>,
     on_progress: &(dyn Fn(f32, String) + Send + Sync),
 ) -> Result<(), (bool, String)> {
     let mut cmd = bg_command(ffmpeg);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "warning", "-progress", "pipe:1", "-i"])
-        .arg(input_video);
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-progress",
+        "pipe:1",
+        "-i",
+    ])
+    .arg(input_video);
     for inp in &built.extra_inputs {
         if inp.is_concat_demuxer {
             cmd.args(["-f", "concat", "-safe", "0"]);
         } else if inp.loop_video {
-            let fr = format!("{:.2}", inp.framerate.unwrap_or(source_fps));
+            let rate = inp.framerate.unwrap_or(source_fps);
+            let fr = format!("{}/{}", rate.num, rate.den);
             cmd.args(["-loop", "1", "-framerate", &fr]);
         }
         cmd.arg("-i").arg(&inp.path);
@@ -445,13 +292,31 @@ fn run_ffmpeg_encode(
 
     match encoder {
         HwEncoder::Nvenc => {
-            cmd.args(["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-b:v", "0"]);
+            cmd.args([
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p4",
+                "-cq",
+                "22",
+                "-b:v",
+                "0",
+            ]);
         }
         HwEncoder::Qsv => {
-            cmd.args(["-c:v", "h264_qsv", "-global_quality", "23", "-preset", "veryfast"]);
+            cmd.args([
+                "-c:v",
+                "h264_qsv",
+                "-global_quality",
+                "23",
+                "-preset",
+                "veryfast",
+            ]);
         }
         HwEncoder::Amf => {
-            cmd.args(["-c:v", "h264_amf", "-quality", "speed", "-qp_i", "22", "-qp_p", "22"]);
+            cmd.args([
+                "-c:v", "h264_amf", "-quality", "speed", "-qp_i", "22", "-qp_p", "22",
+            ]);
         }
         HwEncoder::CpuX264 => {
             cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]);
@@ -460,57 +325,52 @@ fn run_ffmpeg_encode(
     if built.audio_out_label.is_some() {
         cmd.args(["-c:a", "aac", "-b:a", "192k"]);
     }
-    cmd.args(["-movflags", "+faststart"])
-        .arg(output_video)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| (false, format!("ffmpeg render spawn failed: {e}")))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let err_handle = stderr.map(|se| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            for line in BufReader::new(se).lines().map_while(Result::ok) {
-                if !line.trim().is_empty() {
-                    buf.push(line);
-                }
-            }
-            buf
-        })
-    });
-
-    if let Some(so) = stdout {
-        for line in BufReader::new(so).lines().map_while(Result::ok) {
-            if cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                break;
-            }
-            if let Some(us_str) = line.strip_prefix("out_time_us=")
-                && let Ok(us) = us_str.trim().parse::<f64>()
-            {
-                let cur_s = us / 1_000_000.0;
-                let pct = if expected_secs > 0.5 {
-                    (cur_s / expected_secs).clamp(0.0, 0.99) as f32
-                } else {
-                    0.5
-                };
-                on_progress(pct, format!("جاري الرندر ({}) {:.1}s…", encoder.label(), cur_s));
-            }
-        }
+    if expected_secs > 0.0 {
+        cmd.args(["-t", &format!("{expected_secs:.6}")]);
     }
-
-    let status = child.wait().map_err(|e| (false, e.to_string()))?;
-    let err_lines = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    cmd.args(["-movflags", "+faststart"]).arg(output_video);
+    let mut last_error = String::new();
+    let mut progress = |stderr: bool, line: &str| {
+        if stderr {
+            if !line.trim().is_empty() {
+                last_error = line.to_owned();
+            }
+        } else if let Some(us_str) = line.strip_prefix("out_time_us=")
+            && let Ok(us) = us_str.trim().parse::<f64>()
+        {
+            let cur_s = us / 1_000_000.0;
+            let pct = if expected_secs > 0.5 {
+                (cur_s / expected_secs).clamp(0.0, 0.99) as f32
+            } else {
+                0.5
+            };
+            on_progress(
+                pct,
+                format!("جاري الرندر ({}) {:.1}s…", encoder.label(), cur_s),
+            );
+        }
+    };
+    let result = process::capture(
+        &mut cmd,
+        Duration::from_secs(6 * 3600),
+        Some(cancel),
+        64 * 1024 * 1024,
+        Some(&mut progress),
+    );
     if cancel.load(Ordering::Relaxed) {
         let _ = std::fs::remove_file(output_video);
         return Err((true, "Cancelled by user".into()));
     }
-    if !status.success() {
-        let msg = err_lines.last().cloned().unwrap_or_else(|| "ffmpeg render failed".into());
-        return Err((false, msg));
+    let result = result.map_err(|e| (e.kind() == std::io::ErrorKind::TimedOut, e.to_string()))?;
+    if !result.status.success() {
+        return Err((
+            false,
+            if last_error.is_empty() {
+                "ffmpeg render failed".into()
+            } else {
+                last_error
+            },
+        ));
     }
     Ok(())
 }
@@ -528,7 +388,8 @@ impl VideoCompositorPort for FfmpegCompositor {
         asset_paths: &HashMap<String, PathBuf>,
     ) -> AppResult<Vec<u8>> {
         let doc = crate::domain::composition::CompositionDocument::from_v1(template);
-        self.render_composition_preview(frame_png_path, &doc, asset_paths).await
+        self.render_composition_preview(frame_png_path, &doc, asset_paths)
+            .await
     }
 
     async fn render_composition_preview(
@@ -543,29 +404,50 @@ impl VideoCompositorPort for FfmpegCompositor {
         let assets = asset_paths.clone();
 
         tokio::task::spawn_blocking(move || {
+            let work = crate::adapters::workspace::managed_tempdir(".tmp-preview-")?;
             let probe = crate::adapters::render_plan::SourceProbe::default();
-            let built =
-                crate::adapters::render_plan::compile_render_plan(&doc, &probe, None, &assets, true, None)?;
-            let script_path = std::env::temp_dir().join(format!("clipflow-prev-{}.ffscript", uuid::Uuid::new_v4()));
+            let built = crate::adapters::render_plan::compile_render_plan(
+                &doc,
+                &probe,
+                None,
+                &assets,
+                true,
+                None,
+                work.path(),
+            )?;
+            let script_path = work.path().join("preview.ffscript");
+            let mut paths = built.temp_files.clone();
+            paths.push(script_path.clone());
+            let _cleanup = TempFilesGuard(paths);
             std::fs::write(&script_path, &built.script)?;
 
             let mut cmd = bg_command(&ffmpeg);
-            cmd.args(["-hide_banner", "-loglevel", "error", "-i"]).arg(&frame_path);
+            cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+                .arg(&frame_path);
             for inp in &built.extra_inputs {
                 cmd.arg("-i").arg(&inp.path);
             }
-            cmd.arg("-filter_complex_script")
-                .arg(&script_path)
-                .args(["-map", &built.video_out_label, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"]);
+            cmd.arg("-filter_complex_script").arg(&script_path).args([
+                "-map",
+                &built.video_out_label,
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "-",
+            ]);
 
-            let out = cmd.output().map_err(|e| DomainError::Tool(format!("ffmpeg preview failed: {e}")))?;
-            let _ = std::fs::remove_file(&script_path);
-            for f in &built.temp_files {
-                let _ = std::fs::remove_file(f);
-            }
+            let out = cmd
+                .bounded_output(60)
+                .map_err(|e| DomainError::Tool(format!("ffmpeg preview failed: {e}")))?;
             if !out.status.success() || out.stdout.is_empty() {
                 let err = String::from_utf8_lossy(&out.stderr);
-                return Err(DomainError::Tool(format!("preview render failed: {}", err.trim())));
+                return Err(DomainError::Tool(format!(
+                    "preview render failed: {}",
+                    err.trim()
+                )));
             }
             Ok(out.stdout)
         })
@@ -585,33 +467,59 @@ impl VideoCompositorPort for FfmpegCompositor {
         let encoder_cache = Arc::clone(&self.encoder);
 
         tokio::task::spawn_blocking(move || {
-            if let Some(parent) = req.output_video.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            // Cues are authored against the original source timeline. HLS downloads
+            // may begin at a non-zero media origin; move them into the acquired file's
+            // local timeline before the EditPlan maps them onto the rendered timeline.
+            let caption_origin_us = req
+                .edit_plan
+                .as_ref()
+                .map(|plan| plan.media_origin_us)
+                .unwrap_or(0);
+            let output_parent = req.output_video.parent().ok_or_else(|| {
+                DomainError::InvalidInput("render output must have a parent directory".into())
+            })?;
+            std::fs::create_dir_all(output_parent)?;
 
-            let doc = if let Some(c) = req.composition {
+            let mut doc = if let Some(c) = req.composition {
                 c
             } else if let Some(t) = req.template {
                 crate::domain::composition::CompositionDocument::from_v1(&t)
             } else {
                 crate::domain::composition::CompositionDocument::neutral()
             };
+            if caption_origin_us != 0 {
+                doc.captions
+                    .cues
+                    .retain(|cue| cue.end_us > caption_origin_us);
+                for cue in &mut doc.captions.cues {
+                    cue.start_us = cue.start_us.saturating_sub(caption_origin_us).max(0);
+                    cue.end_us = cue.end_us.saturating_sub(caption_origin_us);
+                }
+            }
+            doc.validate()?;
+            doc.verify_assets_present(&req.asset_paths)?;
+            let work = tempfile::Builder::new()
+                .prefix("clipflow-render-")
+                .tempdir_in(output_parent)?;
+            let partial_output = tempfile::Builder::new()
+                .prefix(".clipflow-render-")
+                .suffix(".mp4")
+                .tempfile_in(output_parent)?
+                .into_temp_path();
 
             // Detect real source FPS & audio presence via ffprobe so silent/video-only files never crash.
             let raw_fps = ffprobe
                 .as_deref()
                 .and_then(|fp| probe_video_fps(fp, &req.input_video))
-                .unwrap_or(30.0);
+                .unwrap_or_default();
             let has_audio = ffprobe
                 .as_deref()
                 .map(|fp| probe_has_audio(fp, &req.input_video))
                 .unwrap_or(true);
-            let source_fps = raw_fps.round().clamp(24.0, 60.0);
+            let output_rate = if doc.canvas.fps_mode == "fixed" { doc.canvas.fixed_fps.unwrap_or(raw_fps) } else { raw_fps };
+            let source_fps = output_rate.as_f64();
             let probe = crate::adapters::render_plan::SourceProbe {
-                fps: crate::domain::edit_plan::RationalFps {
-                    num: source_fps as u32,
-                    den: 1,
-                },
+                fps: raw_fps,
                 has_audio,
             };
 
@@ -650,20 +558,18 @@ impl VideoCompositorPort for FfmpegCompositor {
                 .unwrap_or(0.0);
 
             // Extract uncompressed PCM WAV before audio concat ONLY when the video has audio.
-            let mut extra_temp_wav: Option<PathBuf> = None;
-            let audio_manifest = if has_audio
+            let audio_manifest = if has_audio && !doc.audio_policy.mute
                 && let Some(segs) = effective_kept.as_deref()
                 && !segs.is_empty()
             {
                 let max_end_sec = segs.iter().map(|s| s.end_sec).fold(0.0f64, f64::max);
-                let wav_path = std::env::temp_dir().join(format!("clipflow-pcm-{}.wav", uuid::Uuid::new_v4()));
+                let wav_path = work.path().join("audio.wav");
                 let mut wav_cmd = bg_command(&ffmpeg);
                 wav_cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"]).arg(&req.input_video);
                 if max_end_sec > 0.5 {
                     wav_cmd.args(["-t", &format!("{:.3}", max_end_sec + 1.0)]);
                 }
-                let wav_ok = wav_cmd
-                    .args([
+                wav_cmd.args([
                         "-vn",
                         "-af",
                         "aresample=async=1:first_pts=0",
@@ -674,19 +580,18 @@ impl VideoCompositorPort for FfmpegCompositor {
                         "-c:a",
                         "pcm_s16le",
                     ])
-                    .arg(&wav_path)
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                let audio_src_path = if wav_ok && wav_path.is_file() {
-                    extra_temp_wav = Some(wav_path.clone());
-                    wav_path
-                } else {
+                    .arg(&wav_path);
+                let wav_ok = process::output(&mut wav_cmd, Duration::from_secs(3600), Some(&cancel), 1024 * 1024)
+                    .map(|s| s.status.success()).unwrap_or(false);
+                if cancel.load(Ordering::Relaxed) {
                     let _ = std::fs::remove_file(&wav_path);
-                    req.input_video.clone()
-                };
-                let p = std::env::temp_dir().join(format!("clipflow-aconcat-{}.txt", uuid::Uuid::new_v4()));
-                std::fs::write(&p, build_concat_audio_manifest(&audio_src_path, segs))?;
+                    return Err(DomainError::Tool("Cancelled by user".into()));
+                }
+                if !wav_ok || !wav_path.is_file() {
+                    return Err(DomainError::Tool("PCM extraction failed; refusing inaccurate compressed audio cuts".into()));
+                }
+                let p = work.path().join("audio.txt");
+                std::fs::write(&p, build_concat_audio_manifest(&wav_path, segs))?;
                 Some(p)
             } else {
                 None
@@ -705,31 +610,26 @@ impl VideoCompositorPort for FfmpegCompositor {
                     .collect(),
             });
 
-            let mut built = crate::adapters::render_plan::compile_render_plan(
+            let built = crate::adapters::render_plan::compile_render_plan(
                 &doc,
                 &probe,
                 effective_plan.as_ref(),
                 &req.asset_paths,
                 false,
                 audio_manifest,
+                work.path(),
             )?;
-            if let Some(wav) = extra_temp_wav {
-                built.temp_files.push(wav);
-            }
-            let script_path = std::env::temp_dir().join(format!("clipflow-render-{}.ffscript", uuid::Uuid::new_v4()));
+            let _cleanup_guard = TempFilesGuard(built.temp_files.clone());
+            let script_path = work.path().join("render.ffscript");
             std::fs::write(&script_path, &built.script)?;
-
-            let mut cleanup_paths = built.temp_files.clone();
-            cleanup_paths.push(script_path.clone());
-            let _cleanup_guard = TempFilesGuard(cleanup_paths);
 
             match run_ffmpeg_encode(
                 &ffmpeg,
                 &req.input_video,
-                &req.output_video,
+                &partial_output,
                 &script_path,
                 &built,
-                source_fps,
+                output_rate,
                 encoder,
                 expected_secs,
                 &cancel,
@@ -749,10 +649,10 @@ impl VideoCompositorPort for FfmpegCompositor {
                     run_ffmpeg_encode(
                         &ffmpeg,
                         &req.input_video,
-                        &req.output_video,
+                        &partial_output,
                         &script_path,
                         &built,
-                        source_fps,
+                        output_rate,
                         HwEncoder::CpuX264,
                         expected_secs,
                         &cancel,
@@ -763,6 +663,14 @@ impl VideoCompositorPort for FfmpegCompositor {
                 Err((false, msg)) => return Err(DomainError::Tool(msg)),
             }
 
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&partial_output)?
+                .sync_all()?;
+            partial_output
+                .persist_noclobber(&req.output_video)
+                .map_err(|e| DomainError::Storage(format!("could not atomically promote render output: {}", e.error)))?;
             on_progress(1.0, "اكتمل الرندر بنجاح!".into());
             Ok(req.output_video)
         })
@@ -776,25 +684,37 @@ impl VideoCompositorPort for FfmpegCompositor {
         let bin_count = bins.clamp(16, 600);
 
         tokio::task::spawn_blocking(move || {
-            let out = bg_command(&ffmpeg)
-                .args(["-v", "error", "-i"])
+            let mut cmd = bg_command(&ffmpeg);
+            cmd.args(["-v", "error", "-i"])
                 .arg(&media)
-                .args(["-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-"])
-                .output()
-                .map_err(|e| DomainError::Tool(format!("ffmpeg waveform failed: {e}")))?;
+                .args(["-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-"]);
+            let out = process::capture(
+                &mut cmd,
+                Duration::from_secs(3600),
+                None,
+                2 * 1024 * 1024 * 1024,
+                None,
+            )
+            .map_err(|e| DomainError::Tool(format!("ffmpeg waveform failed: {e}")))?;
             if !out.status.success() {
                 return Err(DomainError::Tool("failed to decode audio waveform".into()));
             }
-            let sample_count = out.stdout.len() / 2;
-            if sample_count == 0 {
-                return Ok(vec![0.0; bin_count]);
-            }
+            let sample_count = out.stdout.as_file().metadata()?.len() / 2;
             let mut peaks = vec![0.0f32; bin_count];
-            for (idx, chunk) in out.stdout.as_chunks::<2>().0.iter().enumerate() {
-                let s = i16::from_le_bytes(*chunk).unsigned_abs() as f32 / 32768.0;
-                let b = (idx * bin_count / sample_count).min(bin_count - 1);
-                if s > peaks[b] {
-                    peaks[b] = s;
+            if sample_count == 0 {
+                return Ok(peaks);
+            }
+            let mut reader = BufReader::new(out.stdout.reopen()?);
+            let mut buf = [0u8; 8192];
+            let mut idx = 0u64;
+            while idx < sample_count {
+                let n = ((sample_count - idx).min((buf.len() / 2) as u64) * 2) as usize;
+                reader.read_exact(&mut buf[..n])?;
+                for chunk in buf[..n].as_chunks::<2>().0 {
+                    let sample = i16::from_le_bytes(*chunk).unsigned_abs() as f32 / 32768.0;
+                    let bin = ((idx * bin_count as u64) / sample_count) as usize;
+                    peaks[bin] = peaks[bin].max(sample);
+                    idx += 1;
                 }
             }
             // Normalize against max peak so quiet speech is still legible

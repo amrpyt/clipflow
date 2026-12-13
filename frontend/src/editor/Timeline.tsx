@@ -1,5 +1,5 @@
 import React, { useMemo, useRef } from "react";
-import { fmtTime, type TranscriptSegment } from "../types";
+import { fmtClipTime, fmtTime, type TranscriptSegment } from "../types";
 import { clamp } from "./geometry";
 
 export interface SilenceSpan {
@@ -50,8 +50,11 @@ export const Timeline: React.FC<Props> = ({
   const justDraggedRef = useRef(false);
 
   const safeDur = Math.max(1, durationSec);
+  // Backend accepts subsecond clips. Never inflate the user's 0..0.75s cut
+  // into a 1s selection just because the graphical handles step by seconds.
+  const minCutSec = 0.001;
   const clampedStart = clamp(startSec, 0, safeDur);
-  const clampedEnd = clamp(Math.max(endSec, clampedStart + 1), 0, safeDur);
+  const clampedEnd = clamp(Math.max(endSec, clampedStart + minCutSec), 0, safeDur);
   const startPct = (clampedStart / safeDur) * 100;
   const endPct = (clampedEnd / safeDur) * 100;
 
@@ -78,9 +81,9 @@ export const Timeline: React.FC<Props> = ({
     if (!dragKindRef.current) return;
     const sec = clientXToSec(e.clientX);
     if (dragKindRef.current === "start") {
-      onChangeRange(Math.min(sec, clampedEnd - 1), clampedEnd);
+      onChangeRange(Math.min(sec, clampedEnd - minCutSec), clampedEnd);
     } else {
-      onChangeRange(clampedStart, Math.max(sec, clampedStart + 1));
+      onChangeRange(clampedStart, Math.max(sec, clampedStart + minCutSec));
     }
   }
 
@@ -102,13 +105,13 @@ export const Timeline: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-3 font-mono font-semibold text-slate-700">
           <span className="rounded-lg bg-white px-2 py-0.5 ring-1 ring-slate-200">
-            IN: <span className="text-indigo-700">{fmtTime(clampedStart)}</span>
+            IN: <span className="text-indigo-700">{fmtClipTime(clampedStart)}</span>
           </span>
           <span className="rounded-lg bg-white px-2 py-0.5 ring-1 ring-slate-200">
-            OUT: <span className="text-indigo-700">{fmtTime(clampedEnd)}</span>
+            OUT: <span className="text-indigo-700">{fmtClipTime(clampedEnd)}</span>
           </span>
           <span className="text-slate-500">
-            المدة: {fmtTime(clampedEnd - clampedStart)}
+            المدة: {fmtClipTime(clampedEnd - clampedStart)}
           </span>
         </div>
         <div className="text-[11px] font-medium text-slate-500">
@@ -125,9 +128,9 @@ export const Timeline: React.FC<Props> = ({
           const distStart = Math.abs(sec - clampedStart);
           const distEnd = Math.abs(sec - clampedEnd);
           if (distStart <= distEnd) {
-            onChangeRange(Math.min(sec, clampedEnd - 1), clampedEnd);
+            onChangeRange(Math.min(sec, clampedEnd - minCutSec), clampedEnd);
           } else {
-            onChangeRange(clampedStart, Math.max(sec, clampedStart + 1));
+            onChangeRange(clampedStart, Math.max(sec, clampedStart + minCutSec));
           }
         }}
         className="relative h-20 w-full cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-white px-1 py-2 select-none"
@@ -188,7 +191,7 @@ export const Timeline: React.FC<Props> = ({
           onKeyDown={(e) => {
             const step = e.shiftKey ? 10 : 1;
             if (e.key === "ArrowLeft") onChangeRange(Math.max(0, clampedStart - step), clampedEnd);
-            if (e.key === "ArrowRight") onChangeRange(Math.min(clampedEnd - 1, clampedStart + step), clampedEnd);
+            if (e.key === "ArrowRight") onChangeRange(Math.min(clampedEnd - minCutSec, clampedStart + step), clampedEnd);
           }}
           className="absolute top-0 bottom-0 z-20 flex w-3.5 cursor-ew-resize items-center justify-center rounded-l-md bg-indigo-600 shadow"
         >
@@ -212,7 +215,7 @@ export const Timeline: React.FC<Props> = ({
           onPointerCancel={handlePointerUp}
           onKeyDown={(e) => {
             const step = e.shiftKey ? 10 : 1;
-            if (e.key === "ArrowLeft") onChangeRange(clampedStart, Math.max(clampedStart + 1, clampedEnd - step));
+            if (e.key === "ArrowLeft") onChangeRange(clampedStart, Math.max(clampedStart + minCutSec, clampedEnd - step));
             if (e.key === "ArrowRight") onChangeRange(clampedStart, Math.min(safeDur, clampedEnd + step));
           }}
           className="absolute top-0 bottom-0 z-20 flex w-3.5 cursor-ew-resize items-center justify-center rounded-r-md bg-indigo-600 shadow"

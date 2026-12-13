@@ -78,8 +78,10 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON"
+        || target?.isContentEditable) return;
       if (e.code === "Space") {
         e.preventDefault();
         togglePlay();
@@ -143,13 +145,6 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
         {/* Interactive Scrub Bar */}
         <div
           className="relative h-2 w-full cursor-pointer rounded-full bg-white/20"
-          onClick={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            if (videoRef.current && duration > 0) {
-              videoRef.current.currentTime = ratio * duration;
-            }
-          }}
         >
           <div
             className="h-full rounded-full bg-gradient-to-r from-violet-500 to-indigo-400"
@@ -158,6 +153,20 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
           <div
             className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-violet-600 shadow"
             style={{ left: `${progressPct}%` }}
+          />
+          <input
+            type="range"
+            aria-label="موضع تشغيل الفيديو"
+            aria-valuetext={fmtTime(currentTime)}
+            min={0}
+            max={Math.max(duration, 1)}
+            step={0.1}
+            value={Math.min(currentTime, Math.max(duration, 1))}
+            disabled={duration <= 0}
+            onChange={(e) => {
+              if (videoRef.current) videoRef.current.currentTime = Number(e.target.value);
+            }}
+            className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 focus-visible:opacity-100 focus-visible:accent-violet-500 disabled:cursor-default"
           />
         </div>
 

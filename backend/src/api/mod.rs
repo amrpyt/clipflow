@@ -1,30 +1,37 @@
 //! Axum HTTP REST + SSE API and embedded static UI serving.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::io::Cursor;
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::extract::{Multipart, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::extract::{Multipart, Path, Query, State, multipart::Field};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
+use axum::{Json, Router, extract::DefaultBodyLimit};
 use rust_embed::Embed;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::adapters::self_update::{APP_VERSION, UpdateInfo, apply_latest_update, check_update};
 use crate::adapters::tool_locator::ToolPaths;
 use crate::adapters::tools_bootstrap::{BootstrapState, ToolsBootstrapper};
-use crate::domain::auth::{AppSettings, PublicYoutubeAccount, PublishRequest};
+use crate::domain::auth::{
+    AppSettings, PublicAppSettings, PublicYoutubeAccount, PublishRequest, YoutubeAccount,
+};
 use crate::domain::captions::{CaptionCue, format_srt};
 use crate::domain::clip::{
-    QualityPreset, TranscriptSegment, build_clip_finder_prompt, build_seo_ab_prompt, parse_bulk_timestamps,
+    QualityPreset, TranscriptSegment, build_clip_finder_prompt, build_seo_ab_prompt,
+    parse_bulk_timestamps,
 };
 use crate::domain::composition::{ChannelBinding, CompositionDocument, validate_asset_id};
 use crate::domain::error::DomainError;
@@ -45,17 +52,22 @@ pub struct AppState {
     pub bootstrapper: ToolsBootstrapper,
     pub assets_dir: PathBuf,
     pub port: u16,
-    pub oauth_states: Arc<Mutex<HashSet<String>>>,
+    pub oauth_states: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl AppState {
-    pub fn new(pipeline: PipelineService, bootstrapper: ToolsBootstrapper, assets_dir: PathBuf, port: u16) -> Self {
+    pub fn new(
+        pipeline: PipelineService,
+        bootstrapper: ToolsBootstrapper,
+        assets_dir: PathBuf,
+        port: u16,
+    ) -> Self {
         Self {
             pipeline,
             bootstrapper,
             assets_dir,
             port,
-            oauth_states: Arc::new(Mutex::new(HashSet::new())),
+            oauth_states: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -92,15 +104,29 @@ pub fn router(state: AppState) -> Router {
         .route("/local/pick-video", post(pick_local_video))
         .route("/local/inspect", post(inspect_local_video))
         .route("/templates", get(list_templates).post(upsert_template))
-        .route("/templates/{id}", put(upsert_template).delete(delete_template))
+        .route(
+            "/templates/{id}",
+            put(upsert_template).delete(delete_template),
+        )
         .route("/templates/preview", post(preview_template))
-        .route("/compositions", get(list_compositions).post(save_composition))
+        .route(
+            "/compositions",
+            get(list_compositions).post(save_composition),
+        )
         .route("/compositions/{id}", delete(delete_composition))
-        .route("/compositions/{id}/revisions", get(list_composition_revisions))
+        .route(
+            "/compositions/{id}/revisions",
+            get(list_composition_revisions),
+        )
         .route("/editor/preview", post(preview_composition))
         .route("/template-bindings", get(list_bindings).put(save_binding))
         .route("/template-bindings/{channel}", delete(delete_binding))
-        .route("/assets", get(list_assets).post(upload_asset))
+        .route(
+            "/assets",
+            get(list_assets)
+                .post(upload_asset)
+                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/assets/{id}", delete(delete_asset))
         .route("/assets/{id}/file", get(serve_asset_file))
         .route("/jobs", get(list_jobs))
@@ -113,22 +139,73 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/jobs/{id}/retry", post(retry_job))
         .route("/jobs/{id}/publish", post(publish_job))
+        .route("/jobs/{id}/resolve-upload", post(resolve_upload))
         .route("/jobs/events", get(job_events_sse))
         .route("/accounts", get(list_accounts))
         .route("/accounts/{id}", delete(delete_account))
         .route("/auth/youtube/url", get(youtube_auth_url))
         .route("/auth/youtube/callback", get(youtube_auth_callback));
 
+    let port = state.port;
     Router::new()
         .nest("/api", api)
         .fallback(serve_embedded_ui)
         .with_state(state)
+        .layer(middleware::from_fn(
+            move |req: Request<Body>, next: Next| async move {
+                if !authorized_local_request(&req, port) {
+                    return (StatusCode::FORBIDDEN, "Untrusted Host or Origin").into_response();
+                }
+                next.run(req).await
+            },
+        ))
+}
+
+/// DNS-rebinding and browser cross-origin protection. Requests without Origin are
+/// retained for local command-line clients and portable single-instance takeover.
+pub(crate) fn authorized_local_request<B>(req: &Request<B>, port: u16) -> bool {
+    let Some(host) = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let local_host = host.eq_ignore_ascii_case(&format!("127.0.0.1:{port}"))
+        || host.eq_ignore_ascii_case(&format!("localhost:{port}"));
+    if !local_host {
+        return false;
+    }
+    if let Some(origin) = req.headers().get(header::ORIGIN) {
+        let Ok(value) = origin.to_str() else {
+            return false;
+        };
+        if ![
+            format!("http://127.0.0.1:{port}"),
+            format!("http://localhost:{port}"),
+            "http://127.0.0.1:5173".to_owned(),
+            "http://localhost:5173".to_owned(),
+        ]
+        .iter()
+        .any(|allowed| value.eq_ignore_ascii_case(allowed))
+        {
+            return false;
+        }
+    }
+    // Some browsers omit Origin for no-cors submissions; these are never trusted mutations.
+    !(req.method() != Method::GET
+        && req.method() != Method::HEAD
+        && req
+            .headers()
+            .get("sec-fetch-site")
+            .is_some_and(|v| v == "cross-site"))
 }
 
 async fn health(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "app": "clipflow",
+        "pid": std::process::id(),
         "version": APP_VERSION,
         "encoder": st.pipeline.compositor.detected_encoder(),
         "encoderLabel": st.pipeline.compositor.detected_encoder().label(),
@@ -141,17 +218,25 @@ async fn api_check_update() -> Result<Json<UpdateInfo>, DomainError> {
     Ok(Json(check_update().await?))
 }
 
-async fn api_apply_update() -> Result<Json<Value>, DomainError> {
-    let info = apply_latest_update().await?;
-    Ok(Json(json!({ "restarting": true, "latestVersion": info.latest_version })))
+async fn api_apply_update(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
+    let lease = st.pipeline.begin_update()?;
+    let info = apply_latest_update(st.port).await?;
+    if info.update_available {
+        lease.commit();
+    }
+    Ok(Json(
+        json!({ "restarting": info.update_available, "latestVersion": info.latest_version }),
+    ))
 }
 
-async fn api_shutdown() -> Json<Value> {
-    tokio::spawn(async {
+async fn api_shutdown(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
+    st.pipeline.begin_shutdown()?;
+    tokio::spawn(async move {
+        st.pipeline.await_shutdown().await;
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         std::process::exit(0);
     });
-    Json(json!({ "ok": true, "shuttingDown": true }))
+    Ok(Json(json!({ "ok": true, "shuttingDown": true })))
 }
 
 async fn get_bootstrap(State(st): State<AppState>) -> Json<BootstrapState> {
@@ -163,17 +248,37 @@ async fn start_bootstrap(State(st): State<AppState>) -> Json<BootstrapState> {
     Json(st.bootstrapper.snapshot())
 }
 
-async fn get_settings(State(st): State<AppState>) -> Result<Json<AppSettings>, DomainError> {
-    Ok(Json(st.pipeline.store.get_settings()?))
+async fn get_settings(State(st): State<AppState>) -> Result<Json<PublicAppSettings>, DomainError> {
+    Ok(Json(PublicAppSettings::from(
+        &st.pipeline.store.get_settings()?,
+    )))
 }
 
-async fn save_settings(State(st): State<AppState>, Json(s): Json<AppSettings>) -> Result<Json<AppSettings>, DomainError> {
+async fn save_settings(
+    State(st): State<AppState>,
+    Json(mut s): Json<AppSettings>,
+) -> Result<Json<PublicAppSettings>, DomainError> {
+    preserve_blank_secret(&mut s, &st.pipeline.store.get_settings()?);
     st.pipeline.store.save_settings(&s)?;
-    st.pipeline.set_max_concurrent_downloads(s.max_concurrent_downloads);
-    Ok(Json(s))
+    st.pipeline
+        .set_max_concurrent_downloads(s.max_concurrent_downloads);
+    st.pipeline
+        .set_max_concurrent_renders(s.max_concurrent_renders);
+    Ok(Json(PublicAppSettings::from(&s)))
 }
 
-async fn upload_cookies(State(st): State<AppState>, mut multipart: Multipart) -> Result<Json<AppSettings>, DomainError> {
+pub(crate) fn preserve_blank_secret(new_settings: &mut AppSettings, stored: &AppSettings) {
+    if new_settings.google_client_secret.trim().is_empty() {
+        new_settings
+            .google_client_secret
+            .clone_from(&stored.google_client_secret);
+    }
+}
+
+async fn upload_cookies(
+    State(st): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<PublicAppSettings>, DomainError> {
     let mut data: Option<Vec<u8>> = None;
     while let Some(field) = multipart
         .next_field()
@@ -181,11 +286,10 @@ async fn upload_cookies(State(st): State<AppState>, mut multipart: Multipart) ->
         .map_err(|e| DomainError::InvalidInput(format!("multipart error: {e}")))?
     {
         if field.name() == Some("file") {
-            let bytes = field
-                .bytes()
-                .await
-                .map_err(|e| DomainError::InvalidInput(format!("file read error: {e}")))?;
-            data = Some(bytes.to_vec());
+            if data.is_some() {
+                return Err(DomainError::InvalidInput("duplicate file field".into()));
+            }
+            data = Some(read_bounded_field(field, 2 * 1024 * 1024).await?);
         }
     }
     let bytes = data.ok_or_else(|| DomainError::InvalidInput("missing `file` field".into()))?;
@@ -196,7 +300,86 @@ async fn upload_cookies(State(st): State<AppState>, mut multipart: Multipart) ->
     let mut settings = st.pipeline.store.get_settings()?;
     settings.cookies_file = dest.to_string_lossy().into_owned();
     st.pipeline.store.save_settings(&settings)?;
-    Ok(Json(settings))
+    Ok(Json(PublicAppSettings::from(&settings)))
+}
+
+/// Read multipart data incrementally, aborting before allocation exceeds the cap.
+pub(crate) async fn read_bounded_field(
+    mut field: Field<'_>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, DomainError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|e| DomainError::InvalidInput(format!("multipart read error: {e}")))?
+    {
+        if chunk.len() > max_bytes.saturating_sub(out.len()) {
+            return Err(DomainError::InvalidInput(format!(
+                "upload exceeds {max_bytes} byte limit"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// The preview fetcher invokes external tools; only accept supported HTTPS video hosts.
+pub(crate) fn validate_preview_url(raw: &str) -> Result<(), DomainError> {
+    let url = reqwest::Url::parse(raw).map_err(|_| {
+        DomainError::InvalidInput("preview requires a valid HTTPS YouTube URL".into())
+    })?;
+    let host = url.host_str().unwrap_or_default();
+    let allowed = matches!(
+        host,
+        "youtube.com"
+            | "www.youtube.com"
+            | "m.youtube.com"
+            | "music.youtube.com"
+            | "youtu.be"
+            | "www.youtube-nocookie.com"
+    );
+    // Reject YouTube redirect endpoints, not just direct localhost URLs.
+    let video_path = if host == "youtu.be" {
+        url.path().trim_start_matches('/').split('/').count() == 1 && url.path().len() > 1
+    } else if host == "www.youtube-nocookie.com" {
+        url.path().starts_with("/embed/") && url.path().len() > "/embed/".len()
+    } else {
+        (url.path() == "/watch"
+            && url
+                .query_pairs()
+                .any(|(key, value)| key == "v" && !value.is_empty()))
+            || ["/live/", "/shorts/", "/embed/"]
+                .iter()
+                .any(|prefix| url.path().starts_with(prefix) && url.path().len() > prefix.len())
+    };
+    if url.scheme() != "https"
+        || !allowed
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !video_path
+    {
+        return Err(DomainError::InvalidInput(
+            "preview URL must use HTTPS on a supported YouTube host".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Never follow symlinks or persisted DB paths outside the app's asset directory.
+pub(crate) fn checked_asset_path(
+    assets_dir: &FsPath,
+    path: &FsPath,
+) -> Result<PathBuf, DomainError> {
+    let root = std::fs::canonicalize(assets_dir)?;
+    let target = std::fs::canonicalize(path)?;
+    if !target.starts_with(&root) || target == root {
+        return Err(DomainError::InvalidInput(
+            "asset file is outside the managed asset directory".into(),
+        ));
+    }
+    Ok(target)
 }
 
 async fn auto_import_cookies(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
@@ -245,7 +428,7 @@ async fn auto_import_cookies(State(st): State<AppState>) -> Result<Json<Value>, 
     Ok(Json(json!({
         "found": true,
         "sourceFile": src.file_name().and_then(|n| n.to_str()).unwrap_or("cookies.txt"),
-        "settings": settings,
+        "settings": PublicAppSettings::from(&settings),
     })))
 }
 
@@ -254,9 +437,13 @@ struct UrlBody {
     url: String,
 }
 
-async fn analyze_video(State(st): State<AppState>, Json(body): Json<UrlBody>) -> Result<Json<Value>, DomainError> {
+async fn analyze_video(
+    State(st): State<AppState>,
+    Json(body): Json<UrlBody>,
+) -> Result<Json<Value>, DomainError> {
     let settings = st.pipeline.store.get_settings()?;
-    let cookies = (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
+    let cookies =
+        (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
     let (meta_res, transcript_res) = tokio::join!(
         st.pipeline.media.fetch_metadata(&body.url, cookies),
         st.pipeline.media.fetch_transcript(&body.url, cookies),
@@ -266,10 +453,18 @@ async fn analyze_video(State(st): State<AppState>, Json(body): Json<UrlBody>) ->
     Ok(Json(json!({ "metadata": meta, "transcript": transcript })))
 }
 
-async fn fetch_transcript(State(st): State<AppState>, Json(body): Json<UrlBody>) -> Result<Json<Value>, DomainError> {
+async fn fetch_transcript(
+    State(st): State<AppState>,
+    Json(body): Json<UrlBody>,
+) -> Result<Json<Value>, DomainError> {
     let settings = st.pipeline.store.get_settings()?;
-    let cookies = (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
-    let segments = st.pipeline.media.fetch_transcript(&body.url, cookies).await?;
+    let cookies =
+        (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
+    let segments = st
+        .pipeline
+        .media
+        .fetch_transcript(&body.url, cookies)
+        .await?;
     let text = crate::domain::clip::format_transcript_text(&segments);
     Ok(Json(json!({ "segments": segments, "text": text })))
 }
@@ -365,7 +560,12 @@ struct SuggestHooksBody {
 }
 
 async fn suggest_hooks(Json(body): Json<SuggestHooksBody>) -> Json<Value> {
-    let moments = suggest_hook_moments(&body.segments, body.clip_start_sec, body.clip_end_sec, body.count);
+    let moments = suggest_hook_moments(
+        &body.segments,
+        body.clip_start_sec,
+        body.clip_end_sec,
+        body.count,
+    );
     Json(json!({ "moments": moments }))
 }
 
@@ -393,7 +593,10 @@ async fn export_srt(Json(body): Json<ExportSrtBody>) -> Json<Value> {
     Json(json!({ "srt": format_srt(&cues), "cueCount": cues.len() }))
 }
 
-async fn job_waveform(State(st): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, DomainError> {
+async fn job_waveform(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, DomainError> {
     let job = st
         .pipeline
         .store
@@ -406,14 +609,27 @@ async fn job_waveform(State(st): State<AppState>, Path(id): Path<String>) -> Res
         .ok_or_else(|| DomainError::NotFound("no local media file for this job".into()))?;
     let media_path = PathBuf::from(path_str);
     if !media_path.exists() {
-        return Err(DomainError::NotFound("media file no longer exists on disk".into()));
+        return Err(DomainError::NotFound(
+            "media file no longer exists on disk".into(),
+        ));
     }
-    let peaks = st.pipeline.compositor.extract_waveform_peaks(&media_path, 180).await?;
-    let duration_sec = st.pipeline.media.probe_duration(&media_path).await.unwrap_or(0.0);
+    let peaks = st
+        .pipeline
+        .compositor
+        .extract_waveform_peaks(&media_path, 180)
+        .await?;
+    let duration_sec = st
+        .pipeline
+        .media
+        .probe_duration(&media_path)
+        .await
+        .unwrap_or(0.0);
     Ok(Json(json!({ "durationSec": duration_sec, "peaks": peaks })))
 }
 
-async fn list_templates(State(st): State<AppState>) -> Result<Json<Vec<VideoTemplate>>, DomainError> {
+async fn list_templates(
+    State(st): State<AppState>,
+) -> Result<Json<Vec<VideoTemplate>>, DomainError> {
     Ok(Json(st.pipeline.store.list_templates()?))
 }
 
@@ -425,13 +641,16 @@ async fn upsert_template(
         tpl.id = uuid::Uuid::new_v4().to_string();
     }
     if tpl.created_at.trim().is_empty() {
-        tpl.created_at = chrono::Utc::now().to_rfc3339();
+        tpl.created_at = crate::domain::time::utc_now_rfc3339();
     }
     st.pipeline.store.upsert_template(&tpl)?;
     Ok(Json(tpl))
 }
 
-async fn delete_template(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {
+async fn delete_template(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, DomainError> {
     st.pipeline.store.delete_template(&id)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -444,14 +663,24 @@ struct PreviewBody {
     at_sec: Option<f64>,
 }
 
-async fn preview_template(State(st): State<AppState>, Json(body): Json<PreviewBody>) -> Result<Response, DomainError> {
-    let tmp_frame = std::env::temp_dir().join(format!("clipflow-sample-{}.png", uuid::Uuid::new_v4()));
+async fn preview_template(
+    State(st): State<AppState>,
+    Json(body): Json<PreviewBody>,
+) -> Result<Response, DomainError> {
+    let temp_guard = crate::adapters::workspace::managed_temp_path(".tmp-sample-", ".png")?;
+    let tmp_frame = temp_guard.to_path_buf();
     let got_real = if let Some(url) = body.sample_url.as_deref().filter(|s| !s.trim().is_empty()) {
+        validate_preview_url(url)?;
         let settings = st.pipeline.store.get_settings()?;
-        let cookies = (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
+        let cookies =
+            (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
         if let Ok(meta) = st.pipeline.media.fetch_metadata(url, cookies).await
             && let Some(stream) = meta.stream_url
-            && let Ok(bytes) = st.pipeline.media.extract_frame_png(&stream, body.at_sec.unwrap_or(5.0)).await
+            && let Ok(bytes) = st
+                .pipeline
+                .media
+                .extract_frame_png(&stream, body.at_sec.unwrap_or(5.0))
+                .await
         {
             std::fs::write(&tmp_frame, bytes).is_ok()
         } else {
@@ -479,9 +708,12 @@ async fn preview_template(State(st): State<AppState>, Json(body): Json<PreviewBo
         .compositor
         .render_preview_frame(&tmp_frame, &body.template, &asset_paths)
         .await;
-    let _ = std::fs::remove_file(&tmp_frame);
     let bytes = png?;
-    Ok(([(header::CONTENT_TYPE, HeaderValue::from_static("image/png"))], bytes).into_response())
+    Ok((
+        [(header::CONTENT_TYPE, HeaderValue::from_static("image/png"))],
+        bytes,
+    )
+        .into_response())
 }
 
 fn generate_placeholder_frame(path: &PathBuf) -> Result<(), DomainError> {
@@ -492,14 +724,18 @@ fn generate_placeholder_frame(path: &PathBuf) -> Result<(), DomainError> {
         let b = (80 + ((x + y) * 60 / 2000)) as u8;
         *px = image::Rgb([r, g, b]);
     }
-    img.save(path).map_err(|e| DomainError::Tool(format!("placeholder frame failed: {e}")))
+    img.save(path)
+        .map_err(|e| DomainError::Tool(format!("placeholder frame failed: {e}")))
 }
 
 async fn list_assets(State(st): State<AppState>) -> Result<Json<Vec<MediaAsset>>, DomainError> {
     Ok(Json(st.pipeline.store.list_assets()?))
 }
 
-async fn upload_asset(State(st): State<AppState>, mut multipart: Multipart) -> Result<Json<MediaAsset>, DomainError> {
+async fn upload_asset(
+    State(st): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<MediaAsset>, DomainError> {
     let mut kind = "logo".to_string();
     let mut file_name = "asset.png".to_string();
     let mut bytes: Option<Vec<u8>> = None;
@@ -511,39 +747,32 @@ async fn upload_asset(State(st): State<AppState>, mut multipart: Multipart) -> R
     {
         match field.name() {
             Some("kind") => {
-                if let Ok(t) = field.text().await {
-                    kind = t;
-                }
+                let t = read_bounded_field(field, 32).await?;
+                kind = String::from_utf8(t)
+                    .map_err(|_| DomainError::InvalidInput("invalid asset kind".into()))?;
             }
             Some("file") => {
+                if bytes.is_some() {
+                    return Err(DomainError::InvalidInput("duplicate file field".into()));
+                }
                 if let Some(name) = field.file_name() {
                     file_name = name.to_string();
                 }
-                let data = field
-                    .bytes()
-                    .await
-                    .map_err(|e| DomainError::InvalidInput(format!("file read error: {e}")))?;
-                bytes = Some(data.to_vec());
+                bytes = Some(read_bounded_field(field, 15 * 1024 * 1024).await?);
             }
             _ => {}
         }
     }
 
+    if !matches!(kind.as_str(), "logo" | "background" | "thumbnail") {
+        return Err(DomainError::InvalidInput(
+            "unsupported image asset kind".into(),
+        ));
+    }
     let data = bytes.ok_or_else(|| DomainError::InvalidInput("missing `file` field".into()))?;
-    if data.len() > 15 * 1024 * 1024 {
-        return Err(DomainError::InvalidInput("image exceeds 15 MB limit".into()));
-    }
-    let decoded = image::load_from_memory(&data)
-        .map_err(|_| DomainError::InvalidInput("uploaded file is not a valid PNG/JPEG/WebP image".into()))?;
-    if decoded.width() > 8192 || decoded.height() > 8192 {
-        return Err(DomainError::InvalidInput("image dimensions exceed 8192x8192 limit".into()));
-    }
+    let ext = validate_uploaded_image(&data)?;
     std::fs::create_dir_all(&st.assets_dir)?;
     let id = uuid::Uuid::new_v4().to_string();
-    let ext = std::path::Path::new(&file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("png");
     let dest = st.assets_dir.join(format!("{id}.{ext}"));
     std::fs::write(&dest, data)?;
 
@@ -552,27 +781,74 @@ async fn upload_asset(State(st): State<AppState>, mut multipart: Multipart) -> R
         name: file_name,
         kind,
         file_path: dest.to_string_lossy().into_owned(),
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: crate::domain::time::utc_now_rfc3339(),
     };
     st.pipeline.store.insert_asset(&asset)?;
     Ok(Json(asset))
 }
 
-async fn delete_asset(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {
+pub(crate) fn validate_uploaded_image(data: &[u8]) -> Result<&'static str, DomainError> {
+    if data.len() > 15 * 1024 * 1024 {
+        return Err(DomainError::InvalidInput(
+            "image exceeds 15 MB limit".into(),
+        ));
+    }
+    let format = image::guess_format(data)
+        .map_err(|_| DomainError::InvalidInput("uploaded file is not a PNG/JPEG image".into()))?;
+    let ext = match format {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        _ => {
+            return Err(DomainError::InvalidInput(
+                "only PNG and JPEG images are supported".into(),
+            ));
+        }
+    };
+    let (width, height) = image::ImageReader::with_format(Cursor::new(&data), format)
+        .into_dimensions()
+        .map_err(|_| DomainError::InvalidInput("invalid image header".into()))?;
+    if width == 0
+        || height == 0
+        || width > 8192
+        || height > 8192
+        || (width as u64 * height as u64) > 32_000_000
+    {
+        return Err(DomainError::InvalidInput(
+            "image dimensions exceed 8192x8192 limit".into(),
+        ));
+    }
+    image::load_from_memory_with_format(data, format)
+        .map_err(|_| DomainError::InvalidInput("invalid PNG/JPEG image".into()))?;
+    Ok(ext)
+}
+
+async fn delete_asset(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, DomainError> {
     validate_asset_id(&id)?;
     if st.pipeline.store.asset_is_referenced(&id)? {
         return Err(DomainError::InvalidInput(
             "cannot delete asset while it is referenced by a saved template revision".into(),
         ));
     }
-    if let Some(a) = st.pipeline.store.get_asset(&id)? {
-        let _ = std::fs::remove_file(&a.file_path);
-    }
+    let saved_path = st
+        .pipeline
+        .store
+        .get_asset(&id)?
+        .map(|asset| checked_asset_path(&st.assets_dir, FsPath::new(&asset.file_path)))
+        .transpose()?;
+    // Store deletion rechecks every reference under a SQLite IMMEDIATE transaction.
     st.pipeline.store.delete_asset(&id)?;
+    if let Some(path) = saved_path {
+        std::fs::remove_file(&path)?;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_compositions(State(st): State<AppState>) -> Result<Json<Vec<CompositionDocument>>, DomainError> {
+async fn list_compositions(
+    State(st): State<AppState>,
+) -> Result<Json<Vec<CompositionDocument>>, DomainError> {
     Ok(Json(st.pipeline.store.list_compositions()?))
 }
 
@@ -585,7 +861,7 @@ async fn save_composition(
     }
     // Every save creates a fresh immutable revision_id.
     doc.revision_id = uuid::Uuid::new_v4().to_string();
-    doc.created_at = chrono::Utc::now().to_rfc3339();
+    doc.created_at = crate::domain::time::utc_now_rfc3339();
     doc.validate()?;
     st.pipeline.store.save_composition_revision(&doc)?;
     Ok(Json(doc))
@@ -598,7 +874,10 @@ async fn list_composition_revisions(
     Ok(Json(st.pipeline.store.list_composition_revisions(&id)?))
 }
 
-async fn delete_composition(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {
+async fn delete_composition(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, DomainError> {
     st.pipeline.store.delete_composition(&id)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -616,13 +895,20 @@ async fn preview_composition(
     Json(body): Json<EditorPreviewBody>,
 ) -> Result<Response, DomainError> {
     body.composition.validate()?;
-    let tmp_frame = std::env::temp_dir().join(format!("clipflow-edprev-{}.png", uuid::Uuid::new_v4()));
+    let temp_guard = crate::adapters::workspace::managed_temp_path(".tmp-edprev-", ".png")?;
+    let tmp_frame = temp_guard.to_path_buf();
     let got_real = if let Some(url) = body.sample_url.as_deref().filter(|s| !s.trim().is_empty()) {
+        validate_preview_url(url)?;
         let settings = st.pipeline.store.get_settings()?;
-        let cookies = (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
+        let cookies =
+            (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
         if let Ok(meta) = st.pipeline.media.fetch_metadata(url, cookies).await
             && let Some(stream) = meta.stream_url
-            && let Ok(bytes) = st.pipeline.media.extract_frame_png(&stream, body.at_sec.unwrap_or(5.0)).await
+            && let Ok(bytes) = st
+                .pipeline
+                .media
+                .extract_frame_png(&stream, body.at_sec.unwrap_or(5.0))
+                .await
         {
             std::fs::write(&tmp_frame, bytes).is_ok()
         } else {
@@ -648,12 +934,17 @@ async fn preview_composition(
         .compositor
         .render_composition_preview(&tmp_frame, &body.composition, &asset_paths)
         .await;
-    let _ = std::fs::remove_file(&tmp_frame);
     let bytes = png?;
-    Ok(([(header::CONTENT_TYPE, HeaderValue::from_static("image/png"))], bytes).into_response())
+    Ok((
+        [(header::CONTENT_TYPE, HeaderValue::from_static("image/png"))],
+        bytes,
+    )
+        .into_response())
 }
 
-async fn list_bindings(State(st): State<AppState>) -> Result<Json<Vec<ChannelBinding>>, DomainError> {
+async fn list_bindings(
+    State(st): State<AppState>,
+) -> Result<Json<Vec<ChannelBinding>>, DomainError> {
     Ok(Json(st.pipeline.store.list_channel_bindings()?))
 }
 
@@ -671,29 +962,40 @@ async fn save_binding(
     let b = ChannelBinding {
         channel_key: body.channel_key.trim().to_string(),
         template_id: body.template_id.trim().to_string(),
-        updated_at: chrono::Utc::now().to_rfc3339(),
+        updated_at: crate::domain::time::utc_now_rfc3339(),
     };
     if b.channel_key.is_empty() || b.template_id.is_empty() {
-        return Err(DomainError::InvalidInput("channelKey and templateId are required".into()));
+        return Err(DomainError::InvalidInput(
+            "channelKey and templateId are required".into(),
+        ));
     }
     st.pipeline.store.upsert_channel_binding(&b)?;
     Ok(Json(b))
 }
 
-async fn delete_binding(State(st): State<AppState>, Path(channel): Path<String>) -> Result<StatusCode, DomainError> {
+async fn delete_binding(
+    State(st): State<AppState>,
+    Path(channel): Path<String>,
+) -> Result<StatusCode, DomainError> {
     st.pipeline.store.delete_channel_binding(&channel)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn serve_asset_file(State(st): State<AppState>, Path(id): Path<String>) -> Result<Response, DomainError> {
+async fn serve_asset_file(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, DomainError> {
+    validate_asset_id(&id)?;
     let asset = st
         .pipeline
         .store
         .get_asset(&id)?
         .ok_or_else(|| DomainError::NotFound(format!("asset {id}")))?;
-    let bytes = tokio::fs::read(&asset.file_path).await?;
-    let mime = mime_guess::from_path(&asset.file_path).first_or_octet_stream();
-    let hv = HeaderValue::from_str(mime.as_ref()).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let file = checked_asset_path(&st.assets_dir, FsPath::new(&asset.file_path))?;
+    let bytes = tokio::fs::read(&file).await?;
+    let mime = mime_guess::from_path(&file).first_or_octet_stream();
+    let hv = HeaderValue::from_str(mime.as_ref())
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     Ok(([(header::CONTENT_TYPE, hv)], bytes).into_response())
 }
 
@@ -727,7 +1029,10 @@ async fn inspect_local_video(
 
 async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>, DomainError> {
     if !path.is_file() {
-        return Err(DomainError::NotFound(format!("الملف غير موجود: {}", path.display())));
+        return Err(DomainError::NotFound(format!(
+            "الملف غير موجود: {}",
+            path.display()
+        )));
     }
     let file_name = path
         .file_name()
@@ -783,19 +1088,24 @@ $owner.Dispose()
     }
     #[cfg(not(windows))]
     {
-        Err(DomainError::InvalidInput("Native file dialog is supported on Windows".into()))
+        Err(DomainError::InvalidInput(
+            "Native file dialog is supported on Windows".into(),
+        ))
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct BulkClipItem {
+pub(crate) struct BulkClipItem {
     #[serde(default)]
     url: String,
     #[serde(default)]
     local_source_path: Option<String>,
     #[serde(default)]
     template_id: Option<String>,
+    /// Explicit neutral selection must not be overridden by saved channel bindings.
+    #[serde(default)]
+    force_neutral: bool,
     #[serde(default)]
     target_account_id: Option<String>,
     #[serde(default)]
@@ -807,23 +1117,55 @@ struct BulkClipItem {
     end_sec: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EnqueueBulkBody {
+pub(crate) struct EnqueueBulkBody {
     clips: Vec<BulkClipItem>,
     quality: QualityPreset,
     template_id: Option<String>,
     #[serde(default)]
     silence_override: Option<SilenceConfig>,
+    /// One client-generated identifier per user submission. Replays return the original jobs.
+    #[serde(default)]
+    request_id: Option<String>,
 }
 
-async fn enqueue_bulk(
-    State(st): State<AppState>,
-    Json(body): Json<EnqueueBulkBody>,
-) -> Result<Json<Vec<BulkJob>>, DomainError> {
-    let mut created = Vec::new();
-    for item in body.clips {
-        // Reject NaN/Inf/negative times; allow either clipped section (`end_sec > start_sec`) OR full video (`0, 0`).
+pub(crate) fn validate_bulk_request(body: &EnqueueBulkBody) -> Result<(), DomainError> {
+    if body.clips.is_empty() || body.clips.len() > 100 {
+        return Err(DomainError::InvalidInput(
+            "batch must contain 1 to 100 clips".into(),
+        ));
+    }
+    if let Some(key) = &body.request_id
+        && (key.is_empty()
+            || key.len() > 128
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    {
+        return Err(DomainError::InvalidInput("invalid bulk requestId".into()));
+    }
+    if let Some(s) = &body.silence_override {
+        for v in [
+            s.threshold_db,
+            s.margin_before,
+            s.margin_after,
+            s.min_cut,
+            s.min_clip,
+        ] {
+            if !v.is_finite() {
+                return Err(DomainError::InvalidInput(
+                    "silence settings must be finite".into(),
+                ));
+            }
+        }
+        if s.margin_before < 0.0 || s.margin_after < 0.0 || s.min_cut < 0.0 || s.min_clip < 0.0 {
+            return Err(DomainError::InvalidInput(
+                "silence settings cannot be negative".into(),
+            ));
+        }
+    }
+    for (index, item) in body.clips.iter().enumerate() {
         if !item.start_sec.is_finite()
             || !item.end_sec.is_finite()
             || item.start_sec < 0.0
@@ -831,25 +1173,155 @@ async fn enqueue_bulk(
             || item.end_sec < item.start_sec
             || (item.end_sec == item.start_sec && item.start_sec > 0.0)
         {
-            continue;
+            return Err(DomainError::InvalidInput(format!(
+                "clip {} has invalid time boundaries",
+                index + 1
+            )));
         }
-        // Per-item template takes precedence over batch fallback; capture its immutable snapshot!
-        let resolved_tid = item
-            .template_id
+        if item.title.trim().is_empty() || item.title.chars().count() > 500 {
+            return Err(DomainError::InvalidInput(format!(
+                "clip {} has invalid title",
+                index + 1
+            )));
+        }
+        let local_path = item
+            .local_source_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty());
+        if let Some(path) = local_path {
+            if !FsPath::new(path).is_file() {
+                return Err(DomainError::InvalidInput(format!(
+                    "clip {} local source file is missing",
+                    index + 1
+                )));
+            }
+        } else {
+            let Ok(url) = reqwest::Url::parse(item.url.trim()) else {
+                return Err(DomainError::InvalidInput(format!(
+                    "clip {} has invalid URL",
+                    index + 1
+                )));
+            };
+            if !matches!(url.scheme(), "http" | "https")
+                || url.host_str().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || item.url.len() > 4096
+            {
+                return Err(DomainError::InvalidInput(format!(
+                    "clip {} must use an HTTP(S) video URL",
+                    index + 1
+                )));
+            }
+        }
+        if item.force_neutral
+            && item
+                .template_id
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(DomainError::InvalidInput(format!(
+                "clip {} has conflicting template selections",
+                index + 1
+            )));
+        }
+        if let Some(ap) = &item.auto_publish
+            && (ap.title.trim().is_empty()
+                || !matches!(
+                    ap.privacy_status.as_str(),
+                    "private" | "unlisted" | "public"
+                )
+                || (ap.publish_at.is_some() && ap.privacy_status != "private"))
+        {
+            return Err(DomainError::InvalidInput(format!(
+                "clip {} has invalid publishing settings",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Look up stable channel ID first. A stale binding may be skipped to a legacy
+/// title binding; rejected templates must never accidentally resolve.
+pub(crate) fn select_channel_binding(
+    account: &YoutubeAccount,
+    bindings: &[ChannelBinding],
+    mut exists: impl FnMut(&str) -> Result<bool, DomainError>,
+) -> Result<Option<String>, DomainError> {
+    for key in [&account.channel_id, &account.channel_title] {
+        if !key.is_empty()
+            && let Some(binding) = bindings
+                .iter()
+                .find(|b| b.channel_key.eq_ignore_ascii_case(key))
+            && exists(&binding.template_id)?
+        {
+            return Ok(Some(binding.template_id.clone()));
+        }
+    }
+    Ok(None)
+}
+
+async fn enqueue_bulk(
+    State(st): State<AppState>,
+    Json(body): Json<EnqueueBulkBody>,
+) -> Result<Json<Vec<BulkJob>>, DomainError> {
+    // Repeated request IDs must carry *exactly* the same payload.
+    let payload = serde_json::to_vec(&body)
+        .map_err(|e| DomainError::InvalidInput(format!("invalid bulk payload: {e}")))?;
+    let fingerprint: [u8; 32] = Sha256::digest(&payload).into();
+    if let Some(key) = body.request_id.as_ref()
+        && let Some(previous) = st.pipeline.store.bulk_replay(key, &fingerprint)?
+    {
+        return Ok(Json(previous));
+    }
+    validate_bulk_request(&body)?;
+    let bindings = st.pipeline.store.list_channel_bindings()?;
+    let mut created = Vec::new();
+    for item in body.clips {
+        let account_id = item
+            .target_account_id
+            .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| body.template_id.clone().filter(|s| !s.trim().is_empty()));
-        let snapshot = match resolved_tid.as_deref() {
-            Some(tid) => st.pipeline.store.get_latest_composition(tid)?,
+            .or_else(|| item.auto_publish.as_ref().map(|p| p.account_id.as_str()));
+        let account = match account_id {
+            Some(id) => Some(st.pipeline.store.get_account(id)?.ok_or_else(|| {
+                DomainError::InvalidInput(format!("target channel {id} is not connected"))
+            })?),
             None => None,
         };
         // Fail-fast validation for Auto-Publish so the user knows immediately if the channel is missing.
         if let Some(ap) = &item.auto_publish
-            && (ap.account_id.trim().is_empty() || st.pipeline.store.get_account(&ap.account_id)?.is_none())
+            && (ap.account_id.trim().is_empty()
+                || st.pipeline.store.get_account(&ap.account_id)?.is_none())
         {
             return Err(DomainError::InvalidInput(
                 "النشر التلقائي مفعّل لكن القناة المختارة غير مربوطة — اربط القناة أولاً.".into(),
             ));
         }
+        // Explicit item > batch > stable account.channel_id > legacy title > neutral.
+        let explicit = item.template_id.as_deref().filter(|s| !s.trim().is_empty());
+        let batch = body.template_id.as_deref().filter(|s| !s.trim().is_empty());
+        let mut resolved_tid = if item.force_neutral {
+            None
+        } else {
+            explicit.or(batch).map(str::to_owned)
+        };
+        if resolved_tid.is_none()
+            && !item.force_neutral
+            && let Some(acc) = &account
+        {
+            resolved_tid = select_channel_binding(acc, &bindings, |id| {
+                Ok(st.pipeline.store.get_latest_composition(id)?.is_some())
+            })?;
+        }
+        let snapshot =
+            match resolved_tid.as_deref() {
+                Some(tid) => Some(st.pipeline.store.get_latest_composition(tid)?.ok_or_else(
+                    || DomainError::InvalidInput(format!("template {tid} not found")),
+                )?),
+                None => None,
+            };
         let job = BulkJob {
             id: uuid::Uuid::new_v4().to_string(),
             url: item.url,
@@ -872,23 +1344,36 @@ async fn enqueue_bulk(
             youtube_video_id: None,
             youtube_url: None,
             error: None,
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::domain::time::utc_now_rfc3339(),
         };
-        created.push(st.pipeline.enqueue(job)?);
+        created.push(job);
     }
+    created = st.pipeline.enqueue_many(
+        created,
+        body.request_id.as_deref().map(|key| (key, &fingerprint)),
+    )?;
     Ok(Json(created))
 }
 
-async fn cancel_job(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {
+async fn cancel_job(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, DomainError> {
     st.pipeline.cancel_job(&id)?;
-    Ok(StatusCode::OK)
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn retry_job(State(st): State<AppState>, Path(id): Path<String>) -> Result<Json<BulkJob>, DomainError> {
+async fn retry_job(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<BulkJob>, DomainError> {
     Ok(Json(st.pipeline.retry_job(&id)?))
 }
 
-async fn reveal_job_file(State(st): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, DomainError> {
+async fn reveal_job_file(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, DomainError> {
     let job = st
         .pipeline
         .store
@@ -900,7 +1385,9 @@ async fn reveal_job_file(State(st): State<AppState>, Path(id): Path<String>) -> 
         .ok_or_else(|| DomainError::NotFound("لا يوجد ملف على الجهاز لهذه المهمة".into()))?;
     let path = PathBuf::from(&path_str);
     if !path.exists() {
-        return Err(DomainError::NotFound("الملف لم يعد موجوداً على الجهاز".into()));
+        return Err(DomainError::NotFound(
+            "الملف لم يعد موجوداً على الجهاز".into(),
+        ));
     }
     #[cfg(windows)]
     {
@@ -912,29 +1399,15 @@ async fn reveal_job_file(State(st): State<AppState>, Path(id): Path<String>) -> 
 }
 
 async fn clear_finished_jobs(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
-    let mut removed = 0usize;
-    for j in st.pipeline.store.list_jobs()? {
-        if matches!(j.stage, JobStage::Done | JobStage::Failed | JobStage::Cancelled) {
-            st.pipeline.store.delete_job(&j.id)?;
-            removed += 1;
-        }
-    }
+    let removed = st.pipeline.clear_finished_jobs()?;
     Ok(Json(json!({ "removed": removed })))
 }
 
-async fn delete_job(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {
-    let _ = st.pipeline.cancel_job(&id);
-    if let Some(j) = st.pipeline.store.get_job(&id)? {
-        if j.local_source_path.is_none()
-            && let Some(p) = j.raw_file_path
-        {
-            let _ = std::fs::remove_file(p);
-        }
-        if let Some(p) = j.output_file_path {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-    st.pipeline.store.delete_job(&id)?;
+async fn delete_job(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, DomainError> {
+    st.pipeline.delete_job(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1001,8 +1474,14 @@ async fn stream_job_video(
             [
                 (header::CONTENT_TYPE, HeaderValue::from_static("video/mp4")),
                 (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
-                (header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600")),
-                (header::CONTENT_LENGTH, HeaderValue::from_str(&len.to_string()).unwrap()),
+                (
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, max-age=3600"),
+                ),
+                (
+                    header::CONTENT_LENGTH,
+                    HeaderValue::from_str(&len.to_string()).unwrap(),
+                ),
                 (
                     header::CONTENT_RANGE,
                     HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")).unwrap(),
@@ -1019,7 +1498,10 @@ async fn stream_job_video(
         [
             (header::CONTENT_TYPE, HeaderValue::from_static("video/mp4")),
             (header::ACCEPT_RANGES, HeaderValue::from_static("bytes")),
-            (header::CONTENT_LENGTH, HeaderValue::from_str(&total.to_string()).unwrap()),
+            (
+                header::CONTENT_LENGTH,
+                HeaderValue::from_str(&total.to_string()).unwrap(),
+            ),
         ],
         Body::from_stream(stream),
     )
@@ -1035,16 +1517,42 @@ async fn publish_job(
     Ok(Json(json!(uploaded)))
 }
 
-async fn job_events_sse(State(st): State<AppState>) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolveUploadRequest {
+    video_id: Option<String>,
+    #[serde(default)]
+    confirmed_not_uploaded: bool,
+}
+
+async fn resolve_upload(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<ResolveUploadRequest>,
+) -> Result<Json<BulkJob>, DomainError> {
+    Ok(Json(st.pipeline.resolve_upload(
+        &id,
+        req.video_id.as_deref(),
+        req.confirmed_not_uploaded,
+    )?))
+}
+
+async fn job_events_sse(
+    State(st): State<AppState>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let rx = st.pipeline.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(ev) => serde_json::to_string(&ev).ok().map(|data| Ok(Event::default().data(data))),
+        Ok(ev) => serde_json::to_string(&ev)
+            .ok()
+            .map(|data| Ok(Event::default().data(data))),
         Err(_) => None,
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-async fn list_accounts(State(st): State<AppState>) -> Result<Json<Vec<PublicYoutubeAccount>>, DomainError> {
+async fn list_accounts(
+    State(st): State<AppState>,
+) -> Result<Json<Vec<PublicYoutubeAccount>>, DomainError> {
     let list = st
         .pipeline
         .store
@@ -1055,7 +1563,10 @@ async fn list_accounts(State(st): State<AppState>) -> Result<Json<Vec<PublicYout
     Ok(Json(list))
 }
 
-async fn delete_account(State(st): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, DomainError> {
+async fn delete_account(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, DomainError> {
     st.pipeline.store.delete_account(&id)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1070,25 +1581,48 @@ fn escape_html(raw: &str) -> String {
 
 async fn youtube_auth_url(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
     let settings = st.pipeline.store.get_settings()?;
-    if settings.google_client_id.trim().is_empty() || settings.google_client_secret.trim().is_empty() {
+    if settings.google_client_id.trim().is_empty()
+        || settings.google_client_secret.trim().is_empty()
+    {
         return Err(DomainError::InvalidInput(
             "Enter your Google OAuth Client ID and Client Secret in Settings first.".into(),
         ));
     }
     let state_token = uuid::Uuid::new_v4().to_string();
-    {
-        let mut states = st.oauth_states.lock().unwrap_or_else(|e| e.into_inner());
-        if states.len() > 32 {
-            states.clear();
-        }
-        states.insert(state_token.clone());
-    }
+    issue_oauth_state(&st.oauth_states, &state_token);
     let redirect = format!("http://127.0.0.1:{}/api/auth/youtube/callback", st.port);
-    let url = st
-        .pipeline
-        .publisher
-        .build_oauth_url(&settings.google_client_id, &redirect, &state_token);
+    let url =
+        st.pipeline
+            .publisher
+            .build_oauth_url(&settings.google_client_id, &redirect, &state_token);
     Ok(Json(json!({ "url": url, "redirectUri": redirect })))
+}
+
+pub(crate) fn issue_oauth_state(states: &Mutex<HashMap<String, Instant>>, token: &str) {
+    let mut states = states.lock().unwrap_or_else(|e| e.into_inner());
+    states.retain(|_, issued| issued.elapsed() < Duration::from_secs(600));
+    if states.len() >= 32
+        && let Some(oldest) = states
+            .iter()
+            .min_by_key(|(_, issued)| **issued)
+            .map(|(s, _)| s.clone())
+    {
+        states.remove(&oldest);
+    }
+    states.insert(token.to_owned(), Instant::now());
+}
+
+pub(crate) fn consume_oauth_state(
+    states: &Mutex<HashMap<String, Instant>>,
+    token: Option<&str>,
+) -> bool {
+    token.is_some_and(|s| {
+        states
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(s)
+            .is_some_and(|issued| issued.elapsed() < Duration::from_secs(600))
+    })
 }
 
 #[derive(Deserialize)]
@@ -1102,20 +1636,18 @@ async fn youtube_auth_callback(
     State(st): State<AppState>,
     Query(q): Query<OAuthCallbackQuery>,
 ) -> Html<String> {
+    let valid_state = consume_oauth_state(&st.oauth_states, q.state.as_deref());
+    if !valid_state {
+        return Html(
+            "<h2>Invalid or expired OAuth state. Please start sign-in from ClipFlow again.</h2>"
+                .into(),
+        );
+    }
     if let Some(err) = q.error {
         let safe_err = escape_html(&err);
         return Html(format!(
             "<h2>YouTube Sign-In Cancelled: {safe_err}</h2><p>You can close this tab.</p>"
         ));
-    }
-    let valid_state = q.state.as_deref().is_some_and(|s| {
-        st.oauth_states
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(s)
-    });
-    if !valid_state {
-        return Html("<h2>Invalid or expired OAuth state. Please start sign-in from ClipFlow again.</h2>".into());
     }
     let Some(code) = q.code else {
         return Html("<h2>Missing OAuth code.</h2>".into());
@@ -1127,11 +1659,21 @@ async fn youtube_auth_callback(
     match st
         .pipeline
         .publisher
-        .exchange_code(&settings.google_client_id, &settings.google_client_secret, &redirect, &code)
+        .exchange_code(
+            &settings.google_client_id,
+            &settings.google_client_secret,
+            &redirect,
+            &code,
+        )
         .await
     {
         Ok(acc) => {
-            let _ = st.pipeline.store.upsert_account(&acc);
+            if let Err(e) = st.pipeline.store.upsert_account(&acc) {
+                tracing::error!("YouTube OAuth account persistence failed: {e}");
+                return Html(
+                    "<h2>Failed to save connected YouTube account. Please retry.</h2>".into(),
+                );
+            }
             let safe_title = escape_html(&acc.channel_title);
             Html(format!(
                 "<html><body style='background:#f8fafc;color:#0f172a;font-family:\"Google Sans\",\"Noto Sans Arabic\",sans-serif;text-align:center;padding:60px'>\
@@ -1140,10 +1682,10 @@ async fn youtube_auth_callback(
                 <script>setTimeout(()=>window.close(), 1500);</script></body></html>"
             ))
         }
-        Err(e) => {
-            let safe_e = escape_html(&e.to_string());
-            Html(format!("<h2>OAuth Error</h2><pre>{safe_e}</pre>"))
-        }
+        Err(_) => Html(
+            "<h2>OAuth Error</h2><p>Sign-in failed. Check your OAuth settings and retry.</p>"
+                .into(),
+        ),
     }
 }
 
@@ -1152,12 +1694,23 @@ async fn serve_embedded_ui(uri: Uri) -> Response {
     let target = if path.is_empty() { "index.html" } else { path };
     if let Some(file) = EmbeddedUi::get(target) {
         let mime = mime_guess::from_path(target).first_or_octet_stream();
-        let hv = HeaderValue::from_str(mime.as_ref()).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+        let hv = HeaderValue::from_str(mime.as_ref())
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
         return ([(header::CONTENT_TYPE, hv)], file.data.into_owned()).into_response();
     }
     if let Some(index) = EmbeddedUi::get("index.html") {
-        return ([(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))], index.data.into_owned())
+        return (
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            )],
+            index.data.into_owned(),
+        )
             .into_response();
     }
-    (StatusCode::NOT_FOUND, "Frontend not built yet. Run `bun run build` in frontend/.").into_response()
+    (
+        StatusCode::NOT_FOUND,
+        "Frontend not built yet. Run `bun run build` in frontend/.",
+    )
+        .into_response()
 }

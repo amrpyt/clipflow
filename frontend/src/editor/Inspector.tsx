@@ -10,6 +10,8 @@ import type {
   SilenceConfig,
 } from "../types";
 import { clamp, opacityToPct, pctToOpacity } from "./geometry";
+import { SILENCE_PRESET_CONFIGS } from "./silencePresets";
+import { CaptionCueEditor } from "./CaptionCueEditor";
 
 type TabId = "transform" | "appearance" | "crop" | "audio" | "captions";
 
@@ -17,38 +19,17 @@ const SILENCE_PRESETS: { id: string; label: string; cfg: SilenceConfig }[] = [
   {
     id: "auto",
     label: "تلقائي (موصى به)",
-    cfg: {
-      enabled: true,
-      thresholdDb: -32,
-      marginBefore: 0.15,
-      marginAfter: 0.15,
-      minCut: 0.25,
-      minClip: 0.2,
-    },
+    cfg: SILENCE_PRESET_CONFIGS.auto,
   },
   {
     id: "fast",
     label: "سريع (قص قوي)",
-    cfg: {
-      enabled: true,
-      thresholdDb: -24,
-      marginBefore: 0.06,
-      marginAfter: 0.1,
-      minCut: 0.15,
-      minClip: 0.08,
-    },
+    cfg: SILENCE_PRESET_CONFIGS.fast,
   },
   {
     id: "off",
     label: "بدون قص",
-    cfg: {
-      enabled: false,
-      thresholdDb: -32,
-      marginBefore: 0.15,
-      marginAfter: 0.15,
-      minCut: 0.25,
-      minClip: 0.2,
-    },
+    cfg: SILENCE_PRESET_CONFIGS.off,
   },
 ];
 
@@ -69,6 +50,8 @@ interface Props {
   onUpdateAudio: (patch: Partial<AudioPolicy>) => void;
   onUpdateSilence: (patch: Partial<SilenceConfig>) => void;
   onUpdateCaptions: (patch: Partial<CaptionStyle>) => void;
+  onBeginInteraction: () => void;
+  onCommitInteraction: () => void;
   onUploadBackground: (file: File) => void;
 }
 
@@ -81,11 +64,22 @@ export const Inspector: React.FC<Props> = ({
   onUpdateAudio,
   onUpdateSilence,
   onUpdateCaptions,
+  onBeginInteraction,
+  onCommitInteraction,
   onUploadBackground,
 }) => {
   const [tab, setTab] = useState<TabId>("appearance");
   const bgUploadRef = useRef<HTMLInputElement | null>(null);
   const bgAssets = assets.filter((a) => a.kind === "background");
+  // Slider gestures and focused numeric/text edits should undo as one action.
+  const rangeGesture = {
+    onPointerDown: onBeginInteraction,
+    onPointerUp: onCommitInteraction,
+    onPointerCancel: onCommitInteraction,
+    onFocus: onBeginInteraction,
+    onBlur: onCommitInteraction,
+  };
+  const textGesture = { onFocus: onBeginInteraction, onBlur: onCommitInteraction };
 
   const activeSilenceId = !doc.silence.enabled
     ? "off"
@@ -137,6 +131,7 @@ export const Inspector: React.FC<Props> = ({
                 <div className="flex items-center gap-1" dir="ltr">
                   <input
                     type="number"
+                    {...textGesture}
                     data-testid="opacity-input"
                     min={0}
                     max={100}
@@ -158,6 +153,7 @@ export const Inspector: React.FC<Props> = ({
 
               <input
                 type="range"
+                {...rangeGesture}
                 data-testid="opacity-slider"
                 min={0}
                 max={100}
@@ -207,6 +203,7 @@ export const Inspector: React.FC<Props> = ({
               </div>
               <input
                 type="range"
+                {...rangeGesture}
                 min={0}
                 max={15}
                 step={0.5}
@@ -263,6 +260,7 @@ export const Inspector: React.FC<Props> = ({
                 <span className="text-xs text-slate-600">اللون</span>
                 <input
                   type="color"
+                  {...textGesture}
                   value={doc.canvas.background.color}
                   onChange={(e) =>
                     onUpdateCanvas({ background: { kind: "solid", color: e.target.value } })
@@ -280,6 +278,7 @@ export const Inspector: React.FC<Props> = ({
                 </div>
                 <input
                   type="range"
+                  {...rangeGesture}
                   min={4}
                   max={50}
                   value={doc.canvas.background.sigma}
@@ -326,6 +325,7 @@ export const Inspector: React.FC<Props> = ({
                   X (%)
                   <input
                     type="number"
+                    {...textGesture}
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.x * 100)}
                     onChange={(e) => {
@@ -346,6 +346,7 @@ export const Inspector: React.FC<Props> = ({
                   Y (%)
                   <input
                     type="number"
+                    {...textGesture}
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.y * 100)}
                     onChange={(e) => {
@@ -366,6 +367,7 @@ export const Inspector: React.FC<Props> = ({
                   Width (%)
                   <input
                     type="number"
+                    {...textGesture}
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.width * 100)}
                     onChange={(e) => {
@@ -392,6 +394,7 @@ export const Inspector: React.FC<Props> = ({
                   Rotation (°)
                   <input
                     type="number"
+                    {...textGesture}
                     disabled={selectedLayer.locked}
                     value={Math.round(selectedLayer.transform.rotationDeg)}
                     onChange={(e) => {
@@ -449,6 +452,7 @@ export const Inspector: React.FC<Props> = ({
                   </div>
                   <input
                     type="range"
+                    {...rangeGesture}
                     data-testid={`crop-${side}-slider`}
                     min={0}
                     max={45}
@@ -523,6 +527,7 @@ export const Inspector: React.FC<Props> = ({
             </div>
             <input
               type="range"
+              {...rangeGesture}
               min={-18}
               max={18}
               step={1}
@@ -534,7 +539,7 @@ export const Inspector: React.FC<Props> = ({
         </div>
       )}
 
-      {/* CAPTIONS TAB: Arabic RTL burned-in captions */}
+      {/* CAPTIONS TAB: timed, user-supplied captions and production burn-in style */}
       {tab === "captions" && (() => {
         const cap: CaptionStyle = doc.captions ?? {
           enabled: false,
@@ -545,12 +550,13 @@ export const Inspector: React.FC<Props> = ({
           positionY: 0.84,
           maxCharsPerLine: 34,
           rtl: true,
-          sampleText: "معاينة الترجمة العربية التلقائية",
+          sampleText: "معاينة شكل الترجمة",
+          cues: [],
         };
         return (
           <div className="flex flex-col gap-3">
             <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800">
-              <span>تفعيل الترجمة العربية</span>
+              <span>حرق الترجمة داخل الفيديو</span>
               <input
                 type="checkbox"
                 data-testid="captions-enabled-toggle"
@@ -561,13 +567,14 @@ export const Inspector: React.FC<Props> = ({
             </label>
 
             <label className="flex flex-col gap-1 text-xs font-semibold text-slate-700">
-              <span>نص معاينة الترجمة</span>
+              <span>نص تجريبي لمعاينة الشكل فقط</span>
               <input
                 type="text"
+                {...textGesture}
                 data-testid="caption-sample-input"
                 value={cap.sampleText}
                 onChange={(e) => onUpdateCaptions({ sampleText: e.target.value })}
-                placeholder="اكتب جملة عربية للمعاينة..."
+                placeholder="مثال لشكل الخط والخلفية..."
                 className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500"
               />
             </label>
@@ -579,6 +586,7 @@ export const Inspector: React.FC<Props> = ({
               </div>
               <input
                 type="range"
+                {...rangeGesture}
                 min={24}
                 max={76}
                 step={2}
@@ -595,6 +603,7 @@ export const Inspector: React.FC<Props> = ({
               </div>
               <input
                 type="range"
+                {...rangeGesture}
                 min={15}
                 max={92}
                 step={1}
@@ -611,6 +620,7 @@ export const Inspector: React.FC<Props> = ({
               </div>
               <input
                 type="range"
+                {...rangeGesture}
                 min={0}
                 max={100}
                 step={5}
@@ -625,6 +635,7 @@ export const Inspector: React.FC<Props> = ({
                 <span>لون النص</span>
                 <input
                   type="color"
+                  {...textGesture}
                   value={cap.textColor}
                   onChange={(e) => onUpdateCaptions({ textColor: e.target.value })}
                   className="h-6 w-8 cursor-pointer rounded border border-slate-200"
@@ -634,12 +645,18 @@ export const Inspector: React.FC<Props> = ({
                 <span>لون الخلفية</span>
                 <input
                   type="color"
+                  {...textGesture}
                   value={cap.bgColor}
                   onChange={(e) => onUpdateCaptions({ bgColor: e.target.value })}
                   className="h-6 w-8 cursor-pointer rounded border border-slate-200"
                 />
               </label>
             </div>
+
+            <CaptionCueEditor
+              cues={cap.cues ?? []}
+              onChange={(cues) => onUpdateCaptions({ cues })}
+            />
           </div>
         );
       })()}

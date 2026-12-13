@@ -8,6 +8,8 @@ mod ports;
 mod services;
 
 #[cfg(test)]
+mod security_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;
@@ -34,14 +36,28 @@ fn data_root() -> PathBuf {
     }
     #[cfg(not(windows))]
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".local").join("share").join("clipflow");
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("clipflow");
     }
     PathBuf::from("clipflow-data")
 }
 
+/// One process owns each data directory, even when different HTTP ports are requested.
+pub(crate) fn lock_data_root(root: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("instance.lock"))?;
+    file.try_lock().map_err(std::io::Error::other)?;
+    Ok(file)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    crate::adapters::self_update::cleanup_old_binary();
     let root = data_root();
     let db_path = root.join("clipflow.db");
     let assets_dir = root.join("assets");
@@ -88,8 +104,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => return Err(e.into()),
     };
 
+    let _data_lock = lock_data_root(&root)?;
+    // The exclusive data-root lock makes previous process-owned scratch safe
+    // to reclaim. Never scan or delete the user's ambient TEMP directory.
+    let _scratch = crate::adapters::workspace::ProcessScratch::start_under_locked_data_root(&root)?;
+    _scratch.activate()?;
+
     // Log to `%LOCALAPPDATA%\ClipFlow\clipflow.log` in release (no console window), stdout in debug.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     #[cfg(not(debug_assertions))]
     {
         if let Ok(log_file) = std::fs::File::create(root.join("clipflow.log")) {
@@ -117,10 +140,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let compositor = Arc::new(FfmpegCompositor::new(tools.clone()));
     let publisher = Arc::new(YoutubeApiAdapter::new());
 
-    tracing::info!("ClipFlow v{} starting on {url}", crate::adapters::self_update::APP_VERSION);
-    tracing::info!("Detected GPU/CPU encoder: {}", compositor.detected_encoder().label());
+    tracing::info!(
+        "ClipFlow v{} starting on {url}",
+        crate::adapters::self_update::APP_VERSION
+    );
+    tracing::info!(
+        "Detected GPU/CPU encoder: {}",
+        compositor.detected_encoder().label()
+    );
 
-    let pipeline = PipelineService::new(store, media, silence, compositor, publisher);
+    let pipeline = PipelineService::try_new_with_workspace_root(
+        store,
+        media,
+        silence,
+        compositor,
+        publisher,
+        root.join("job-workspaces"),
+    )?;
     let state = AppState::new(pipeline, bootstrapper, assets_dir, port);
 
     let allowed_origins = [
@@ -131,7 +167,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let cors = CorsLayer::new()
         .allow_origin(allowed_origins)
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([header::CONTENT_TYPE, header::ACCEPT, header::RANGE]);
 
     let app = api::router(state).layer(cors);
@@ -168,10 +210,28 @@ async fn should_take_over_running_instance(url: &str) -> bool {
         return false;
     }
     let running_ver = body.get("version").and_then(|v| v.as_str()).unwrap_or("");
-    running_ver != crate::adapters::self_update::APP_VERSION
+    should_replace_running_version(running_ver)
 }
 
-/// Gracefully ask the old instance to exit via `/api/app/shutdown`, with a Windows `taskkill /T` fallback.
+/// Refuse to replace a newer, equal or unparseable running version.
+pub(crate) fn should_replace_running_version(running: &str) -> bool {
+    let normalized = running.trim().trim_start_matches(['v', 'V']);
+    let parts: Vec<_> = normalized.split('.').collect();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    crate::adapters::self_update::is_newer_version(
+        crate::adapters::self_update::APP_VERSION,
+        running,
+    )
+}
+
+/// Gracefully ask the verified old ClipFlow instance to exit; never kill every
+/// process named ClipFlow.exe, which could belong to another installation/job.
 async fn terminate_other_instances(url: &str) {
     if let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
@@ -180,13 +240,6 @@ async fn terminate_other_instances(url: &str) {
         let _ = client.post(format!("{url}/api/app/shutdown")).send().await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-    #[cfg(windows)]
-    {
-        let my_pid = std::process::id();
-        let _ = crate::adapters::tool_locator::bg_command(std::path::Path::new("taskkill"))
-            .args(["/F", "/T", "/IM", "ClipFlow.exe", "/FI", &format!("PID ne {my_pid}")])
-            .output();
-    }
 }
 
 /// Open ClipFlow as a clean standalone Desktop App window (Edge/Chrome `--app=` mode) with browser fallback.

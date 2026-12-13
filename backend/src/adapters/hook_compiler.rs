@@ -1,15 +1,20 @@
 //! Modular FFmpeg Hook Intro compiler ("تشاهدون في هذا الفيديو...") with visual filter,
 //! Arabic RTL corner badge (ASS), flash transition, and lossless concat onto the main rendered video.
 
-use std::path::{Path, PathBuf};
+use crate::adapters::process::{self, BoundedCommand};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
+use crate::adapters::ffmpeg_compositor::parse_fps_fraction;
 use crate::adapters::tool_locator::bg_command;
+use crate::domain::edit_plan::RationalFps;
 use crate::domain::error::{AppResult, DomainError};
 use crate::domain::hook_intro::{CornerPosition, HookIntroConfig, HookTransition};
 
 /// Probe `(width, height, fps_int, has_audio)` of an already-rendered main video so the hook intro
 /// matches it 100% identically for lossless `-c copy` concatenation (zero re-encode, zero A/V drift!).
-fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, u32, bool) {
+fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, RationalFps, bool) {
     let out = bg_command(ffprobe)
         .args([
             "-v",
@@ -22,8 +27,8 @@ fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, u32, bool) 
             "csv=p=0",
         ])
         .arg(main_video)
-        .output();
-    let (mut w, mut h, mut fps) = (1920u32, 1080u32, 30u32);
+        .bounded_output(30);
+    let (mut w, mut h, mut fps) = (1920u32, 1080u32, RationalFps { num: 30, den: 1 });
     if let Ok(o) = out {
         let s = String::from_utf8_lossy(&o.stdout);
         let parts: Vec<&str> = s.trim().split(',').collect();
@@ -31,20 +36,25 @@ fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, u32, bool) 
             w = parts[0].trim().parse().unwrap_or(1920);
             h = parts[1].trim().parse().unwrap_or(1080);
         }
-        if let Some(fr) = parts.get(2) {
-            if let Some((n, d)) = fr.trim().split_once('/') {
-                let nf: f64 = n.parse().unwrap_or(30.0);
-                let df: f64 = d.parse::<f64>().unwrap_or(1.0).max(1.0);
-                fps = (nf / df).round().clamp(24.0, 60.0) as u32;
-            } else if let Ok(v) = fr.trim().parse::<f64>() {
-                fps = v.round().clamp(24.0, 60.0) as u32;
-            }
+        if let Some(fr) = parts.get(2)
+            && let Some(rate) = parse_fps_fraction(fr)
+        {
+            fps = rate;
         }
     }
     let has_audio = bg_command(ffprobe)
-        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
         .arg(main_video)
-        .output()
+        .bounded_output(30)
         .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
         .unwrap_or(true);
     (w, h, fps, has_audio)
@@ -52,16 +62,34 @@ fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, u32, bool) 
 
 fn probe_duration_sec(ffprobe: &Path, media: &Path) -> f64 {
     bg_command(ffprobe)
-        .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1"])
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
         .arg(media)
-        .output()
+        .bounded_output(30)
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<f64>()
+                .ok()
+        })
         .filter(|d| d.is_finite() && *d > 0.0)
         .unwrap_or(0.0)
 }
 
-fn build_hook_badge_ass(badge_text: &str, pos: CornerPosition, cw: u32, ch: u32, total_dur_sec: f64) -> String {
+fn build_hook_badge_ass(
+    badge_text: &str,
+    pos: CornerPosition,
+    cw: u32,
+    ch: u32,
+    total_dur_sec: f64,
+) -> String {
     let align = pos.ass_alignment();
     let font_size = ((ch as f32 * 0.040).round() as u32).clamp(26, 56);
     let margin_h = ((cw as f32 * 0.035).round() as u32).max(30);
@@ -77,7 +105,9 @@ fn build_hook_badge_ass(badge_text: &str, pos: CornerPosition, cw: u32, ch: u32,
     while t + 650 <= total_ms {
         let mid = t + 325;
         let end = t + 650;
-        pulse_tags.push_str(&format!("\\t({t},{mid},\\alpha&H68&)\\t({mid},{end},\\alpha&H00&)"));
+        pulse_tags.push_str(&format!(
+            "\\t({t},{mid},\\alpha&H68&)\\t({mid},{end},\\alpha&H00&)"
+        ));
         t = end;
     }
 
@@ -125,7 +155,11 @@ pub fn render_hook_intro_and_prepend(
     media_origin_sec: f64,
     main_video: &Path,
     cfg: &HookIntroConfig,
+    cancel: &AtomicBool,
 ) -> AppResult<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DomainError::Tool("Cancelled by user".into()));
+    }
     if !cfg.enabled || cfg.moments.is_empty() {
         return Ok(());
     }
@@ -136,16 +170,10 @@ pub fn render_hook_intro_and_prepend(
         .moments
         .iter()
         .filter_map(|m| {
-            let (s, e) = if media_origin_sec > 1.0 {
-                // Downloaded clip starts at `media_origin_sec` of the original video — ONLY accept moments inside this window!
-                if m.start_sec >= media_origin_sec - 1.0 {
-                    ((m.start_sec - media_origin_sec).max(0.0), (m.end_sec - media_origin_sec).max(0.0))
-                } else {
-                    return None;
-                }
-            } else {
-                (m.start_sec.max(0.0), m.end_sec.max(0.0))
-            };
+            if m.start_sec < media_origin_sec || m.end_sec <= m.start_sec {
+                return None;
+            }
+            let (s, e) = (m.start_sec - media_origin_sec, m.end_sec - media_origin_sec);
             let clamped_e = if raw_dur > 0.5 { e.min(raw_dur) } else { e };
             (clamped_e > s + 0.4).then_some((s, clamped_e))
         })
@@ -155,15 +183,14 @@ pub fn render_hook_intro_and_prepend(
     }
 
     let (cw, ch, fps, has_audio) = probe_main_video(ffprobe, main_video);
-    let tmp_dir = std::env::temp_dir().join(format!("clipflow-hook-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir)?;
-    struct DirCleanup(PathBuf);
-    impl Drop for DirCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _guard = DirCleanup(tmp_dir.clone());
+    let fps = format!("{}/{}", fps.num, fps.den);
+    let parent = main_video
+        .parent()
+        .ok_or_else(|| DomainError::InvalidInput("missing output parent".into()))?;
+    let work = tempfile::Builder::new()
+        .prefix("clipflow-hook-")
+        .tempdir_in(parent)?;
+    let tmp_dir = work.path();
 
     let hook_mp4 = tmp_dir.join("hook_intro.mp4");
     let ass_path = tmp_dir.join("hook_badge.ass");
@@ -199,7 +226,8 @@ pub fn render_hook_intro_and_prepend(
     }
 
     if !cfg.badge_text.trim().is_empty() {
-        let ass_content = build_hook_badge_ass(&cfg.badge_text, cfg.badge_position, cw, ch, total_hook_dur);
+        let ass_content =
+            build_hook_badge_ass(&cfg.badge_text, cfg.badge_position, cw, ch, total_hook_dur);
         std::fs::write(&ass_path, ass_content)?;
         let esc = escape_ass_path(&ass_path);
         filters.push(format!("{v_cur}ass='{esc}'[h_v2]"));
@@ -210,10 +238,14 @@ pub fn render_hook_intro_and_prepend(
     let trans_start = (total_hook_dur - 0.25).max(0.0);
     match cfg.transition {
         HookTransition::WhiteFlash => {
-            filters.push(format!("{v_cur}fade=t=out:st={trans_start:.3}:d=0.25:color=white[h_vout]"));
+            filters.push(format!(
+                "{v_cur}fade=t=out:st={trans_start:.3}:d=0.25:color=white[h_vout]"
+            ));
         }
         HookTransition::FastDipToBlack | HookTransition::Crossfade => {
-            filters.push(format!("{v_cur}fade=t=out:st={trans_start:.3}:d=0.25:color=black[h_vout]"));
+            filters.push(format!(
+                "{v_cur}fade=t=out:st={trans_start:.3}:d=0.25:color=black[h_vout]"
+            ));
         }
     }
     filters.push("[h_vout]format=yuv420p[h_final]".into());
@@ -228,17 +260,35 @@ pub fn render_hook_intro_and_prepend(
         .arg(&script_path)
         .args(["-map", "[h_final]"]);
     if has_audio {
-        cmd.args(["-map", "[h_a0]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]);
+        cmd.args([
+            "-map", "[h_a0]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        ]);
     }
-    cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart"])
-        .arg(&hook_mp4);
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-movflags",
+        "+faststart",
+    ])
+    .arg(&hook_mp4);
 
-    let out = cmd
-        .output()
-        .map_err(|e| DomainError::Tool(format!("hook intro ffmpeg failed: {e}")))?;
+    let out = process::output(
+        &mut cmd,
+        Duration::from_secs(1800),
+        Some(cancel),
+        1024 * 1024,
+    )
+    .map_err(|e| DomainError::Tool(format!("hook intro ffmpeg failed: {e}")))?;
     if !out.status.success() || !hook_mp4.is_file() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(DomainError::Tool(format!("hook intro render failed: {}", err.trim())));
+        return Err(DomainError::Tool(format!(
+            "hook intro render failed: {}",
+            err.trim()
+        )));
     }
 
     // Universal lossless stitch via MPEG-TS bitstream bridge so libx264 hook + GPU QSV/NVENC main video
@@ -246,13 +296,18 @@ pub fn render_hook_intro_and_prepend(
     let hook_ts = tmp_dir.join("hook.ts");
     let main_ts = tmp_dir.join("main.ts");
     let to_ts = |src: &Path, dst: &Path| -> AppResult<()> {
-        let o = bg_command(ffmpeg)
-            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        let mut cmd = bg_command(ffmpeg);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(src)
             .args(["-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts"])
-            .arg(dst)
-            .output()
-            .map_err(|e| DomainError::Tool(format!("ts bridge failed: {e}")))?;
+            .arg(dst);
+        let o = process::output(
+            &mut cmd,
+            Duration::from_secs(3600),
+            Some(cancel),
+            1024 * 1024,
+        )
+        .map_err(|e| DomainError::Tool(format!("ts bridge failed: {e}")))?;
         if !o.status.success() {
             return Err(DomainError::Tool(format!(
                 "ts bridge error: {}",
@@ -265,30 +320,67 @@ pub fn render_hook_intro_and_prepend(
     to_ts(main_video, &main_ts)?;
 
     let list_path = tmp_dir.join("concat.txt");
-    let esc_hook = hook_ts.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-    let esc_main = main_ts.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
-    std::fs::write(&list_path, format!("file '{esc_hook}'\nfile '{esc_main}'\n"))?;
+    let esc_hook = hook_ts
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "'\\''");
+    let esc_main = main_ts
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "'\\''");
+    std::fs::write(
+        &list_path,
+        format!("file '{esc_hook}'\nfile '{esc_main}'\n"),
+    )?;
 
     let stitched = tmp_dir.join("stitched.mp4");
     let mut cat_cmd = bg_command(ffmpeg);
     cat_cmd
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"])
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+        ])
         .arg(&list_path)
         .args(["-c", "copy"]);
     if has_audio {
         cat_cmd.args(["-bsf:a", "aac_adtstoasc"]);
     }
-    let cat_out = cat_cmd
-        .args(["-movflags", "+faststart"])
-        .arg(&stitched)
-        .output()
-        .map_err(|e| DomainError::Tool(format!("hook concat failed: {e}")))?;
+    cat_cmd.args(["-movflags", "+faststart"]).arg(&stitched);
+    let cat_out = process::output(
+        &mut cat_cmd,
+        Duration::from_secs(3600),
+        Some(cancel),
+        1024 * 1024,
+    )
+    .map_err(|e| DomainError::Tool(format!("hook concat failed: {e}")))?;
 
     if !cat_out.status.success() || !stitched.is_file() {
         let err = String::from_utf8_lossy(&cat_out.stderr);
-        return Err(DomainError::Tool(format!("hook concat error: {}", err.trim())));
+        return Err(DomainError::Tool(format!(
+            "hook concat error: {}",
+            err.trim()
+        )));
     }
 
-    std::fs::copy(&stitched, main_video)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DomainError::Tool("Cancelled by user".into()));
+    }
+    let parent = main_video
+        .parent()
+        .ok_or_else(|| DomainError::InvalidInput("missing output parent".into()))?;
+    let replacement = tempfile::NamedTempFile::new_in(parent)?;
+    std::fs::copy(&stitched, replacement.path())?;
+    replacement.as_file().sync_all()?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DomainError::Tool("Cancelled by user".into()));
+    }
+    replacement.persist(main_video).map_err(|e| e.error)?;
     Ok(())
 }

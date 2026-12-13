@@ -344,7 +344,7 @@ export const EditorCanvas: React.FC<Props> = ({
               );
             })}
 
-            {/* Live Arabic Caption Preview Overlay */}
+            {/* Style-only caption preview; timed cues are burned into exports by the renderer. */}
             {doc.captions?.enabled && (
               <div
                 data-testid="canvas-caption-preview"
@@ -367,7 +367,9 @@ export const EditorCanvas: React.FC<Props> = ({
                 }}
                 className="pointer-events-none absolute left-1/2 z-40 max-w-[86%] rounded-lg px-3 py-1 text-center font-bold shadow-sm"
               >
-                {doc.captions.sampleText?.trim() || "معاينة الترجمة العربية التلقائية"}
+                {doc.captions.cues?.find((cue) => cue.text.trim())?.text
+                  || doc.captions.sampleText?.trim()
+                  || "معاينة شكل الترجمة"}
               </div>
             )}
           </div>

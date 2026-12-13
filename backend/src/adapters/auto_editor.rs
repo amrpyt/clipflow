@@ -1,12 +1,13 @@
 //! `auto-editor` CLI adapter implementing [`SilenceAnalyzerPort`] (`--export v3`).
 
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
+use crate::adapters::process;
 use async_trait::async_trait;
 use serde::Deserialize;
+use std::time::Duration;
 
 use crate::adapters::tool_locator::{ToolPaths, bg_command, find_tool};
 use crate::domain::error::{AppResult, DomainError};
@@ -54,18 +55,24 @@ impl SilenceAnalyzerPort for AutoEditorAdapter {
             .auto_editor
             .clone()
             .or_else(|| find_tool("auto-editor"))
-            .ok_or_else(|| DomainError::Tool("auto-editor.exe not found yet — wait for first-run setup".into()))?;
+            .ok_or_else(|| {
+                DomainError::Tool("auto-editor.exe not found yet — wait for first-run setup".into())
+            })?;
         let media = media_path.to_path_buf();
         let cfg = cfg.clone();
 
         tokio::task::spawn_blocking(move || {
-            let v3_path = std::env::temp_dir().join(format!("clipflow-ae-{}.v3", uuid::Uuid::new_v4()));
-            let mut child = bg_command(&bin)
-                .arg(&media)
+            let scratch = crate::adapters::workspace::managed_tempdir(".tmp-ae-")?;
+            let v3_path = scratch.path().join("export.v3");
+            let mut cmd = bg_command(&bin);
+            cmd.arg(&media)
                 .arg("--edit")
                 .arg(format!("audio:{:.1}dB", cfg.threshold_db))
                 .arg("--margin")
-                .arg(format!("{:.3}s,{:.3}s", cfg.margin_before, cfg.margin_after))
+                .arg(format!(
+                    "{:.3}s,{:.3}s",
+                    cfg.margin_before, cfg.margin_after
+                ))
                 .arg("--smooth")
                 .arg(format!("{:.3}s,{:.3}s", cfg.min_cut, cfg.min_clip))
                 .arg("--export")
@@ -74,41 +81,26 @@ impl SilenceAnalyzerPort for AutoEditorAdapter {
                 .arg(&v3_path)
                 .arg("--progress")
                 .arg("none")
-                .arg("--no-open")
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| DomainError::Tool(format!("auto-editor launch failed: {e}")))?;
-
-            let stderr_handle = child.stderr.take().map(|mut se| {
-                std::thread::spawn(move || {
-                    use std::io::Read;
-                    let mut buf = Vec::new();
-                    let _ = se.read_to_end(&mut buf);
-                    String::from_utf8_lossy(&buf).into_owned()
-                })
-            });
-
-            let status = loop {
-                if cancel.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = std::fs::remove_file(&v3_path);
-                    return Err(DomainError::Tool("Cancelled by user".into()));
-                }
-                match child.try_wait()? {
-                    Some(s) => break s,
-                    None => std::thread::sleep(std::time::Duration::from_millis(80)),
-                }
-            };
-            let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                .arg("--no-open");
+            let result = process::output(
+                &mut cmd,
+                Duration::from_secs(3600),
+                Some(&cancel),
+                1024 * 1024,
+            );
+            let output =
+                result.map_err(|e| DomainError::Tool(format!("auto-editor failed: {e}")))?;
+            let status = output.status;
+            let stderr_text = String::from_utf8_lossy(&output.stderr);
             let v3_text = std::fs::read_to_string(&v3_path);
-            let _ = std::fs::remove_file(&v3_path);
-
             if !status.success() {
-                return Err(DomainError::Tool(format!("auto-editor failed: {}", stderr_text.trim())));
+                return Err(DomainError::Tool(format!(
+                    "auto-editor failed: {}",
+                    stderr_text.trim()
+                )));
             }
-            let json = v3_text.map_err(|e| DomainError::Tool(format!("auto-editor did not produce .v3: {e}")))?;
+            let json = v3_text
+                .map_err(|e| DomainError::Tool(format!("auto-editor did not produce .v3: {e}")))?;
             parse_v3_segments(&json)
         })
         .await
@@ -117,17 +109,16 @@ impl SilenceAnalyzerPort for AutoEditorAdapter {
 }
 
 pub fn parse_v3_segments(json_str: &str) -> AppResult<Vec<KeptSegment>> {
-    let v3: V3Timeline =
-        serde_json::from_str(json_str).map_err(|e| DomainError::Tool(format!("invalid auto-editor v3 JSON: {e}")))?;
+    let v3: V3Timeline = serde_json::from_str(json_str)
+        .map_err(|e| DomainError::Tool(format!("invalid auto-editor v3 JSON: {e}")))?;
     let (num, den) = parse_timebase(&v3.timebase)?;
     let fps = num as f64 / den as f64;
-    let raw = v3
-        .v
-        .first()
-        .filter(|s| !s.is_empty())
-        .or_else(|| v3.a.first())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let raw =
+        v3.v.first()
+            .filter(|s| !s.is_empty())
+            .or_else(|| v3.a.first())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
 
     let mut segs: Vec<KeptSegment> = raw
         .iter()
@@ -158,8 +149,14 @@ pub fn parse_v3_segments(json_str: &str) -> AppResult<Vec<KeptSegment>> {
 
 fn parse_timebase(tb: &str) -> AppResult<(i64, i64)> {
     if let Some((n, d)) = tb.trim().split_once('/') {
-        let num = n.trim().parse::<i64>().map_err(|_| DomainError::Tool(format!("bad timebase {tb}")))?;
-        let den = d.trim().parse::<i64>().map_err(|_| DomainError::Tool(format!("bad timebase {tb}")))?;
+        let num = n
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| DomainError::Tool(format!("bad timebase {tb}")))?;
+        let den = d
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| DomainError::Tool(format!("bad timebase {tb}")))?;
         if num > 0 && den > 0 {
             return Ok((num, den));
         }

@@ -42,20 +42,24 @@ pub fn compile_render_plan(
     asset_paths: &HashMap<String, PathBuf>,
     is_still_preview: bool,
     audio_concat_manifest: Option<PathBuf>,
+    temp_dir: &Path,
 ) -> AppResult<BuiltFiltergraph> {
     doc.validate()?;
     doc.verify_assets_present(asset_paths)?;
 
-    let fps = match doc.canvas.fps_mode.as_str() {
-        "fixed" => doc.canvas.fixed_fps.unwrap_or(probe.fps).as_f64(),
-        _ => probe.fps.as_f64(),
+    let rate = match doc.canvas.fps_mode.as_str() {
+        "fixed" => doc.canvas.fixed_fps.unwrap_or(probe.fps),
+        _ => probe.fps,
     };
+    let fps = rate.as_f64();
+    let fps_expr = format!("{}/{}", rate.num, rate.den);
     let cw = doc.canvas.width;
     let ch = doc.canvas.height;
     let min_dim = cw.min(ch) as f32;
 
     let mut extra_inputs: Vec<ExtraInput> = Vec::new();
-    let mut temp_files: Vec<PathBuf> = Vec::new();
+    let mut temp_guard = crate::adapters::ffmpeg_compositor::TempFilesGuard(Vec::new());
+    let temp_files = &mut temp_guard.0;
     let mut filters: Vec<String> = Vec::new();
 
     // 1. Optional timeline cut (exact trim + silence removal) on input 0.
@@ -75,7 +79,9 @@ pub fn compile_render_plan(
             })
             .collect::<Vec<_>>()
             .join("+");
-        filters.push(format!("[0:v]fps={fps:.2},select='{expr}',setpts=N/({fps:.2}*TB)[v_cut]"));
+        filters.push(format!(
+            "[0:v]fps={fps_expr},select='{expr}',setpts=N/(({fps_expr})*TB)[v_cut]"
+        ));
 
         let audio_src = if !probe.has_audio || doc.audio_policy.mute {
             None
@@ -103,7 +109,10 @@ pub fn compile_render_plan(
     let audio_out_label = if let Some(a_in) = raw_audio_spec {
         let mut a_filters = Vec::new();
         if doc.audio_policy.gain_db.abs() > 0.05 {
-            a_filters.push(format!("volume={:.2}dB", doc.audio_policy.gain_db.clamp(-30.0, 24.0)));
+            a_filters.push(format!(
+                "volume={:.2}dB",
+                doc.audio_policy.gain_db.clamp(-30.0, 24.0)
+            ));
         }
         if doc.audio_policy.normalize {
             a_filters.push("dynaudnorm=f=150:g=15:p=0.95".into());
@@ -128,7 +137,10 @@ pub fn compile_render_plan(
         LayerSpec::SourceVideo(v) => v.visible && v.opacity > 0.0,
         _ => false,
     });
-    let v_for_fg = if matches!(doc.canvas.background, CanvasBackground::BlurredSource { .. }) {
+    let v_for_fg = if matches!(
+        doc.canvas.background,
+        CanvasBackground::BlurredSource { .. }
+    ) {
         if has_visible_source {
             filters.push(format!("{v_src}split=2[v_fg_in][v_bg_in]"));
             "[v_fg_in]"
@@ -144,7 +156,9 @@ pub fn compile_render_plan(
     match &doc.canvas.background {
         CanvasBackground::Solid { color } => {
             let hex = sanitize_hex(color);
-            filters.push(format!("color=c=0x{hex}:s={cw}x{ch}:r={fps:.2},format=rgba[bg]"));
+            filters.push(format!(
+                "color=c=0x{hex}:s={cw}x{ch}:r={fps_expr},format=rgba[bg]"
+            ));
         }
         CanvasBackground::BlurredSource { sigma } => {
             let s = sigma.clamp(2.0, 60.0);
@@ -153,15 +167,15 @@ pub fn compile_render_plan(
             ));
         }
         CanvasBackground::Image { asset_id } => {
-            let bg_path = asset_paths
-                .get(asset_id)
-                .ok_or_else(|| DomainError::InvalidInput(format!("missing background asset '{asset_id}'")))?;
+            let bg_path = asset_paths.get(asset_id).ok_or_else(|| {
+                DomainError::InvalidInput(format!("missing background asset '{asset_id}'"))
+            })?;
             let idx = extra_inputs.len() + 1;
             extra_inputs.push(ExtraInput {
                 path: bg_path.clone(),
                 loop_video: !is_still_preview,
                 is_concat_demuxer: false,
-                framerate: (!is_still_preview).then_some(fps),
+                framerate: (!is_still_preview).then_some(rate),
             });
             filters.push(format!(
                 "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},format=rgba[bg]"
@@ -180,7 +194,11 @@ pub fn compile_render_plan(
                     continue;
                 }
                 let tw = (((cw as f32 * v.transform.width).round() as u32).max(32) / 2) * 2;
-                let th = (((ch as f32 * v.transform.height.unwrap_or(v.transform.width)).round() as u32).max(32) / 2) * 2;
+                let th = (((ch as f32 * v.transform.height.unwrap_or(v.transform.width)).round()
+                    as u32)
+                    .max(32)
+                    / 2)
+                    * 2;
 
                 let mut chain = Vec::new();
                 // Independent source crop BEFORE scale/fit/corner-radius
@@ -215,16 +233,14 @@ pub fn compile_render_plan(
                     }
                 }
                 chain.push("format=rgba".into());
-                if v.opacity < 0.9999 {
-                    chain.push(format!("colorchannelmixer=aa={:.4}", v.opacity));
-                }
                 filters.push(format!("{v_for_fg}{}[v_prep_{idx_layer}]", chain.join(",")));
 
                 let mut v_lbl = format!("[v_prep_{idx_layer}]");
                 let radius_px = (v.corner_radius * min_dim).round() as u32;
                 if radius_px > 0 {
                     let mask_path =
-                        std::env::temp_dir().join(format!("clipflow-mask-{}.png", uuid::Uuid::new_v4()));
+                        temp_dir.join(format!("clipflow-mask-{}.png", uuid::Uuid::new_v4()));
+                    temp_files.push(mask_path.clone());
                     generate_rounded_mask_png(tw, th, radius_px, &mask_path)?;
                     let m_idx = extra_inputs.len() + 1;
                     extra_inputs.push(ExtraInput {
@@ -233,10 +249,19 @@ pub fn compile_render_plan(
                         is_concat_demuxer: false,
                         framerate: None,
                     });
-                    temp_files.push(mask_path);
                     filters.push(format!("[{m_idx}:v]format=gray[v_mask_{idx_layer}]"));
-                    filters.push(format!("{v_lbl}[v_mask_{idx_layer}]alphamerge[v_rnd_{idx_layer}]"));
+                    filters.push(format!(
+                        "{v_lbl}[v_mask_{idx_layer}]alphamerge[v_rnd_{idx_layer}]"
+                    ));
                     v_lbl = format!("[v_rnd_{idx_layer}]");
+                }
+                if v.opacity < 0.9999 {
+                    let next = format!("[v_alpha_{idx_layer}]");
+                    filters.push(format!(
+                        "{v_lbl}colorchannelmixer=aa={:.4}{next}",
+                        v.opacity
+                    ));
+                    v_lbl = next;
                 }
                 if v.transform.rotation_deg.abs() > 0.05 {
                     let rad = v.transform.rotation_deg.to_radians();
@@ -248,12 +273,18 @@ pub fn compile_render_plan(
 
                 let next = format!("[comp_{idx_layer}]");
                 if v.transform.rotation_deg.abs() > 0.05 {
-                    let x_expr = format!("(W*{:.5})-(w*{:.5})", v.transform.x, v.transform.anchor_x);
-                    let y_expr = format!("(H*{:.5})-(h*{:.5})", v.transform.y, v.transform.anchor_y);
-                    filters.push(format!("{cur}{v_lbl}overlay=x='{x_expr}':y='{y_expr}'{shortest}{next}"));
+                    let x_expr =
+                        format!("(W*{:.5})-(w*{:.5})", v.transform.x, v.transform.anchor_x);
+                    let y_expr =
+                        format!("(H*{:.5})-(h*{:.5})", v.transform.y, v.transform.anchor_y);
+                    filters.push(format!(
+                        "{cur}{v_lbl}overlay=x='{x_expr}':y='{y_expr}'{shortest}{next}"
+                    ));
                 } else {
-                    let ox = (cw as f32 * v.transform.x - tw as f32 * v.transform.anchor_x).round() as i32;
-                    let oy = (ch as f32 * v.transform.y - th as f32 * v.transform.anchor_y).round() as i32;
+                    let ox = (cw as f32 * v.transform.x - tw as f32 * v.transform.anchor_x).round()
+                        as i32;
+                    let oy = (ch as f32 * v.transform.y - th as f32 * v.transform.anchor_y).round()
+                        as i32;
                     filters.push(format!("{cur}{v_lbl}overlay={ox}:{oy}{shortest}{next}"));
                 }
                 cur = next;
@@ -263,9 +294,9 @@ pub fn compile_render_plan(
                 if !img.visible || img.opacity <= 0.0 {
                     continue;
                 }
-                let path = asset_paths
-                    .get(&img.asset_id)
-                    .ok_or_else(|| DomainError::InvalidInput(format!("missing image asset '{}'", img.asset_id)))?;
+                let path = asset_paths.get(&img.asset_id).ok_or_else(|| {
+                    DomainError::InvalidInput(format!("missing image asset '{}'", img.asset_id))
+                })?;
                 let i_idx = extra_inputs.len() + 1;
                 extra_inputs.push(ExtraInput {
                     path: path.clone(),
@@ -289,7 +320,9 @@ pub fn compile_render_plan(
                 }
                 if img.transform.rotation_deg.abs() > 0.05 {
                     let rad = img.transform.rotation_deg.to_radians();
-                    chain.push(format!("rotate={rad:.5}:c=none:ow=rotw({rad:.5}):oh=roth({rad:.5})"));
+                    chain.push(format!(
+                        "rotate={rad:.5}:c=none:ow=rotw({rad:.5}):oh=roth({rad:.5})"
+                    ));
                 }
                 let img_lbl = format!("[img_{idx_layer}]");
                 filters.push(format!("[{i_idx}:v]{}{img_lbl}", chain.join(",")));
@@ -300,34 +333,41 @@ pub fn compile_render_plan(
                 let x_expr = format!("(W*{:.5})-(w*{:.5})", img.transform.x, ax);
                 let y_expr = format!("(H*{:.5})-(h*{:.5})", img.transform.y, ay);
                 let next = format!("[comp_{idx_layer}]");
-                filters.push(format!("{cur}{img_lbl}overlay=x='{x_expr}':y='{y_expr}'{next}"));
+                filters.push(format!(
+                    "{cur}{img_lbl}overlay=x='{x_expr}':y='{y_expr}'{next}"
+                ));
                 cur = next;
             }
         }
     }
 
-    // Optional burned-in Arabic/RTL captions (ASS) — shared across preview and final export.
+    // Preview uses the style sample; export uses source-relative cues retimed through
+    // the same trim/silence EditPlan as video and audio.
     if doc.captions.enabled {
-        let preview_text = if doc.captions.sample_text.trim().is_empty() {
-            "معاينة الترجمة العربية التلقائية".to_string()
-        } else {
-            doc.captions.sample_text.trim().to_string()
-        };
         let cues = if is_still_preview {
+            let preview_text = if let Some(first_cue) = doc.captions.cues.first() {
+                first_cue.text.trim().to_string()
+            } else if doc.captions.sample_text.trim().is_empty() {
+                "معاينة الترجمة".to_string()
+            } else {
+                doc.captions.sample_text.trim().to_string()
+            };
             vec![CaptionCue {
                 start_us: 0,
                 end_us: 10_000_000,
                 text: preview_text,
             }]
+        } else if let Some(plan) = edit_plan {
+            crate::domain::captions::retime_captions_for_edit_plan(&doc.captions.cues, plan)
         } else {
-            Vec::new()
+            doc.captions.cues.clone()
         };
         if !cues.is_empty() {
-            let ass_path = std::env::temp_dir().join(format!("clipflow-cap-{}.ass", uuid::Uuid::new_v4()));
+            let ass_path = temp_dir.join(format!("clipflow-cap-{}.ass", uuid::Uuid::new_v4()));
             let ass_text = format_ass_subtitle(&cues, &doc.captions, cw, ch);
+            temp_files.push(ass_path.clone());
             std::fs::write(&ass_path, ass_text)?;
             let escaped = escape_ffmpeg_filter_path(&ass_path);
-            temp_files.push(ass_path);
             let next = "[comp_cap]".to_string();
             filters.push(format!("{cur}ass='{escaped}'{next}"));
             cur = next;
@@ -342,7 +382,7 @@ pub fn compile_render_plan(
         script: filters.join(";\n"),
         video_out_label: final_lbl,
         audio_out_label,
-        temp_files,
+        temp_files: std::mem::take(temp_files),
     })
 }
 

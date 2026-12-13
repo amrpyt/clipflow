@@ -13,24 +13,32 @@ import type {
   SilenceConfig,
   TranscriptSegment,
   VideoMetadata,
-  VideoTemplate,
 } from "./types";
 
+async function responseError(res: Response, fallback: string): Promise<Error> {
+  const text = await res.text().catch(() => "");
+  let message = fallback;
+  try {
+    const body = JSON.parse(text);
+    if (typeof body?.error === "string" && body.error) message = body.error;
+    else if (text && typeof body === "string") message = body;
+  } catch {
+    if (text) message = text;
+  }
+  return new Error(message);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!(init?.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     ...init,
+    headers,
   });
   if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const body = await res.json();
-      if (body?.error) msg = body.error;
-    } catch {
-      const text = await res.text().catch(() => "");
-      if (text) msg = text;
-    }
-    throw new Error(msg);
+    throw await responseError(res, `HTTP ${res.status}`);
   }
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -77,12 +85,7 @@ export const api = {
   uploadCookies: async (file: File): Promise<AppSettings> => {
     const fd = new FormData();
     fd.append("file", file);
-    const res = await fetch("/api/settings/cookies", { method: "POST", body: fd });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j?.error || `Upload failed (${res.status})`);
-    }
-    return res.json();
+    return request<AppSettings>("/api/settings/cookies", { method: "POST", body: fd });
   },
   autoImportCookies: () =>
     request<{ found: boolean; sourceFile?: string; settings?: AppSettings }>(
@@ -124,15 +127,19 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ videoTitle, clipStartSec, clipEndSec, hookCount, segments }),
     }),
-  parseHooks: (text: string, clipStartSec?: number, clipEndSec?: number) =>
-    request<{ moments: import("./types").HookMoment[] }>("/api/videos/parse-hooks", {
+  parseHooks: (text: string, clipStartSec?: number, clipEndSec?: number) => {
+    const hasRange = clipStartSec != null && clipEndSec != null
+      && Number.isFinite(clipStartSec) && Number.isFinite(clipEndSec)
+      && clipStartSec >= 0 && clipEndSec > clipStartSec;
+    return request<{ moments: import("./types").HookMoment[] }>("/api/videos/parse-hooks", {
       method: "POST",
       body: JSON.stringify({
         text,
-        clipStartSec: clipStartSec && clipEndSec && clipEndSec > clipStartSec ? clipStartSec : null,
-        clipEndSec: clipStartSec && clipEndSec && clipEndSec > clipStartSec ? clipEndSec : null,
+        clipStartSec: hasRange ? clipStartSec : null,
+        clipEndSec: hasRange ? clipEndSec : null,
       }),
-    }),
+    });
+  },
   suggestHooks: (
     segments: TranscriptSegment[],
     clipStartSec: number,
@@ -167,15 +174,6 @@ export const api = {
   jobWaveform: (id: string) =>
     request<{ durationSec: number; peaks: number[] }>(`/api/jobs/${id}/waveform`),
 
-  listTemplates: () => request<VideoTemplate[]>("/api/templates"),
-  saveTemplate: (tpl: VideoTemplate) =>
-    request<VideoTemplate>(tpl.id ? `/api/templates/${tpl.id}` : "/api/templates", {
-      method: tpl.id ? "PUT" : "POST",
-      body: JSON.stringify(tpl),
-    }),
-  deleteTemplate: (id: string) =>
-    request<void>(`/api/templates/${id}`, { method: "DELETE" }),
-
   listCompositions: () => request<CompositionDocument[]>("/api/compositions"),
   saveComposition: (doc: CompositionDocument) =>
     request<CompositionDocument>("/api/compositions", {
@@ -204,14 +202,7 @@ export const api = {
       }),
     });
     if (!res.ok) {
-      let msg = `Preview failed (${res.status})`;
-      try {
-        const j = await res.json();
-        if (j?.error) msg = j.error;
-      } catch {
-        // ignore
-      }
-      throw new Error(msg);
+      throw await responseError(res, `Preview failed (${res.status})`);
     }
     const blob = await res.blob();
     return URL.createObjectURL(blob);
@@ -220,7 +211,7 @@ export const api = {
   listBindings: () => request<ChannelBinding[]>("/api/template-bindings"),
   saveBinding: (channelKey: string, templateId: string) =>
     request<ChannelBinding>("/api/template-bindings", {
-      method: "POST",
+      method: "PUT",
       body: JSON.stringify({ channelKey, templateId }),
     }),
   deleteBinding: (channelKey: string) =>
@@ -228,41 +219,12 @@ export const api = {
       method: "DELETE",
     }),
 
-  previewTemplate: async (template: VideoTemplate, sampleUrl?: string, atSec?: number): Promise<string> => {
-    const res = await fetch("/api/templates/preview", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        template,
-        sampleUrl: sampleUrl?.trim() || null,
-        atSec: atSec ?? 5,
-      }),
-    });
-    if (!res.ok) {
-      let msg = `Preview failed (${res.status})`;
-      try {
-        const j = await res.json();
-        if (j?.error) msg = j.error;
-      } catch {
-        // ignore
-      }
-      throw new Error(msg);
-    }
-    const blob = await res.blob();
-    return URL.createObjectURL(blob);
-  },
-
   listAssets: () => request<MediaAsset[]>("/api/assets"),
   uploadAsset: async (kind: "logo" | "background" | "thumbnail", file: File): Promise<MediaAsset> => {
     const fd = new FormData();
     fd.append("kind", kind);
     fd.append("file", file);
-    const res = await fetch("/api/assets", { method: "POST", body: fd });
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      throw new Error(j?.error || `Upload failed (${res.status})`);
-    }
-    return res.json();
+    return request<MediaAsset>("/api/assets", { method: "POST", body: fd });
   },
   deleteAsset: (id: string) => request<void>(`/api/assets/${id}`, { method: "DELETE" }),
   assetFileUrl: (id: string) => `/api/assets/${id}/file`,
@@ -273,6 +235,7 @@ export const api = {
       url: string;
       localSourcePath?: string | null;
       templateId?: string | null;
+      forceNeutral?: boolean;
       targetAccountId?: string | null;
       hookIntro?: import("./types").HookIntroConfig | null;
       autoPublish?: PublishRequest | null;
@@ -283,10 +246,11 @@ export const api = {
     quality: QualityPreset,
     templateId: string | null,
     silenceOverride?: SilenceConfig | null,
+    requestId?: string,
   ) =>
     request<BulkJob[]>("/api/jobs/bulk", {
       method: "POST",
-      body: JSON.stringify({ clips, quality, templateId, silenceOverride: silenceOverride ?? null }),
+      body: JSON.stringify({ clips, quality, templateId, silenceOverride: silenceOverride ?? null, requestId }),
     }),
   cancelJob: (id: string) => request<void>(`/api/jobs/${id}/cancel`, { method: "POST" }),
   retryJob: (id: string) => request<BulkJob>(`/api/jobs/${id}/retry`, { method: "POST" }),
@@ -298,6 +262,11 @@ export const api = {
     request<{ videoId: string; url: string }>(`/api/jobs/${id}/publish`, {
       method: "POST",
       body: JSON.stringify(req),
+    }),
+  resolveUpload: (id: string, resolution: { videoId: string } | { confirmedNotUploaded: true }) =>
+    request<BulkJob>(`/api/jobs/${id}/resolve-upload`, {
+      method: "POST",
+      body: JSON.stringify(resolution),
     }),
 
   listAccounts: () => request<PublicYoutubeAccount[]>("/api/accounts"),

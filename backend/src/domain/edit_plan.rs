@@ -63,7 +63,9 @@ impl EditPlan {
         speech_intervals: Option<&[TimeIntervalUs]>,
     ) -> AppResult<Self> {
         if media_duration_us <= 0 {
-            return Err(DomainError::InvalidInput("media duration must be positive".into()));
+            return Err(DomainError::InvalidInput(
+                "media duration must be positive".into(),
+            ));
         }
 
         // Convert requested source interval to local downloaded-media coordinates.
@@ -90,7 +92,10 @@ impl EditPlan {
                     let a = s.start_us.max(trim_start_us);
                     let b = s.end_us.min(trim_end_us);
                     if b > a {
-                        clipped.push(TimeIntervalUs { start_us: a, end_us: b });
+                        clipped.push(TimeIntervalUs {
+                            start_us: a,
+                            end_us: b,
+                        });
                     }
                 }
                 clipped.sort_by_key(|i| i.start_us);

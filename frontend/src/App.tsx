@@ -81,7 +81,7 @@ export default function App() {
 
   // Fetch version + silent update check on startup
   useEffect(() => {
-    api.health().then((h: any) => {
+    api.health().then((h) => {
       if (h?.version) setAppVersion(h.version);
     }).catch(() => {});
     api.checkUpdate().then(setUpdateInfo).catch(() => {});
@@ -133,7 +133,7 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 1200));
       while (Date.now() < deadline && !unmountedRef.current) {
         try {
-          const h: any = await api.health();
+          const h = await api.health();
           if (h?.ok && (!targetVer || h.version === targetVer)) {
             window.location.reload();
             return;
@@ -573,6 +573,9 @@ export default function App() {
           onClick={() => setSettingsOpen(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="الحساب والإعدادات السريعة"
             className="w-full max-w-md space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >

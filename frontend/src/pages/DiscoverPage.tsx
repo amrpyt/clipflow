@@ -26,8 +26,10 @@ import {
 import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { HookIntroPanel, createDefaultHookIntro } from "../components/HookIntroPanel";
 import { Timeline, peaksFromTranscript } from "../editor/Timeline";
+import { SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
 import {
   fmtTime,
+  fmtClipTime,
   type ChannelBinding,
   type CompositionDocument,
   type HookIntroConfig,
@@ -39,22 +41,24 @@ import {
   type VideoMetadata,
 } from "../types";
 import { localizeError } from "../utils/errorLocalization";
+import { isCurrentAnalysis, parsePublishTags, resolveBoundTemplateId, validateClipRange } from "./discoverModel";
+import { singleFlight } from "../utils/singleFlight";
 
 const SILENCE_MODES: { id: string; label: string; cfg: SilenceConfig }[] = [
   {
     id: "auto",
     label: "تلقائي (موصى به)",
-    cfg: { enabled: true, thresholdDb: -32, marginBefore: 0.15, marginAfter: 0.15, minCut: 0.25, minClip: 0.2 },
+    cfg: SILENCE_PRESET_CONFIGS.auto,
   },
   {
     id: "fast",
     label: "قص قوي وسريع",
-    cfg: { enabled: true, thresholdDb: -24, marginBefore: 0.06, marginAfter: 0.1, minCut: 0.15, minClip: 0.08 },
+    cfg: SILENCE_PRESET_CONFIGS.fast,
   },
   {
     id: "off",
     label: "بدون قص سكتات",
-    cfg: { enabled: false, thresholdDb: -32, marginBefore: 0.15, marginAfter: 0.15, minCut: 0.25, minClip: 0.2 },
+    cfg: SILENCE_PRESET_CONFIGS.off,
   },
 ];
 
@@ -82,6 +86,7 @@ interface ClipRow {
   toText: string;
   title: string;
   templateId: string;
+  templateSource: "manual" | "auto";
   targetAccountId: string;
   hookIntro: HookIntroConfig;
   autoPublish: AutoPublishDraft;
@@ -106,6 +111,7 @@ function makeRow(url = "", defaultTemplateId = "", defaultAccountId = ""): ClipR
     toText: "",
     title: "",
     templateId: defaultTemplateId,
+    templateSource: "auto",
     targetAccountId: defaultAccountId,
     hookIntro: createDefaultHookIntro(),
     autoPublish: createDefaultAutoPublish(),
@@ -137,8 +143,10 @@ export const DiscoverPage: React.FC<Props> = ({
   onRefreshBindings,
   onJobsQueued,
 }) => {
-  const defaultTplId = compositions[0]?.templateId ?? "";
   const defaultAccId = accounts[0]?.id ?? "";
+  const defaultTplId = accounts[0]
+    ? resolveBoundTemplateId(accounts[0], bindings, compositions) ?? ""
+    : "";
 
   const [rows, setRows] = useState<ClipRow[]>(() => [makeRow("", defaultTplId, defaultAccId)]);
   const [quality, setQuality] = useState<QualityPreset>("mp41080");
@@ -154,6 +162,15 @@ export const DiscoverPage: React.FC<Props> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const didInitTplRef = useRef(Boolean(defaultTplId));
   const didInitAccRef = useRef(Boolean(defaultAccId));
+  const analysisRequestsRef = useRef(new Map<string, { url: string; token: number }>());
+  const nextAnalysisTokenRef = useRef(0);
+  const enqueueOnceRef = useRef(singleFlight());
+  const pendingEnqueueRef = useRef<{
+    signature: string;
+    files: (File | null)[];
+    requestId: string;
+    clips: Parameters<typeof api.enqueueBulk>[0];
+  } | null>(null);
 
   // Fill initial card defaults ONCE when compositions/accounts load asynchronously (never overwrite explicit user choice!)
   useEffect(() => {
@@ -171,22 +188,51 @@ export const DiscoverPage: React.FC<Props> = ({
     );
   }, [defaultTplId, defaultAccId]);
 
+  // Asynchronous binding/account loads should resolve automatic rows to the
+  // saved channel policy, without ever overriding an explicit manual choice.
+  useEffect(() => {
+    setRows((prev) => {
+      let changed = false;
+      const next = prev.map((row) => {
+        if (row.templateSource === "manual" || !row.targetAccountId) return row;
+        const account = accounts.find((a) => a.id === row.targetAccountId);
+        const templateId = account ? resolveBoundTemplateId(account, bindings, compositions) ?? "" : "";
+        if (row.templateId === templateId) return row;
+        changed = true;
+        return { ...row, templateId };
+      });
+      return changed ? next : prev;
+    });
+  }, [accounts, bindings, compositions]);
+
   const localizedErr = error ? localizeError(error) : null;
 
   function updateRow(id: string, patch: Partial<ClipRow>) {
-    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+    const current = rows.find((row) => row.id === id);
+    const sourceChanged = Boolean(current && (
+      (patch.url !== undefined && patch.url !== current.url)
+      || (patch.sourceKind !== undefined && patch.sourceKind !== current.sourceKind)
+    ));
+    if (sourceChanged) {
+      analysisRequestsRef.current.delete(id);
+    }
+    setRows((prev) => prev.map((r) => (r.id === id ? {
+      ...r,
+      // A pending analysis belongs to the previous URL/source. Reset its disabled
+      // state immediately, even if that HTTP response never returns.
+      ...(sourceChanged ? {
+        analyzing: false, meta: null, segments: undefined, timelineOpen: false,
+        fromText: "", toText: "",
+      } : {}),
+      ...patch,
+    } : r)));
   }
 
   function handleSelectRowChannel(row: ClipRow, accountId: string) {
     const acc = accounts.find((a) => a.id === accountId);
     const patch: Partial<ClipRow> = { targetAccountId: accountId };
-    if (acc) {
-      const bound = bindings.find(
-        (b) => b.channelKey.toLowerCase() === acc.channelTitle.trim().toLowerCase(),
-      );
-      if (bound && compositions.some((c) => c.templateId === bound.templateId)) {
-        patch.templateId = bound.templateId;
-      }
+    if (row.templateSource === "auto") {
+      patch.templateId = acc ? resolveBoundTemplateId(acc, bindings, compositions) ?? "" : "";
     }
     updateRow(row.id, patch);
   }
@@ -234,8 +280,8 @@ export const DiscoverPage: React.FC<Props> = ({
         localDurationSec: dur,
         localPeaks: info.peaks ?? [],
         mode: "full",
-        fromText: fmtTime(0),
-        toText: dur > 0 ? fmtTime(dur) : "",
+        fromText: fmtClipTime(0),
+        toText: dur > 0 ? fmtClipTime(dur) : "",
         timelineOpen: dur > 0,
       });
       onNotify(`تم اختيار "${info.fileName}" واستخراج التايم لاين الصوتي!`);
@@ -267,22 +313,37 @@ export const DiscoverPage: React.FC<Props> = ({
       updateRow(row.id, { timelineOpen: !row.timelineOpen });
       return;
     }
+    const requestUrl = row.url.trim();
+    const request = { url: requestUrl, token: ++nextAnalysisTokenRef.current };
+    analysisRequestsRef.current.set(row.id, request);
     setError(null);
     updateRow(row.id, { analyzing: true });
     try {
-      const res = await api.analyzeVideo(row.url.trim());
-      const defaultEnd = Math.max(10, Math.min(res.metadata.durationSec || 60, 120));
-      updateRow(row.id, {
-        analyzing: false,
-        meta: res.metadata,
-        segments: res.transcript,
-        timelineOpen: true,
-        fromText: row.fromText || fmtTime(0),
-        toText: row.toText || fmtTime(defaultEnd),
-      });
+      const res = await api.analyzeVideo(requestUrl);
+      if (analysisRequestsRef.current.get(row.id) !== request) return;
+      const defaultEnd = res.metadata.durationSec > 0
+        ? Math.min(res.metadata.durationSec, 120) : 60;
+      setRows((prev) => prev.map((current) =>
+        current.id === row.id && isCurrentAnalysis(requestUrl, current.url, current.sourceKind)
+          ? {
+              ...current,
+              analyzing: false,
+              meta: res.metadata,
+              segments: res.transcript,
+              timelineOpen: true,
+              fromText: current.fromText || fmtClipTime(0),
+              toText: current.toText || fmtClipTime(defaultEnd),
+            }
+          : current,
+      ));
     } catch (err) {
+      if (analysisRequestsRef.current.get(row.id) !== request) return;
       updateRow(row.id, { analyzing: false });
       setError(err instanceof Error ? err.message : "تعذر قراءة بيانات الفيديو");
+    } finally {
+      if (analysisRequestsRef.current.get(row.id) === request) {
+        analysisRequestsRef.current.delete(row.id);
+      }
     }
   }
 
@@ -298,8 +359,8 @@ export const DiscoverPage: React.FC<Props> = ({
       const importedRows: ClipRow[] = parsed.map((c) => ({
         ...makeRow(c.url || fallbackUrl, defaultTplId, defaultAccId),
         mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
-        fromText: c.endSec > c.startSec ? fmtTime(c.startSec) : "",
-        toText: c.endSec > c.startSec ? fmtTime(c.endSec) : "",
+        fromText: c.endSec > c.startSec ? fmtClipTime(c.startSec) : "",
+        toText: c.endSec > c.startSec ? fmtClipTime(c.endSec) : "",
         title: c.title,
       }));
       setRows((prev) => {
@@ -317,17 +378,22 @@ export const DiscoverPage: React.FC<Props> = ({
   }
 
   async function handleStartAll() {
+    await enqueueOnceRef.current(async () => {
+    setEnqueuing(true);
+    try {
     setError(null);
     const validClips: {
       url: string;
       localSourcePath?: string | null;
       templateId?: string | null;
+      forceNeutral?: boolean;
       targetAccountId?: string | null;
       hookIntro?: HookIntroConfig | null;
       autoPublish?: PublishRequest | null;
       title: string;
       startSec: number;
       endSec: number;
+      thumbFile?: File | null;
     }[] = [];
 
     for (let i = 0; i < rows.length; i++) {
@@ -342,6 +408,7 @@ export const DiscoverPage: React.FC<Props> = ({
         (isLocal ? r.localFileName.replace(/\.[^.]+$/, "") : r.meta?.title) ||
         `مقطع #${i + 1}`;
       const rowTpl = r.templateId || null;
+      const forceNeutral = r.templateSource === "manual" && !r.templateId;
       const rowAcc = r.targetAccountId || null;
       const rowHook = r.hookIntro.enabled && r.hookIntro.moments.length > 0 ? r.hookIntro : null;
 
@@ -363,23 +430,15 @@ export const DiscoverPage: React.FC<Props> = ({
           publishAt = dt.toISOString();
           effectivePrivacy = "private";
         }
-        let thumbId: string | null = null;
-        if (r.autoPublish.thumbFile) {
-          const uploaded = await api.uploadAsset("thumbnail", r.autoPublish.thumbFile);
-          thumbId = uploaded.id;
-        }
         rowAutoPublish = {
           accountId: effectiveAcc,
           title: baseTitle,
           description: r.autoPublish.description,
-          tags: r.autoPublish.tagsRaw
-            .split(/[,،\n]/)
-            .map((t) => t.trim())
-            .filter(Boolean),
+          tags: parsePublishTags(r.autoPublish.tagsRaw),
           privacyStatus: effectivePrivacy,
           publishAt,
           deleteLocalAfterUpload: r.autoPublish.deleteLocalAfterUpload,
-          thumbnailAssetId: thumbId,
+          thumbnailAssetId: null,
         };
       }
 
@@ -388,12 +447,14 @@ export const DiscoverPage: React.FC<Props> = ({
           url,
           localSourcePath: localPath || null,
           templateId: rowTpl,
+          forceNeutral,
           targetAccountId: rowAcc,
           hookIntro: rowHook,
           autoPublish: rowAutoPublish,
           title: baseTitle,
           startSec: 0,
           endSec: 0,
+          thumbFile: rowAutoPublish ? r.autoPublish.thumbFile : null,
         });
       } else {
         const s = parseTimeInput(r.fromText);
@@ -403,22 +464,25 @@ export const DiscoverPage: React.FC<Props> = ({
             `في «مقطع #${i + 1}» اخترت «جزء محدد» بدون كتابة التوقيت — اكتب من/إلى أو اختر «الفيديو كامل».`,
           );
           return;
-        } else if (s === null || e === null || e <= s) {
+        } else if (s === null || e === null
+          || !validateClipRange(s, e, isLocal ? r.localDurationSec : r.meta?.durationSec ?? null)) {
           setError(`راجع التوقيت في «مقطع #${i + 1}» — اكتب البداية والنهاية بشكل صحيح (مثال: 01:00 إلى 05:30).`);
           return;
         } else {
-          const clipTitle = r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtTime(s)} - ${fmtTime(e)})`;
+          const clipTitle = r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtClipTime(s)} - ${fmtClipTime(e)})`;
           if (rowAutoPublish) rowAutoPublish.title = clipTitle;
           validClips.push({
             url,
             localSourcePath: localPath || null,
             templateId: rowTpl,
+            forceNeutral,
             targetAccountId: rowAcc,
             hookIntro: rowHook,
             autoPublish: rowAutoPublish,
             title: clipTitle,
             startSec: s,
             endSec: e,
+            thumbFile: rowAutoPublish ? r.autoPublish.thumbFile : null,
           });
         }
       }
@@ -431,16 +495,43 @@ export const DiscoverPage: React.FC<Props> = ({
 
     const silenceOverride = SILENCE_MODES.find((m) => m.id === silenceModeId)?.cfg ?? SILENCE_MODES[0].cfg;
 
-    setEnqueuing(true);
     try {
-      await api.enqueueBulk(validClips, quality, null, silenceOverride);
+      const files = validClips.map((clip) => clip.thumbFile ?? null);
+      const signature = JSON.stringify({
+        clips: validClips.map(({ thumbFile: _, ...clip }) => clip),
+        quality,
+        silenceOverride,
+      });
+      let pending = pendingEnqueueRef.current;
+      if (!pending || pending.signature !== signature
+        || !files.every((file, index) => file === pending?.files[index])) {
+        const uploadedClips = [];
+        for (const { thumbFile, ...clip } of validClips) {
+          if (thumbFile && clip.autoPublish) {
+            const uploaded = await api.uploadAsset("thumbnail", thumbFile);
+            clip.autoPublish = { ...clip.autoPublish, thumbnailAssetId: uploaded.id };
+          }
+          uploadedClips.push(clip);
+        }
+        pending = {
+          signature,
+          files,
+          requestId: crypto.randomUUID(),
+          clips: uploadedClips,
+        };
+        pendingEnqueueRef.current = pending;
+      }
+      await api.enqueueBulk(pending.clips, quality, null, silenceOverride, pending.requestId);
+      pendingEnqueueRef.current = null;
       setRows([makeRow("", defaultTplId, defaultAccId)]);
       onJobsQueued();
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذر بدء المعالجة");
+    }
     } finally {
       setEnqueuing(false);
     }
+    });
   }
 
   const filledCount = rows.filter((r) =>
@@ -545,7 +636,7 @@ export const DiscoverPage: React.FC<Props> = ({
                       dir="ltr"
                       className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-700"
                     >
-                      {fmtTime(durSec)}
+                  {fmtClipTime(durSec)}
                     </span>
                   )}
                 </div>
@@ -586,12 +677,7 @@ export const DiscoverPage: React.FC<Props> = ({
                       data-testid={`row-url-${idx}`}
                       value={row.url}
                       onChange={(e) =>
-                        updateRow(row.id, {
-                          url: e.target.value,
-                          meta: null,
-                          segments: undefined,
-                          timelineOpen: false,
-                        })
+                        updateRow(row.id, { url: e.target.value })
                       }
                       placeholder="https://www.youtube.com/watch?v=..."
                       className="w-full rounded-2xl border border-slate-300 bg-slate-50/70 py-2.5 pr-4 pl-20 text-left font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:bg-white focus:outline-none"
@@ -750,7 +836,7 @@ export const DiscoverPage: React.FC<Props> = ({
                   <select
                     data-testid={`row-template-${idx}`}
                     value={row.templateId}
-                    onChange={(e) => updateRow(row.id, { templateId: e.target.value })}
+                    onChange={(e) => updateRow(row.id, { templateId: e.target.value, templateSource: "manual" })}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-semibold text-slate-800 focus:border-violet-500 focus:bg-white focus:outline-none"
                   >
                     <option value="">بدون قالب (قص فقط)</option>
@@ -773,7 +859,7 @@ export const DiscoverPage: React.FC<Props> = ({
                         onClick={async () => {
                           const acc = accounts.find((a) => a.id === row.targetAccountId);
                           if (!acc) return;
-                          await api.saveBinding(acc.channelTitle, row.templateId);
+                          await api.saveBinding(acc.channelId, row.templateId);
                           onRefreshBindings();
                           onNotify(`تم حفظ القالب الافتراضي لقناة "${acc.channelTitle}"`);
                         }}
@@ -822,8 +908,8 @@ export const DiscoverPage: React.FC<Props> = ({
                     onChangeRange={(s, e) =>
                       updateRow(row.id, {
                         mode: "range",
-                        fromText: fmtTime(s),
-                        toText: fmtTime(e),
+                        fromText: fmtClipTime(s),
+                        toText: fmtClipTime(e),
                       })
                     }
                   />
@@ -867,8 +953,8 @@ export const DiscoverPage: React.FC<Props> = ({
                       onChangeRange={(s, e) =>
                         updateRow(row.id, {
                           mode: "range",
-                          fromText: fmtTime(s),
-                          toText: fmtTime(e),
+                          fromText: fmtClipTime(s),
+                          toText: fmtClipTime(e),
                         })
                       }
                     />

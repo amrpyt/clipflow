@@ -52,9 +52,15 @@ impl HookVisualFilter {
     /// FFmpeg video filter expression applied ONLY to the hook intro clips.
     pub fn ffmpeg_filter(self) -> Option<&'static str> {
         match self {
-            Self::CinematicContrast => Some("eq=contrast=1.18:saturation=1.22:brightness=-0.03,vignette=PI/5"),
-            Self::DramaticNoir => Some("hue=s=0.35,eq=contrast=1.28:brightness=-0.04,vignette=PI/4"),
-            Self::WarmHighlight => Some("eq=contrast=1.12:saturation=1.18:gamma_r=1.08:gamma_b=0.92,vignette=PI/6"),
+            Self::CinematicContrast => {
+                Some("eq=contrast=1.18:saturation=1.22:brightness=-0.03,vignette=PI/5")
+            }
+            Self::DramaticNoir => {
+                Some("hue=s=0.35,eq=contrast=1.28:brightness=-0.04,vignette=PI/4")
+            }
+            Self::WarmHighlight => {
+                Some("eq=contrast=1.12:saturation=1.18:gamma_r=1.08:gamma_b=0.92,vignette=PI/6")
+            }
             Self::None => None,
         }
     }
@@ -186,7 +192,8 @@ pub fn parse_hook_response(input: &str) -> Vec<HookMoment> {
         }
         if let Some(caps) = re.captures(trimmed)
             && let (Some(a), Some(b)) = (caps.get(1), caps.get(2))
-            && let (Some(start_sec), Some(end_sec)) = (parse_timestamp(a.as_str()), parse_timestamp(b.as_str()))
+            && let (Some(start_sec), Some(end_sec)) =
+                (parse_timestamp(a.as_str()), parse_timestamp(b.as_str()))
             && end_sec > start_sec
         {
             let label = trimmed[b.end()..]
@@ -214,9 +221,34 @@ pub fn suggest_hook_moments(
     count: usize,
 ) -> Vec<HookMoment> {
     const TRIGGERS: &[&str] = &[
-        "مفاجأ", "اعتراف", "صدمة", "مستحيل", "دليل", "فضيحة", "كارثة", "خطير", "تحدي", "سؤال", "لحظة",
-        "حقيقة", "كذب", "اتحداك", "أقوى", "مشكلة", "سر", "ليه", "إزاي", "شوف", "اسمع", "shock", "secret",
-        "proof", "impossible", "wait", "listen", "truth",
+        "مفاجأ",
+        "اعتراف",
+        "صدمة",
+        "مستحيل",
+        "دليل",
+        "فضيحة",
+        "كارثة",
+        "خطير",
+        "تحدي",
+        "سؤال",
+        "لحظة",
+        "حقيقة",
+        "كذب",
+        "اتحداك",
+        "أقوى",
+        "مشكلة",
+        "سر",
+        "ليه",
+        "إزاي",
+        "شوف",
+        "اسمع",
+        "shock",
+        "secret",
+        "proof",
+        "impossible",
+        "wait",
+        "listen",
+        "truth",
     ];
 
     let min_start = clip_start_sec + 10.0; // avoid repeating the opening 10s
@@ -257,7 +289,10 @@ pub fn suggest_hook_moments(
             break;
         }
         // Keep at least 12s spacing between chosen hook moments for variety
-        if picked.iter().any(|p| (p.start_sec - seg.start_sec).abs() < 12.0) {
+        if picked
+            .iter()
+            .any(|p| (p.start_sec - seg.start_sec).abs() < 12.0)
+        {
             continue;
         }
         let s = seg.start_sec;

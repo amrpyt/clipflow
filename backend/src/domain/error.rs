@@ -12,6 +12,8 @@ pub enum DomainError {
     Storage(String),
     #[error("youtube api error: {0}")]
     Youtube(String),
+    #[error("youtube upload outcome uncertain: {0}")]
+    UploadUncertain(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }

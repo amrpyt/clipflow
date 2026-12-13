@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::broadcast;
 
+use crate::adapters::workspace::{JobWorkspace, JobWorkspaceManager};
 use crate::domain::auth::PublishRequest;
 use crate::domain::error::{AppResult, DomainError};
-use crate::domain::job::{BulkJob, JobProgressEvent, JobStage};
+use crate::domain::job::{BulkJob, JobProgressEvent, JobStage, JobWorkspaceRecord};
 use crate::ports::compositor::{RenderRequest, VideoCompositorPort};
 use crate::ports::media_source::{MediaSourcePort, SectionDownloadRequest};
 use crate::ports::repository::StorePort;
@@ -23,13 +24,114 @@ pub struct PipelineService {
     pub silence: Arc<dyn SilenceAnalyzerPort>,
     pub compositor: Arc<dyn VideoCompositorPort>,
     pub publisher: Arc<dyn YoutubePublisherPort>,
-    dl_sem: Arc<RwLock<Arc<Semaphore>>>,
-    render_sem: Arc<Semaphore>,
-    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    dl_sem: Arc<ConcurrencyLimit>,
+    render_sem: Arc<ConcurrencyLimit>,
+    activity: Arc<Mutex<JobActivity>>,
     events_tx: broadcast::Sender<JobProgressEvent>,
+    workspaces: JobWorkspaceManager,
+}
+
+struct ConcurrencyLimit(Mutex<(usize, usize)>);
+struct ConcurrencyPermit(Arc<ConcurrencyLimit>);
+impl Drop for ConcurrencyPermit {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1 -= 1;
+    }
+}
+impl ConcurrencyLimit {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self(Mutex::new((limit, 0))))
+    }
+    fn set(&self, limit: usize) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0 = limit;
+    }
+    async fn acquire(self: &Arc<Self>, cancel: &AtomicBool) -> AppResult<ConcurrencyPermit> {
+        loop {
+            check_cancel(cancel)?;
+            {
+                let mut state = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.1 < state.0 {
+                    state.1 += 1;
+                    return Ok(ConcurrencyPermit(self.clone()));
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct JobActivity {
+    renders: HashMap<String, Arc<AtomicBool>>,
+    uploads: HashMap<String, Arc<AtomicBool>>,
+    shutting_down: bool,
+    updating: bool,
+}
+
+pub struct UpdateLease {
+    service: PipelineService,
+    committed: bool,
+}
+
+impl UpdateLease {
+    pub fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for UpdateLease {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.service.active_jobs().updating = false;
+        }
+    }
+}
+
+impl JobActivity {
+    fn contains(&self, id: &str) -> bool {
+        self.renders.contains_key(id) || self.uploads.contains_key(id)
+    }
+}
+
+struct UploadLease {
+    service: PipelineService,
+    id: String,
+    attempt: String,
+}
+
+impl Drop for UploadLease {
+    fn drop(&mut self) {
+        let mut active = self.service.active_jobs();
+        if let Ok(Some(mut job)) = self.service.store.get_job(&self.id)
+            && job.created_at == self.attempt
+            && job.stage == JobStage::Uploading
+        {
+            recover_interrupted_upload(&mut job, "Upload interrupted before outcome was recorded");
+            if self
+                .service
+                .store
+                .transition_job(&job, JobStage::Uploading)
+                .unwrap_or(false)
+            {
+                self.service.emit(&job);
+            }
+        }
+        active.uploads.remove(&self.id);
+    }
 }
 
 impl PipelineService {
+    #[cfg(test)]
     pub fn new(
         store: Arc<dyn StorePort>,
         media: Arc<dyn MediaSourcePort>,
@@ -37,198 +139,594 @@ impl PipelineService {
         compositor: Arc<dyn VideoCompositorPort>,
         publisher: Arc<dyn YoutubePublisherPort>,
     ) -> Self {
-        let settings = store.get_settings().unwrap_or_default();
-        let dl_permits = settings.max_concurrent_downloads.clamp(1, 8);
-        let render_permits = settings.max_concurrent_renders.clamp(1, 4);
-        let (events_tx, _) = broadcast::channel(256);
-
-        // Recover any orphaned active jobs left from a previous app close so they never stay stuck at 5%.
-        if let Ok(existing) = store.list_jobs() {
-            for mut j in existing {
-                if matches!(
-                    j.stage,
-                    JobStage::Queued
-                        | JobStage::Downloading
-                        | JobStage::AnalyzingSilence
-                        | JobStage::Rendering
-                        | JobStage::Uploading
-                ) {
-                    j.stage = JobStage::Cancelled;
-                    j.status_message = "توقفت المهمة عند إغلاق البرنامج — اضغط إعادة المحاولة".into();
-                    let _ = store.upsert_job(&j);
-                }
-            }
-        }
-        Self {
+        Self::try_new_with_workspace_root(
             store,
             media,
             silence,
             compositor,
             publisher,
-            dl_sem: Arc::new(RwLock::new(Arc::new(Semaphore::new(dl_permits)))),
-            render_sem: Arc::new(Semaphore::new(render_permits)),
-            cancels: Arc::new(Mutex::new(HashMap::new())),
+            std::env::temp_dir().join(format!("clipflow-test-workspaces-{}", uuid::Uuid::new_v4())),
+        )
+        .expect("initialize isolated ClipFlow job workspaces")
+    }
+
+    pub fn try_new_with_workspace_root(
+        store: Arc<dyn StorePort>,
+        media: Arc<dyn MediaSourcePort>,
+        silence: Arc<dyn SilenceAnalyzerPort>,
+        compositor: Arc<dyn VideoCompositorPort>,
+        publisher: Arc<dyn YoutubePublisherPort>,
+        workspace_root: impl AsRef<std::path::Path>,
+    ) -> AppResult<Self> {
+        let settings = store.get_settings().unwrap_or_default();
+        let dl_permits = settings.max_concurrent_downloads.clamp(1, 8);
+        let render_permits = settings.max_concurrent_renders.clamp(1, 4);
+        let (events_tx, _) = broadcast::channel(256);
+        let workspaces = JobWorkspaceManager::new(workspace_root)?;
+
+        Self::recover_startup(&store, &workspaces)?;
+        Ok(Self {
+            store,
+            media,
+            silence,
+            compositor,
+            publisher,
+            dl_sem: ConcurrencyLimit::new(dl_permits),
+            render_sem: ConcurrencyLimit::new(render_permits),
+            activity: Arc::new(Mutex::new(JobActivity::default())),
             events_tx,
+            workspaces,
+        })
+    }
+
+    fn recover_startup(
+        store: &Arc<dyn StorePort>,
+        workspaces: &JobWorkspaceManager,
+    ) -> AppResult<()> {
+        let records = store.list_job_workspaces()?;
+        let known_attempts: Vec<String> = records
+            .iter()
+            .map(|record| record.attempt_id.clone())
+            .collect();
+        let recorded_jobs: std::collections::HashSet<String> =
+            records.iter().map(|record| record.job_id.clone()).collect();
+
+        for record in &records {
+            let committed = workspaces.committed_output(record);
+            if let Some(mut job) = store.get_job(&record.job_id)? {
+                if let Some(final_path) = committed {
+                    job.output_file_path = Some(final_path.to_string_lossy().into_owned());
+                    job.raw_file_path = None;
+                    match job.stage {
+                        JobStage::Uploading => {
+                            recover_interrupted_upload(&mut job, "App stopped during upload");
+                        }
+                        JobStage::UploadUncertain | JobStage::Done => {}
+                        _ => {
+                            job.stage = JobStage::Ready;
+                            job.progress = 1.0;
+                            job.error = None;
+                            job.status_message = "تم استرداد ملف مكتمل بعد توقف البرنامج".into();
+                        }
+                    }
+                    store.upsert_job(&job)?;
+                } else {
+                    match job.stage {
+                        JobStage::Uploading => {
+                            recover_interrupted_upload(&mut job, "App stopped during upload");
+                            store.upsert_job(&job)?;
+                        }
+                        JobStage::Queued
+                        | JobStage::Downloading
+                        | JobStage::AnalyzingSilence
+                        | JobStage::Rendering => {
+                            job.stage = JobStage::Cancelled;
+                            job.raw_file_path = None;
+                            job.status_message =
+                                "توقفت المهمة عند إغلاق البرنامج — اضغط إعادة المحاولة".into();
+                            store.upsert_job(&job)?;
+                        }
+                        JobStage::Ready
+                        | JobStage::UploadUncertain
+                        | JobStage::Done
+                        | JobStage::Failed
+                        | JobStage::Cancelled => {}
+                    }
+                }
+            }
+
+            match workspaces.cleanup(record) {
+                Ok(true) => store.delete_job_workspace(&record.job_id, &record.attempt_id)?,
+                Ok(false) => tracing::warn!(
+                    "kept workspace record for job {} because ownership could not be verified",
+                    record.job_id
+                ),
+                Err(error) => tracing::warn!(
+                    "could not clean managed workspace for job {}: {error}",
+                    record.job_id
+                ),
+            }
         }
+
+        workspaces.cleanup_orphans(&known_attempts)?;
+
+        // Legacy attempts have no ownership record. Recover their state, but
+        // never infer filesystem ownership from their persisted raw/output paths.
+        for mut job in store.list_jobs()? {
+            if recorded_jobs.contains(&job.id) {
+                continue;
+            }
+            if job.stage == JobStage::Uploading {
+                recover_interrupted_upload(&mut job, "App stopped during upload");
+                store.upsert_job(&job)?;
+            } else if matches!(
+                job.stage,
+                JobStage::Queued
+                    | JobStage::Downloading
+                    | JobStage::AnalyzingSilence
+                    | JobStage::Rendering
+            ) {
+                job.stage = JobStage::Cancelled;
+                job.status_message = "توقفت المهمة عند إغلاق البرنامج — اضغط إعادة المحاولة".into();
+                store.upsert_job(&job)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn set_max_concurrent_downloads(&self, n: usize) {
-        let permits = n.clamp(1, 8);
-        if let Ok(mut guard) = self.dl_sem.write() {
-            *guard = Arc::new(Semaphore::new(permits));
-        }
+        self.dl_sem.set(n.clamp(1, 8));
+    }
+
+    pub fn set_max_concurrent_renders(&self, n: usize) {
+        self.render_sem.set(n.clamp(1, 4));
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<JobProgressEvent> {
         self.events_tx.subscribe()
     }
 
+    #[cfg(test)]
     pub fn enqueue(&self, job: BulkJob) -> AppResult<BulkJob> {
-        self.store.upsert_job(&job)?;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancels
+        Ok(self.enqueue_many(vec![job], None)?.remove(0))
+    }
+
+    pub fn enqueue_many(
+        &self,
+        jobs: Vec<BulkJob>,
+        request: Option<(&str, &[u8; 32])>,
+    ) -> AppResult<Vec<BulkJob>> {
+        let mut active = self.active_jobs();
+        Self::check_accepting(&active)?;
+        for job in &jobs {
+            if active.contains(&job.id) {
+                return Err(DomainError::InvalidInput("job already exists".into()));
+            }
+        }
+        if let Some((key, fingerprint)) = request {
+            if let Some(previous) = self.store.insert_bulk_request(key, fingerprint, &jobs)? {
+                return Ok(previous);
+            }
+        } else {
+            self.store.insert_jobs_atomic(&jobs)?;
+        }
+        for job in &jobs {
+            self.spawn_attempt(job, &mut active);
+        }
+        Ok(jobs)
+    }
+
+    fn active_jobs(&self) -> std::sync::MutexGuard<'_, JobActivity> {
+        self.activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(job.id.clone(), cancel.clone());
-        self.emit(&job);
+    }
+
+    fn check_accepting(active: &JobActivity) -> AppResult<()> {
+        if active.shutting_down || active.updating {
+            return Err(DomainError::InvalidInput("البرنامج قيد الإغلاق".into()));
+        }
+        Ok(())
+    }
+
+    pub fn begin_update(&self) -> AppResult<UpdateLease> {
+        let mut active = self.active_jobs();
+        Self::check_accepting(&active)?;
+        if !active.renders.is_empty() || !active.uploads.is_empty() {
+            return Err(DomainError::InvalidInput(
+                "انتظر انتهاء المهام قبل التحديث".into(),
+            ));
+        }
+        active.updating = true;
+        Ok(UpdateLease {
+            service: self.clone(),
+            committed: false,
+        })
+    }
+
+    /// Block new attempts and cancel all active work.
+    pub fn begin_shutdown(&self) -> AppResult<()> {
+        let mut active = self.active_jobs();
+        if active.updating {
+            return Err(DomainError::InvalidInput("التحديث قيد التنفيذ".into()));
+        }
+        active.shutting_down = true;
+        for flag in active.renders.values().chain(active.uploads.values()) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Wait for cleanup and upload outcome persistence.
+    pub async fn await_shutdown(&self) {
+        loop {
+            {
+                let active = self.active_jobs();
+                if active.renders.is_empty() && active.uploads.is_empty() {
+                    return;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    fn start_attempt(&self, job: BulkJob, active: &mut JobActivity) -> AppResult<BulkJob> {
+        self.store.upsert_job(&job)?;
+        self.spawn_attempt(&job, active);
+        Ok(job)
+    }
+
+    fn spawn_attempt(&self, job: &BulkJob, active: &mut JobActivity) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        active.renders.insert(job.id.clone(), cancel.clone());
+        self.emit(job);
 
         let svc = self.clone();
         let job_id = job.id.clone();
         tokio::spawn(async move {
             svc.run_job(job_id, cancel).await;
         });
-        Ok(job)
     }
 
     pub fn cancel_job(&self, job_id: &str) -> AppResult<()> {
-        if let Some(flag) = self
-            .cancels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(job_id)
-        {
+        let active = self.active_jobs();
+        self.request_cancel(job_id, &active)
+    }
+
+    fn request_cancel(&self, job_id: &str, active: &JobActivity) -> AppResult<()> {
+        let Some(mut job) = self.store.get_job(job_id)? else {
+            return Ok(());
+        };
+        if let Some(flag) = active.uploads.get(job_id) {
+            flag.store(true, Ordering::Relaxed);
+            if job.stage == JobStage::Uploading {
+                job.status_message = "جاري إيقاف الرفع والتحقق من النتيجة...".into();
+                if self.store.transition_job(&job, JobStage::Uploading)? {
+                    self.emit(&job);
+                }
+            }
+            return Ok(());
+        }
+        if let Some(flag) = active.renders.get(job_id) {
             flag.store(true, Ordering::Relaxed);
         }
-        if let Some(mut job) = self.store.get_job(job_id)?
-            && !matches!(job.stage, JobStage::Ready | JobStage::Done | JobStage::Failed)
-        {
+        if !matches!(
+            job.stage,
+            JobStage::Ready
+                | JobStage::Done
+                | JobStage::Failed
+                | JobStage::Cancelled
+                | JobStage::UploadUncertain
+        ) {
+            let expected = job.stage;
             job.stage = JobStage::Cancelled;
             job.status_message = "تم الإلغاء".into();
-            self.store.upsert_job(&job)?;
-            self.emit(&job);
+            if self.store.transition_job(&job, expected)? {
+                self.emit(&job);
+            }
         }
         Ok(())
     }
 
     pub fn retry_job(&self, job_id: &str) -> AppResult<BulkJob> {
+        let mut active = self.active_jobs();
+        Self::check_accepting(&active)?;
+        if active.contains(job_id) {
+            return Err(DomainError::InvalidInput(
+                "المهمة السابقة لم تتوقف بعد — حاول مجدداً بعد توقفها".into(),
+            ));
+        }
         let mut job = self
             .store
             .get_job(job_id)?
             .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
-        if matches!(
-            job.stage,
-            JobStage::Queued
-                | JobStage::Downloading
-                | JobStage::AnalyzingSilence
-                | JobStage::Rendering
-                | JobStage::Uploading
-        ) {
-            return Err(DomainError::InvalidInput("المهمة شغالة بالفعل حالياً".into()));
+        if !matches!(job.stage, JobStage::Cancelled | JobStage::Failed) {
+            return Err(DomainError::InvalidInput(
+                "لا يمكن إعادة محاولة مهمة غير ملغاة أو فاشلة".into(),
+            ));
         }
         job.stage = JobStage::Queued;
         job.progress = 0.0;
         job.error = None;
-        job.created_at = chrono::Utc::now().to_rfc3339();
+        job.raw_file_path = None;
+        job.output_file_path = None;
+        job.created_at = crate::domain::time::utc_now_rfc3339();
         job.status_message = "في الطابور — جاري إعادة المحاولة...".into();
-        self.enqueue(job)
+        self.start_attempt(job, &mut active)
     }
 
-    /// Upload a rendered job to YouTube, optionally deleting local temp & rendered files on confirmation.
-    pub async fn publish_job(&self, job_id: &str, req: PublishRequest) -> AppResult<UploadedVideo> {
+    pub fn clear_finished_jobs(&self) -> AppResult<usize> {
+        let active = self.active_jobs();
+        let mut removed = 0;
+        for job in self.store.list_jobs()? {
+            if !active.contains(&job.id)
+                && matches!(
+                    job.stage,
+                    JobStage::Done | JobStage::Failed | JobStage::Cancelled
+                )
+            {
+                self.store.delete_job(&job.id)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    pub async fn delete_job(&self, job_id: &str) -> AppResult<()> {
+        let attempt = {
+            let active = self.active_jobs();
+            let Some(job) = self.store.get_job(job_id)? else {
+                return Ok(());
+            };
+            if matches!(job.stage, JobStage::Uploading | JobStage::UploadUncertain) {
+                return Err(DomainError::InvalidInput(
+                    "أوقف الرفع وراجع نتيجته قبل حذف المهمة".into(),
+                ));
+            }
+            self.request_cancel(job_id, &active)?;
+            job.created_at
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            {
+                let active = self.active_jobs();
+                let Some(job) = self.store.get_job(job_id)? else {
+                    return Ok(());
+                };
+                if job.created_at != attempt
+                    || matches!(job.stage, JobStage::Uploading | JobStage::UploadUncertain)
+                {
+                    return Err(DomainError::InvalidInput(
+                        "المهمة تغيرت أثناء طلب الحذف".into(),
+                    ));
+                }
+                if !active.contains(job_id) {
+                    if job.local_source_path.is_none()
+                        && let Some(p) = job.raw_file_path
+                    {
+                        remove_if_present(&p)?;
+                    }
+                    if let Some(p) = job.output_file_path {
+                        remove_if_present(&p)?;
+                    }
+                    return self.store.delete_job(job_id);
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(DomainError::InvalidInput(
+                    "جاري إيقاف المهمة — أعد الحذف بعد توقفها".into(),
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Resolve an uncertain remote outcome only after the user checks the actual channel.
+    pub fn resolve_upload(
+        &self,
+        job_id: &str,
+        video_id: Option<&str>,
+        confirmed_not_uploaded: bool,
+    ) -> AppResult<BulkJob> {
+        let active = self.active_jobs();
+        if active.contains(job_id) {
+            return Err(DomainError::InvalidInput("انتظر انتهاء المهمة أولاً".into()));
+        }
         let mut job = self
             .store
             .get_job(job_id)?
             .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
-        if matches!(job.stage, JobStage::Uploading | JobStage::Done) {
-            return Err(DomainError::InvalidInput("الفيديو قيد الرفع أو تم رفعه بالفعل".into()));
+        if job.stage != JobStage::UploadUncertain {
+            return Err(DomainError::InvalidInput(
+                "المهمة ليست في حالة رفع غير مؤكدة".into(),
+            ));
         }
-        let out_path = job
-            .output_file_path
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .ok_or_else(|| DomainError::InvalidInput("Job output video is not ready on disk".into()))?;
-
-        let settings = self.store.get_settings()?;
-        let raw_acc = self
-            .store
-            .get_account(&req.account_id)?
-            .ok_or_else(|| DomainError::NotFound("YouTube account not found".into()))?;
-        let acc = self
-            .publisher
-            .refresh_if_needed(&settings.google_client_id, &settings.google_client_secret, &raw_acc)
-            .await?;
-        self.store.upsert_account(&acc)?;
-
-        job.stage = JobStage::Uploading;
-        job.progress = 0.05;
-        job.status_message = "جاري الرفع على يوتيوب...".into();
-        self.store.upsert_job(&job)?;
+        match (video_id, confirmed_not_uploaded) {
+            (Some(id), false)
+                if id.len() == 11
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+            {
+                job.youtube_video_id = Some(id.into());
+                job.youtube_url = Some(format!("https://youtu.be/{id}"));
+                job.stage = JobStage::Done;
+                job.status_message = "تم تأكيد النشر يدوياً — الملف المحلي محفوظ".into();
+            }
+            (None, true)
+                if job
+                    .output_file_path
+                    .as_deref()
+                    .is_some_and(|p| std::path::Path::new(p).is_file()) =>
+            {
+                job.stage = JobStage::Ready;
+                job.status_message = "تم تأكيد عدم النشر — جاهز لإعادة الرفع".into();
+            }
+            _ => {
+                return Err(DomainError::InvalidInput(
+                    "أكد عدم النشر مع وجود الملف أو أدخل معرف الفيديو الصحيح".into(),
+                ));
+            }
+        }
+        job.progress = 1.0;
+        job.error = None;
+        if !self.store.transition_job(&job, JobStage::UploadUncertain)? {
+            return Err(DomainError::InvalidInput("تغيرت حالة المهمة".into()));
+        }
         self.emit(&job);
+        Ok(job)
+    }
+
+    /// Upload a rendered job to YouTube, optionally deleting local temp & rendered files on confirmation.
+    pub async fn publish_job(&self, job_id: &str, req: PublishRequest) -> AppResult<UploadedVideo> {
+        let (mut job, out_path, settings, raw_acc, upload_cancel, _lease) = {
+            let mut active = self.active_jobs();
+            Self::check_accepting(&active)?;
+            if active.uploads.contains_key(job_id)
+                || active
+                    .renders
+                    .get(job_id)
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
+                return Err(DomainError::InvalidInput("تم إلغاء المهمة".into()));
+            }
+            let mut job = self
+                .store
+                .get_job(job_id)?
+                .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
+            if job.stage != JobStage::Ready {
+                return Err(DomainError::InvalidInput(
+                    "الفيديو غير جاهز للنشر أو تم حجزه بالفعل".into(),
+                ));
+            }
+            let out_path = job
+                .output_file_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .ok_or_else(|| {
+                    DomainError::InvalidInput("Job output video is not ready on disk".into())
+                })?;
+
+            let settings = self.store.get_settings()?;
+            let raw_acc = self
+                .store
+                .get_account(&req.account_id)?
+                .ok_or_else(|| DomainError::NotFound("YouTube account not found".into()))?;
+            job.stage = JobStage::Uploading;
+            job.target_account_id = Some(req.account_id.clone());
+            job.progress = 0.05;
+            job.error = None;
+            job.status_message = "جاري الرفع على يوتيوب...".into();
+            if !self.store.transition_job(&job, JobStage::Ready)? {
+                return Err(DomainError::InvalidInput(
+                    "الفيديو غير جاهز للنشر أو تم حجزه بالفعل".into(),
+                ));
+            }
+            self.emit(&job);
+            let upload_cancel = Arc::new(AtomicBool::new(false));
+            active
+                .uploads
+                .insert(job_id.to_string(), upload_cancel.clone());
+            let lease = UploadLease {
+                service: self.clone(),
+                id: job.id.clone(),
+                attempt: job.created_at.clone(),
+            };
+            (job, out_path, settings, raw_acc, upload_cancel, lease)
+        };
 
         let svc = self.clone();
         let jid = job.id.clone();
-        let uploaded = self
-            .publisher
-            .upload_video(
-                &acc,
-                &out_path,
-                &req,
+        let uploaded: AppResult<_> = async {
+            let acc = tokio::select! {
+                biased;
+                _ = wait_for_cancel(&upload_cancel) => return Err(DomainError::Tool("Upload cancelled before transfer".into())),
+                acc = self.publisher.refresh_if_needed(&settings.google_client_id, &settings.google_client_secret, &raw_acc) => acc?,
+            };
+            self.store.upsert_account(&acc)?;
+            check_cancel(&upload_cancel)?;
+            let upload = self.publisher.upload_video(
+                &acc, &out_path, &req,
                 Box::new(move |pct, msg| {
                     svc.update_progress(&jid, JobStage::Uploading, pct, msg);
                 }),
-            )
-            .await;
+            );
+            let info = tokio::select! {
+                biased;
+                result = upload => result?,
+                _ = wait_for_cancel(&upload_cancel) => return Err(DomainError::UploadUncertain("Upload cancelled after transfer began".into())),
+            };
+            Ok((acc, info))
+        }.await;
 
         match uploaded {
-            Ok(info) => {
-                if let Some(thumb_id) = req.thumbnail_asset_id.as_deref().filter(|s| !s.trim().is_empty())
+            Ok((acc, info)) => {
+                // Persist confirmed remote identity before optional thumbnail/cleanup.
+                {
+                    let _active = self.active_jobs();
+                    job.youtube_video_id = Some(info.video_id.clone());
+                    job.youtube_url = Some(info.url.clone());
+                    if !self.store.transition_job(&job, JobStage::Uploading)? {
+                        return Err(DomainError::Storage("upload reservation lost".into()));
+                    }
+                }
+                if let Some(thumb_id) = req
+                    .thumbnail_asset_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
                     && let Ok(Some(asset)) = self.store.get_asset(thumb_id)
                     && let Ok(bytes) = tokio::fs::read(&asset.file_path).await
                 {
                     let mime = mime_guess::from_path(&asset.file_path)
                         .first_or_octet_stream()
                         .to_string();
-                    let _ = self.publisher.set_thumbnail(&acc, &info.video_id, bytes, &mime).await;
+                    tokio::select! {
+                        _ = wait_for_cancel(&upload_cancel) => {}
+                        _ = self.publisher.set_thumbnail(&acc, &info.video_id, bytes, &mime) => {}
+                    }
                 }
-                if req.delete_local_after_upload {
+                let _active = self.active_jobs();
+                if req.delete_local_after_upload && !upload_cancel.load(Ordering::Relaxed) {
                     if job.local_source_path.is_none()
                         && let Some(raw) = &job.raw_file_path
+                        && remove_if_present(raw).is_ok()
                     {
-                        let _ = std::fs::remove_file(raw);
+                        job.raw_file_path = None;
                     }
-                    let _ = std::fs::remove_file(&out_path);
-                    job.raw_file_path = None;
-                    job.output_file_path = None;
+                    if remove_if_present(&out_path.to_string_lossy()).is_ok() {
+                        job.output_file_path = None;
+                    }
                 }
                 job.stage = JobStage::Done;
                 job.progress = 1.0;
                 job.youtube_video_id = Some(info.video_id.clone());
                 job.youtube_url = Some(info.url.clone());
-                job.status_message = if req.delete_local_after_upload {
-                    "تم الرفع على يوتيوب وتنظيف الملفات المؤقتة".into()
-                } else {
-                    "تم الرفع على يوتيوب بنجاح".into()
-                };
-                self.store.upsert_job(&job)?;
+                job.status_message =
+                    if req.delete_local_after_upload && job.output_file_path.is_none() {
+                        "تم الرفع على يوتيوب وتنظيف الملفات المؤقتة".into()
+                    } else {
+                        "تم الرفع على يوتيوب بنجاح".into()
+                    };
+                if !self.store.transition_job(&job, JobStage::Uploading)? {
+                    return Err(DomainError::Storage("upload reservation lost".into()));
+                }
                 self.emit(&job);
                 Ok(info)
             }
             Err(e) => {
-                job.stage = JobStage::Ready;
-                job.error = Some(e.to_string());
-                job.status_message = format!("Upload failed: {e}");
-                self.store.upsert_job(&job)?;
+                let _active = self.active_jobs();
+                if matches!(e, DomainError::UploadUncertain(_)) {
+                    mark_upload_uncertain(&mut job, &e.to_string());
+                } else {
+                    job.stage = JobStage::Ready;
+                    job.progress = 1.0;
+                    job.error = Some(e.to_string());
+                    job.status_message = format!("Upload failed: {e}");
+                }
+                if !self.store.transition_job(&job, JobStage::Uploading)? {
+                    return Err(DomainError::Storage("upload reservation lost".into()));
+                }
                 self.emit(&job);
                 Err(e)
             }
@@ -236,37 +734,129 @@ impl PipelineService {
     }
 
     async fn run_job(&self, job_id: String, cancel: Arc<AtomicBool>) {
-        let res = self.execute_pipeline(&job_id, cancel.clone()).await;
-        self.cancels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&job_id);
+        let workspace = match self.workspaces.create(&job_id) {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                self.fail_workspace_start(&job_id, &cancel, error);
+                self.active_jobs().renders.remove(&job_id);
+                return;
+            }
+        };
+        let mut record = workspace.record.clone();
+        if let Err(error) = self.store.upsert_job_workspace(&record) {
+            let _ = self.workspaces.cleanup(&record);
+            self.fail_workspace_start(&job_id, &cancel, error);
+            self.active_jobs().renders.remove(&job_id);
+            return;
+        }
+
+        let res = self
+            .execute_pipeline(&job_id, cancel.clone(), &workspace, &mut record)
+            .await;
+        let mut active = self.active_jobs();
+        let mut keep_record_for_recovery = false;
 
         if let Err(e) = res
             && let Ok(Some(mut job)) = self.store.get_job(&job_id)
         {
-            if cancel.load(Ordering::Relaxed) {
-                job.stage = JobStage::Cancelled;
-                job.status_message = "تم الإلغاء".into();
+            if let Some(final_path) = self.workspaces.committed_output(&record) {
+                job.output_file_path = Some(final_path.to_string_lossy().into_owned());
+                job.raw_file_path = None;
+                if job.stage == JobStage::Uploading {
+                    recover_interrupted_upload(
+                        &mut job,
+                        "Upload interrupted after local output commit",
+                    );
+                } else if !matches!(
+                    job.stage,
+                    JobStage::Ready | JobStage::UploadUncertain | JobStage::Done
+                ) {
+                    job.stage = JobStage::Ready;
+                    job.progress = 1.0;
+                    job.error = None;
+                    job.status_message = "تم استرداد ملف مكتمل بعد توقف المهمة".into();
+                }
+                match self.store.upsert_job(&job) {
+                    Ok(()) => self.emit(&job),
+                    Err(error) => {
+                        keep_record_for_recovery = true;
+                        tracing::warn!(
+                            "kept committed output ownership record for {job_id}; state reconciliation failed: {error}"
+                        );
+                    }
+                }
             } else {
-                job.stage = JobStage::Failed;
-                job.error = Some(e.to_string());
-                job.status_message = format!("حدث خطأ: {e}");
+                let expected = job.stage;
+                if cancel.load(Ordering::Relaxed) {
+                    job.stage = JobStage::Cancelled;
+                    job.status_message = "تم الإلغاء".into();
+                } else {
+                    job.stage = JobStage::Failed;
+                    job.error = Some(e.to_string());
+                    job.status_message = format!("حدث خطأ: {e}");
+                }
+                job.raw_file_path = None;
+                if self.store.transition_job(&job, expected).unwrap_or(false) {
+                    self.emit(&job);
+                }
             }
-            let _ = self.store.upsert_job(&job);
+        }
+
+        if keep_record_for_recovery {
+            active.renders.remove(&job_id);
+            return;
+        }
+        match self.workspaces.cleanup(&record) {
+            Ok(true) => {
+                if let Err(error) = self
+                    .store
+                    .delete_job_workspace(&record.job_id, &record.attempt_id)
+                {
+                    tracing::warn!("could not clear workspace record for {job_id}: {error}");
+                }
+            }
+            Ok(false) => tracing::warn!(
+                "kept workspace record for {job_id} because ownership could not be verified"
+            ),
+            Err(error) => tracing::warn!("could not clean workspace for {job_id}: {error}"),
+        }
+        active.renders.remove(&job_id);
+    }
+
+    fn fail_workspace_start(&self, job_id: &str, cancel: &AtomicBool, error: DomainError) {
+        if let Ok(Some(mut job)) = self.store.get_job(job_id) {
+            let expected = job.stage;
+            job.stage = if cancel.load(Ordering::Relaxed) {
+                JobStage::Cancelled
+            } else {
+                JobStage::Failed
+            };
+            if job.stage == JobStage::Failed {
+                job.error = Some(error.to_string());
+                job.status_message = format!("تعذر تجهيز مساحة العمل: {error}");
+            } else {
+                job.status_message = "تم الإلغاء".into();
+            }
+            let _ = self.store.transition_job(&job, expected);
             self.emit(&job);
         }
     }
 
-    async fn execute_pipeline(&self, job_id: &str, cancel: Arc<AtomicBool>) -> AppResult<()> {
+    async fn execute_pipeline(
+        &self,
+        job_id: &str,
+        cancel: Arc<AtomicBool>,
+        workspace: &JobWorkspace,
+        workspace_record: &mut JobWorkspaceRecord,
+    ) -> AppResult<()> {
+        check_cancel(&cancel)?;
         let mut job = self
             .store
             .get_job(job_id)?
             .ok_or_else(|| DomainError::NotFound(format!("job {job_id}")))?;
         let settings = self.store.get_settings()?;
         let out_dir = PathBuf::from(&settings.output_dir);
-        let temp_dir = out_dir.join(".tmp");
-        std::fs::create_dir_all(&out_dir)?;
+        let temp_dir = workspace.download_dir.clone();
         std::fs::create_dir_all(&temp_dir)?;
 
         // 1. Source acquisition: either local file on disk (zero download) or bounded parallel YouTube download.
@@ -287,7 +877,12 @@ impl PipelineService {
                     local_path.display()
                 )));
             }
-            self.update_progress(job_id, JobStage::Downloading, 0.38, "جاري تجهيز الملف المحلي...".into());
+            self.update_progress(
+                job_id,
+                JobStage::Downloading,
+                0.38,
+                "جاري تجهيز الملف المحلي...".into(),
+            );
             crate::ports::media_source::AcquisitionResult {
                 file_path: local_path,
                 media_origin_us: 0,
@@ -296,13 +891,14 @@ impl PipelineService {
                 fallback_reason: None,
             }
         } else {
-            let sem = self
-                .dl_sem
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let _permit = sem.acquire_owned().await.map_err(|_| DomainError::Tool("download semaphore closed".into()))?;
-            self.update_progress(job_id, JobStage::Downloading, 0.05, "جاري الاتصال بيوتيوب وبدء التحميل...".into());
+            let _permit = self.dl_sem.acquire(&cancel).await?;
+            check_cancel(&cancel)?;
+            self.update_progress(
+                job_id,
+                JobStage::Downloading,
+                0.05,
+                "جاري الاتصال بيوتيوب وبدء التحميل...".into(),
+            );
             let svc = self.clone();
             let jid = job_id.to_string();
             self.media
@@ -313,7 +909,8 @@ impl PipelineService {
                         end_sec: job.end_sec,
                         quality: job.quality,
                         output_dir: temp_dir,
-                        cookies_file: (!settings.cookies_file.trim().is_empty()).then(|| settings.cookies_file.clone()),
+                        cookies_file: (!settings.cookies_file.trim().is_empty())
+                            .then(|| settings.cookies_file.clone()),
                     },
                     cancel.clone(),
                     Box::new(move |pct, msg| {
@@ -341,6 +938,7 @@ impl PipelineService {
 
         // Reload fresh job from DB before updating raw_file_path so we never resurrect deleted/cancelled jobs!
         if !is_local_source {
+            let _active = self.active_jobs();
             let Some(mut fresh) = self.store.get_job(job_id)? else {
                 return Err(DomainError::Tool("Cancelled by user".into()));
             };
@@ -348,7 +946,9 @@ impl PipelineService {
                 return Err(DomainError::Tool("Cancelled by user".into()));
             }
             fresh.raw_file_path = Some(raw_path.to_string_lossy().into_owned());
-            self.store.upsert_job(&fresh)?;
+            if !self.store.transition_job(&fresh, fresh.stage)? {
+                return Err(DomainError::Tool("Cancelled by user".into()));
+            }
             job = fresh;
         }
 
@@ -367,40 +967,52 @@ impl PipelineService {
             .or_else(|| composition.as_ref().map(|c| c.silence.clone()))
             .unwrap_or_default();
 
-        let fallback_dur = if job.end_sec > job.start_sec {
-            job.end_sec - job.start_sec
-        } else {
-            1.0
-        };
-        let media_dur_sec = self.media.probe_duration(&raw_path).await.unwrap_or(fallback_dur);
+        let media_dur_sec =
+            self.media.probe_duration(&raw_path).await.map_err(|e| {
+                DomainError::Tool(format!("could not determine source duration: {e}"))
+            })?;
+        if !media_dur_sec.is_finite() || media_dur_sec <= 0.0 {
+            return Err(DomainError::Tool(
+                "could not determine source duration: invalid duration".into(),
+            ));
+        }
         let media_dur_us = (media_dur_sec * 1_000_000.0).round() as i64;
+        check_cancel(&cancel)?;
 
-        let speech_intervals: Option<Vec<crate::domain::edit_plan::TimeIntervalUs>> = if silence_cfg.enabled {
-            self.update_progress(job_id, JobStage::AnalyzingSilence, 0.45, "جاري تحليل وقص السكتات...".into());
-            match self
-                .silence
-                .analyze_kept_segments(&raw_path, &silence_cfg, cancel.clone())
-                .await
-            {
-                Ok(segs) => Some(
-                    segs.into_iter()
-                        .map(|s| crate::domain::edit_plan::TimeIntervalUs {
-                            start_us: (s.start_sec * 1_000_000.0).round() as i64,
-                            end_us: (s.end_sec * 1_000_000.0).round() as i64,
-                        })
-                        .collect(),
-                ),
-                Err(e) => {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(e);
+        let speech_intervals: Option<Vec<crate::domain::edit_plan::TimeIntervalUs>> =
+            if silence_cfg.enabled {
+                self.update_progress(
+                    job_id,
+                    JobStage::AnalyzingSilence,
+                    0.45,
+                    "جاري تحليل وقص السكتات...".into(),
+                );
+                match self
+                    .silence
+                    .analyze_kept_segments(&raw_path, &silence_cfg, cancel.clone())
+                    .await
+                {
+                    Ok(segs) => Some(
+                        segs.into_iter()
+                            .map(|s| crate::domain::edit_plan::TimeIntervalUs {
+                                start_us: (s.start_sec * 1_000_000.0).round() as i64,
+                                end_us: (s.end_sec * 1_000_000.0).round() as i64,
+                            })
+                            .collect(),
+                    ),
+                    Err(e) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(e);
+                        }
+                        tracing::warn!(
+                            "silence analysis skipped ({e}); keeping exact trimmed interval"
+                        );
+                        None
                     }
-                    tracing::warn!("silence analysis skipped ({e}); keeping exact trimmed interval");
-                    None
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         if let Some(reason) = &acq.fallback_reason {
             tracing::info!("job {job_id} acquisition fallback: {reason}");
@@ -417,7 +1029,9 @@ impl PipelineService {
 
         // 3. Bounded single-pass FFmpeg render (silence cut + scale + rounded corners + bg + logos)
         let safe_name = sanitize_filename(&job.title);
-        let final_out = out_dir.join(format!("{safe_name}-{}.mp4", &job.id[..8]));
+        let short_id = job.id.chars().take(8).collect::<String>();
+        let render_out = workspace.render_dir.join("final.mp4");
+        let _output_cleanup = RawTempCleanup(Some(render_out.clone()));
         let asset_paths: HashMap<String, PathBuf> = self
             .store
             .list_assets()?
@@ -425,20 +1039,22 @@ impl PipelineService {
             .map(|a| (a.id, PathBuf::from(a.file_path)))
             .collect();
 
+        let render_permit = self.render_sem.acquire(&cancel).await?;
         let rendered_path = {
-            let _permit = self
-                .render_sem
-                .acquire()
-                .await
-                .map_err(|_| DomainError::Tool("render semaphore closed".into()))?;
-            self.update_progress(job_id, JobStage::Rendering, 0.50, "جاري تجهيز ورندر الفيديو...".into());
+            check_cancel(&cancel)?;
+            self.update_progress(
+                job_id,
+                JobStage::Rendering,
+                0.50,
+                "جاري تجهيز ورندر الفيديو...".into(),
+            );
             let svc = self.clone();
             let jid = job_id.to_string();
             self.compositor
                 .render_single_pass(
                     RenderRequest {
                         input_video: raw_path.clone(),
-                        output_video: final_out,
+                        output_video: render_out,
                         template: None,
                         composition,
                         asset_paths,
@@ -452,18 +1068,25 @@ impl PipelineService {
                 )
                 .await?
         };
+        check_cancel(&cancel)?;
 
         // 4. Optional Dynamic Hook Intro ("تشاهدون في هذا الفيديو...") prepended with visual filter & flash transition
         if let Some(hook_cfg) = job.hook_intro.clone()
             && hook_cfg.enabled
             && !hook_cfg.moments.is_empty()
         {
-            self.update_progress(job_id, JobStage::Rendering, 0.96, "جاري تجهيز انترو الهوك والفلاش...".into());
+            self.update_progress(
+                job_id,
+                JobStage::Rendering,
+                0.96,
+                "جاري تجهيز انترو الهوك والفلاش...".into(),
+            );
             let tools = crate::adapters::tool_locator::ToolPaths::discover();
             if let (Some(ff), Some(fp)) = (tools.ffmpeg, tools.ffprobe) {
                 let raw_clone = raw_path.clone();
                 let rendered_clone = rendered_path.clone();
                 let origin_sec = (acq.media_origin_us as f64) / 1_000_000.0;
+                let hook_cancel = cancel.clone();
                 let hook_res = tokio::task::spawn_blocking(move || {
                     crate::adapters::hook_compiler::render_hook_intro_and_prepend(
                         &ff,
@@ -472,6 +1095,7 @@ impl PipelineService {
                         origin_sec,
                         &rendered_clone,
                         &hook_cfg,
+                        &hook_cancel,
                     )
                 })
                 .await
@@ -482,23 +1106,50 @@ impl PipelineService {
             }
         }
 
+        drop(render_permit);
         // Remove intermediate YouTube temp file immediately — NEVER delete user's original local source!
         if !is_local_source {
             let _ = std::fs::remove_file(&raw_path);
         }
 
-        let final_dur = self.media.probe_duration(&rendered_path).await.ok();
+        let final_dur = self.media.probe_duration(&rendered_path).await?;
+        if !final_dur.is_finite() || final_dur <= 0.0 {
+            return Err(DomainError::Tool(
+                "Rendered video has invalid duration".into(),
+            ));
+        }
 
-        let auto_pub_req = if let Some(mut finished) = self.store.get_job(job_id)? {
+        let final_name = format!(
+            "{safe_name}-{short_id}-{}.mp4",
+            &workspace_record.attempt_id[..8]
+        );
+        self.workspaces
+            .configure_output(workspace_record, &out_dir, &final_name)?;
+        // Persist ownership and the exact configured output volume before
+        // creating any destination-side partial file.
+        self.store.upsert_job_workspace(workspace_record)?;
+        self.workspaces.create_output_staging(workspace_record)?;
+        let final_path = self
+            .workspaces
+            .publish_output(workspace_record, &rendered_path)?;
+
+        let auto_pub_req = {
+            let _active = self.active_jobs();
+            check_cancel(&cancel)?;
+            let Some(mut finished) = self.store.get_job(job_id)? else {
+                return Err(DomainError::Tool("Cancelled by user".into()));
+            };
             finished.raw_file_path = None;
-            finished.output_file_path = Some(rendered_path.to_string_lossy().into_owned());
+            finished.output_file_path = Some(final_path.to_string_lossy().into_owned());
             finished.stage = JobStage::Ready;
             finished.progress = 1.0;
-            finished.status_message = match final_dur {
-                Some(d) => format!("جاهز للمعاينة والنشر ({})", crate::domain::clip::fmt_time(d)),
-                None => "جاهز للمعاينة والنشر".into(),
-            };
-            self.store.upsert_job(&finished)?;
+            finished.status_message = format!(
+                "جاهز للمعاينة والنشر ({})",
+                crate::domain::clip::fmt_time(final_dur)
+            );
+            if !self.store.transition_job(&finished, JobStage::Rendering)? {
+                return Err(DomainError::Tool("job is no longer rendering".into()));
+            }
             self.emit(&finished);
             finished.auto_publish.clone().map(|mut req| {
                 if req.title.trim().is_empty() {
@@ -506,8 +1157,6 @@ impl PipelineService {
                 }
                 req
             })
-        } else {
-            None
         };
 
         // 5. Optional Auto-Publish: immediately upload to YouTube using pre-configured settings.
@@ -516,21 +1165,45 @@ impl PipelineService {
             && !cancel.load(Ordering::Relaxed)
             && let Err(e) = self.publish_job(job_id, pub_req).await
         {
-            tracing::warn!("auto-publish failed for job {job_id} ({e}); rendered file preserved in Ready stage");
+            tracing::warn!(
+                "auto-publish failed for job {job_id} ({e}); rendered file preserved in Ready stage"
+            );
         }
         Ok(())
     }
 
     fn update_progress(&self, job_id: &str, stage: JobStage, progress: f32, msg: String) {
+        let active = self.active_jobs();
+        if active
+            .uploads
+            .get(job_id)
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return;
+        }
         if let Ok(Some(mut job)) = self.store.get_job(job_id) {
-            if matches!(job.stage, JobStage::Cancelled | JobStage::Failed | JobStage::Done) {
+            if !matches!(
+                (job.stage, stage),
+                (
+                    JobStage::Queued | JobStage::Downloading,
+                    JobStage::Downloading
+                ) | (
+                    JobStage::Downloading | JobStage::AnalyzingSilence,
+                    JobStage::AnalyzingSilence
+                ) | (
+                    JobStage::Downloading | JobStage::AnalyzingSilence | JobStage::Rendering,
+                    JobStage::Rendering
+                ) | (JobStage::Uploading, JobStage::Uploading)
+            ) {
                 return;
             }
+            let expected = job.stage;
             job.stage = stage;
             job.progress = progress.clamp(0.0, 1.0);
             job.status_message = msg;
-            let _ = self.store.upsert_job(&job);
-            self.emit(&job);
+            if self.store.transition_job(&job, expected).unwrap_or(false) {
+                self.emit(&job);
+            }
         }
     }
 
@@ -545,6 +1218,44 @@ impl PipelineService {
             youtube_url: job.youtube_url.clone(),
             error: job.error.clone(),
         });
+    }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> AppResult<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DomainError::Tool("Cancelled by user".into()));
+    }
+    Ok(())
+}
+
+async fn wait_for_cancel(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Relaxed) {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+fn mark_upload_uncertain(job: &mut BulkJob, reason: &str) {
+    job.stage = JobStage::UploadUncertain;
+    job.error = Some(reason.into());
+    job.status_message = "نتيجة الرفع غير مؤكدة — راجع استوديو يوتيوب قبل إعادة النشر".into();
+}
+
+fn recover_interrupted_upload(job: &mut BulkJob, reason: &str) {
+    if job.youtube_video_id.is_some() {
+        job.stage = JobStage::Done;
+        job.progress = 1.0;
+        job.error = None;
+        job.status_message = "تم النشر — توقف البرنامج قبل اكتمال التنظيف المحلي".into();
+    } else {
+        mark_upload_uncertain(job, reason);
+    }
+}
+
+fn remove_if_present(path: &str) -> AppResult<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 

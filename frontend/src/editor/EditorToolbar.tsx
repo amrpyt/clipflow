@@ -37,6 +37,8 @@ interface Props {
   onDuplicateComposition: () => void;
   onDeleteComposition: () => void;
   onChangeName: (name: string) => void;
+  onBeginInteraction: () => void;
+  onCommitInteraction: () => void;
   onSelectAspect: (width: number, height: number) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -60,6 +62,8 @@ export const EditorToolbar: React.FC<Props> = ({
   onDuplicateComposition,
   onDeleteComposition,
   onChangeName,
+  onBeginInteraction,
+  onCommitInteraction,
   onSelectAspect,
   onUndo,
   onRedo,
@@ -181,6 +185,8 @@ export const EditorToolbar: React.FC<Props> = ({
           type="text"
           data-testid="template-name-input"
           value={doc.name}
+          onFocus={onBeginInteraction}
+          onBlur={onCommitInteraction}
           onChange={(e) => onChangeName(e.target.value)}
           placeholder="اكتب اسم القالب..."
           className="w-44 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-bold text-slate-900 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-100 sm:w-52"

@@ -146,7 +146,8 @@ pub fn parse_bulk_timestamps(input: &str) -> Vec<ParsedClipRange> {
 
         if let Some(caps) = ts_re.captures(&without_url)
             && let (Some(a), Some(b)) = (caps.get(1), caps.get(2))
-            && let (Some(start_sec), Some(end_sec)) = (parse_timestamp(a.as_str()), parse_timestamp(b.as_str()))
+            && let (Some(start_sec), Some(end_sec)) =
+                (parse_timestamp(a.as_str()), parse_timestamp(b.as_str()))
             && end_sec > start_sec
         {
             let remainder = without_url[b.end()..]
@@ -154,11 +155,21 @@ pub fn parse_bulk_timestamps(input: &str) -> Vec<ParsedClipRange> {
                 .trim_start_matches(['|', '-', '–', ':', ']', ')'])
                 .trim();
             let title = if remainder.is_empty() {
-                format!("Clip {} ({} - {})", idx + 1, fmt_time(start_sec), fmt_time(end_sec))
+                format!(
+                    "Clip {} ({} - {})",
+                    idx + 1,
+                    fmt_time(start_sec),
+                    fmt_time(end_sec)
+                )
             } else {
                 remainder.chars().take(90).collect()
             };
-            out.push(ParsedClipRange { url, title, start_sec, end_sec });
+            out.push(ParsedClipRange {
+                url,
+                title,
+                start_sec,
+                end_sec,
+            });
         } else if let Some(u) = url {
             let remainder = without_url
                 .trim()
@@ -169,7 +180,12 @@ pub fn parse_bulk_timestamps(input: &str) -> Vec<ParsedClipRange> {
             } else {
                 remainder.chars().take(90).collect()
             };
-            out.push(ParsedClipRange { url: Some(u), title, start_sec: 0.0, end_sec: 0.0 });
+            out.push(ParsedClipRange {
+                url: Some(u),
+                title,
+                start_sec: 0.0,
+                end_sec: 0.0,
+            });
         }
     }
     out
@@ -189,7 +205,11 @@ pub fn format_transcript_text(segments: &[TranscriptSegment]) -> String {
 }
 
 /// Build a ready-to-paste Senior YouTube Strategist prompt for discovering viral clips.
-pub fn build_clip_finder_prompt(video_title: &str, goal: &str, segments: &[TranscriptSegment]) -> String {
+pub fn build_clip_finder_prompt(
+    video_title: &str,
+    goal: &str,
+    segments: &[TranscriptSegment],
+) -> String {
     let transcript = format_transcript_text(segments);
     format!(
         "أنت خبير Senior YouTube Strategist ومتخصص في قنوات الكليبنج والانتشار (Retention & CTR).\n\

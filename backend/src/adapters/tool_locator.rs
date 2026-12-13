@@ -34,10 +34,22 @@ impl ToolPaths {
 
     pub fn status(&self) -> ToolsStatus {
         ToolsStatus {
-            yt_dlp: self.yt_dlp.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            ffmpeg: self.ffmpeg.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            ffprobe: self.ffprobe.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            auto_editor: self.auto_editor.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            yt_dlp: self
+                .yt_dlp
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            ffmpeg: self
+                .ffmpeg
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            ffprobe: self
+                .ffprobe
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            auto_editor: self
+                .auto_editor
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
             deno: self.deno.as_ref().map(|p| p.to_string_lossy().into_owned()),
         }
     }
@@ -72,7 +84,11 @@ pub fn managed_tools_dir() -> PathBuf {
     }
     #[cfg(not(windows))]
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".local").join("share").join("clipflow").join("tools");
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("clipflow")
+            .join("tools");
     }
     PathBuf::from("clipflow-tools")
 }
@@ -110,13 +126,22 @@ pub fn find_tool(base_name: &str) -> Option<PathBuf> {
 
     #[cfg(windows)]
     {
-        for base in [std::env::var("LOCALAPPDATA").ok(), std::env::var("USERPROFILE").ok()]
-            .into_iter()
-            .flatten()
+        for base in [
+            std::env::var("LOCALAPPDATA").ok(),
+            std::env::var("USERPROFILE").ok(),
+        ]
+        .into_iter()
+        .flatten()
         {
             let candidates = [
-                PathBuf::from(&base).join("Programs").join(base_name).join(&exe_name),
-                PathBuf::from(&base).join(".local").join("bin").join(&exe_name),
+                PathBuf::from(&base)
+                    .join("Programs")
+                    .join(base_name)
+                    .join(&exe_name),
+                PathBuf::from(&base)
+                    .join(".local")
+                    .join("bin")
+                    .join(&exe_name),
             ];
             for cand in candidates {
                 if cand.is_file() {
@@ -134,6 +159,7 @@ pub fn find_tool(base_name: &str) -> Option<PathBuf> {
 pub fn bg_command(program: &std::path::Path) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    crate::adapters::workspace::apply_tool_process_scratch(&mut cmd);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

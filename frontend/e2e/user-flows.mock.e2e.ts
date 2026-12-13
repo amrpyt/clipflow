@@ -1,0 +1,237 @@
+import { expect, test } from "@playwright/test";
+import { mockApplication } from "./isolatedHarness";
+
+const videoUrl = "https://www.youtube.com/watch?v=MockClip123";
+
+test("MOCKED URL analysis: accepts a fractional clip starting at zero without publishing", async ({ page }, info) => {
+  const backend = await mockApplication(page);
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByText(`تحليل تجريبي ${videoUrl}`)).toBeVisible();
+  await page.getByTestId("row-from-0").fill("00:00.25");
+  await page.getByTestId("row-to-0").fill("00:02.75");
+  await page.screenshot({ path: info.outputPath("mock-analyzed-fractional.png"), fullPage: true });
+  await page.getByTestId("start-bulk-btn").click();
+  await expect.poll(() => backend.enqueueRequests.length).toBe(1);
+  expect(backend.enqueueRequests[0].clips).toEqual([expect.objectContaining({
+    url: videoUrl, startSec: 0.25, endSec: 2.75, autoPublish: null,
+  })]);
+  expect(errors).toEqual([]);
+});
+
+test("MOCKED zero-start subsecond clip: timeline reflects the exact 0..0.75 second range", async ({ page }) => {
+  const backend = await mockApplication(page);
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByTestId("interactive-timeline")).toBeVisible();
+  await page.getByTestId("row-from-0").fill("00:00");
+  await page.getByTestId("row-to-0").fill("00:00.75");
+  await expect(page.getByTestId("interactive-timeline").getByText("00:00.75", { exact: true })).toBeVisible();
+  await page.getByTestId("start-bulk-btn").click();
+  await expect.poll(() => backend.enqueueRequests.length).toBe(1);
+  expect(backend.enqueueRequests[0].clips[0].startSec).toBe(0);
+  expect(backend.enqueueRequests[0].clips[0].endSec).toBe(0.75);
+});
+
+test("MOCKED parsed clip import preserves fractional cut times instead of rounding them down", async ({ page }) => {
+  const backend = await mockApplication(page, {
+    onParseBulk: (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+      clips: [{ url: videoUrl, title: "مقطع بالكسور", startSec: 0.25, endSec: 2.75 }],
+    }) }),
+  });
+  await page.goto("/");
+  await page.getByTestId("toggle-import-bulk-btn").click();
+  await page.locator("textarea").filter({ hasText: "" }).first().fill("00:00.25 - 00:02.75");
+  await page.getByRole("button", { name: "تحويل لبطاقات" }).click();
+  await expect(page.getByTestId("row-from-0")).toHaveValue("00:00.25");
+  await expect(page.getByTestId("row-to-0")).toHaveValue("00:02.75");
+  await page.getByTestId("start-bulk-btn").click();
+  await expect.poll(() => backend.enqueueRequests.length).toBe(1);
+  expect(backend.enqueueRequests[0].clips[0].startSec).toBe(0.25);
+  expect(backend.enqueueRequests[0].clips[0].endSec).toBe(2.75);
+});
+
+test("MOCKED invalid range: rejects an end beyond analyzed video without enqueuing", async ({ page }) => {
+  const backend = await mockApplication(page);
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByTestId("row-to-0")).toHaveValue("00:12.5");
+  await page.getByTestId("row-to-0").fill("00:13");
+  await page.getByTestId("start-bulk-btn").click();
+  await expect(page.getByText(/راجع التوقيت/)).toBeVisible();
+  expect(backend.enqueueRequests).toHaveLength(0);
+});
+
+test("MOCKED slow URL analysis: switching source cancels stale state and remains re-analyzable", async ({ page }) => {
+  let releaseFirst: (() => void) | undefined;
+  let attempts = 0;
+  await mockApplication(page, {
+    onAnalyze: async (route, url) => {
+      if (++attempts === 1) await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+        metadata: { url, videoId: "mock-id", title: `نتيجة ${attempts}`, channel: "وهمية", durationSec: 5, thumbnailUrl: null, streamUrl: null }, transcript: [],
+      }) });
+    },
+  });
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByTestId("row-timeline-btn-0")).toBeDisabled();
+  await page.getByTestId("row-source-local-0").click();
+  await page.getByTestId("row-source-yt-0").click();
+  await expect(page.getByTestId("row-timeline-btn-0")).toBeEnabled();
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByText("نتيجة 2")).toBeVisible();
+  releaseFirst?.();
+  await expect(page.getByText("نتيجة 1")).toHaveCount(0);
+});
+
+test("MOCKED repeated active-source selection does not throw away the analyzed clip", async ({ page }) => {
+  await mockApplication(page);
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByTestId("interactive-timeline")).toBeVisible();
+  await page.getByTestId("row-from-0").fill("00:00.25");
+  await page.getByTestId("row-source-yt-0").click();
+  await expect(page.getByTestId("interactive-timeline")).toBeVisible();
+  await expect(page.getByTestId("row-from-0")).toHaveValue("00:00.25");
+});
+
+test("MOCKED template: logo uploads, 50% opacity and named project persist through reload", async ({ page }, info) => {
+  const backend = await mockApplication(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("template-name-input").fill("قالب اللوجو الشفاف");
+  await page.getByTestId("upload-logo-input").setInputFiles({
+    name: "logo.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==", "base64"),
+  });
+  await expect(page.getByTestId("opacity-input")).toBeVisible();
+  await page.getByTestId("opacity-preset-50").click();
+  await expect(page.getByTestId("opacity-input")).toHaveValue("50");
+  await page.getByTestId("save-template-btn").click();
+  await expect(page.getByText(/تم حفظ النسخة بنجاح/)).toBeVisible();
+  expect(backend.compositions[0].name).toBe("قالب اللوجو الشفاف");
+  expect(backend.compositions[0].layers.find((layer: any) => layer.kind === "image")?.opacity).toBe(0.5);
+  await page.screenshot({ path: info.outputPath("mock-logo-opacity-50.png"), fullPage: true });
+  await page.reload();
+  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await expect(page.getByTestId("template-name-input")).toHaveValue("قالب اللوجو الشفاف");
+  await page.locator('[data-testid^="layer-item-logo-"]').first().click();
+  await expect(page.getByTestId("opacity-input")).toHaveValue("50");
+});
+
+test("MOCKED timed captions: import SRT, edit/add/delete cues and save/reload the production settings", async ({ page }) => {
+  const backend = await mockApplication(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("template-name-input").fill("قالب ترجمة بتوقيت");
+  await page.getByTestId("inspector-tab-captions").click();
+  await page.getByTestId("captions-enabled-toggle").check();
+  await page.getByTestId("caption-sample-input").fill("معاينة الشكل فقط");
+  await page.getByTestId("caption-srt-file").setInputFiles({
+    name: "captions.srt",
+    mimeType: "application/x-subrip",
+    buffer: Buffer.from(
+      "1\r\n00:00:00,500 --> 00:00:02,000\r\nأهلاً بكم\r\nفي القناة\r\n\r\n2\r\n00:00:01,500 --> 00:00:03,250\r\nمقطع متداخل\r\n",
+      "utf8",
+    ),
+  });
+  await expect(page.getByTestId("canvas-caption-preview")).toContainText("أهلاً بكم");
+  await expect(page.getByText(/لا يتم إنشاء النص تلقائيًا/)).toBeVisible();
+  await expect(page.getByTestId("caption-cue-0")).toBeVisible();
+  await expect(page.getByTestId("caption-cue-start-0")).toHaveValue("00:00:00,500");
+  await expect(page.getByTestId("caption-cue-text-0")).toHaveValue("أهلاً بكم\nفي القناة");
+  await page.getByTestId("caption-cue-end-0").fill("00:00:02,250");
+  await page.getByTestId("caption-cue-end-0").press("Tab");
+  await expect(page.getByTestId("caption-cue-end-0")).toHaveValue("00:00:02,250");
+  await page.getByTestId("caption-cue-text-0").fill("أهلاً بكم في القناة");
+  await page.getByTestId("caption-add-cue").click();
+  await expect(page.getByTestId("caption-cue-2")).toBeVisible();
+  await page.getByTestId("caption-cue-start-2").fill("00:00:04,000");
+  await page.getByTestId("caption-cue-start-2").press("Tab");
+  await page.getByTestId("caption-cue-end-2").fill("00:00:05,000");
+  await page.getByTestId("caption-cue-end-2").press("Tab");
+  await page.getByTestId("save-template-btn").click();
+  await expect(page.getByText(/راجع مقاطع الترجمة/)).toBeVisible();
+  expect(backend.compositions).toHaveLength(0);
+  await page.getByTestId("caption-cue-text-2").fill("مقطع مكتوب يدويًا");
+  await page.getByTestId("caption-cue-delete-1").click();
+  await expect(page.getByTestId("caption-cue-1")).toHaveCount(1);
+  await page.getByTestId("save-template-btn").click();
+  await expect(page.getByText(/تم حفظ النسخة بنجاح/)).toBeVisible();
+
+  const saved = backend.compositions[0];
+  expect(saved.captions.enabled).toBe(true);
+  expect(saved.captions.sampleText).toBe("معاينة الشكل فقط");
+  expect(saved.captions.cues).toEqual([
+    { startUs: 500_000, endUs: 2_250_000, text: "أهلاً بكم في القناة" },
+    { startUs: 4_000_000, endUs: 5_000_000, text: "مقطع مكتوب يدويًا" },
+  ]);
+
+  await page.reload();
+  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("inspector-tab-captions").click();
+  await expect(page.getByTestId("captions-enabled-toggle")).toBeChecked();
+  await expect(page.getByTestId("caption-cue-0")).toBeVisible();
+  await expect(page.getByTestId("caption-cue-start-0")).toHaveValue("00:00:00,500");
+  await expect(page.getByTestId("caption-cue-text-1")).toHaveValue("مقطع مكتوب يدويًا");
+});
+
+test("MOCKED publish preparation: constructs a request for a fake account, never publishes", async ({ page }) => {
+  const backend = await mockApplication(page, { accounts: [{ id: "fake-account", channelId: "UC_FAKE", channelTitle: "قناة اختبار مش حقيقية" }] });
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-mode-full-0").click();
+  await page.getByTestId("row-title-0").fill("فيديو للتجربة فقط");
+  await page.getByTestId("auto-publish-toggle").check();
+  await page.getByTestId("auto-publish-privacy").selectOption("private");
+  await page.getByPlaceholder("الوصف (اختياري)").fill("وصف وهمي");
+  await page.getByPlaceholder("التاجز مفصولة بفواصل (اختياري)").fill("أول، ثاني, ثالث");
+  await page.getByTestId("start-bulk-btn").click();
+  await expect.poll(() => backend.enqueueRequests.length).toBe(1);
+  expect(backend.enqueueRequests[0].clips[0].autoPublish).toEqual(expect.objectContaining({
+    accountId: "fake-account", title: "فيديو للتجربة فقط", description: "وصف وهمي",
+    tags: ["أول", "ثاني", "ثالث"], privacyStatus: "private", publishAt: null,
+  }));
+  expect(backend.enqueueRequests[0].clips[0].targetAccountId).toBe("fake-account");
+});
+
+test("MOCKED duplicate/error: one submission in-flight, failed request retries with same ID", async ({ page }) => {
+  let calls = 0;
+  let releaseFirst: (() => void) | undefined;
+  const backend = await mockApplication(page, {
+    onEnqueue: async (route) => {
+      calls++;
+      if (calls === 1) {
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "محاكاة فشل الاتصال" }) });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([{ id: "job-mock", stage: "queued" }]) });
+    },
+  });
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-mode-full-0").click();
+  await page.evaluate(() => {
+    const submit = document.querySelector('[data-testid="start-bulk-btn"]') as HTMLButtonElement;
+    submit.click();
+    submit.click();
+  });
+  await expect.poll(() => backend.enqueueRequests.length).toBe(1);
+  await expect(page.getByTestId("start-bulk-btn")).toBeDisabled();
+  releaseFirst?.();
+  await expect(page.getByText("محاكاة فشل الاتصال")).toBeVisible();
+  await expect(page.getByTestId("start-bulk-btn")).toBeEnabled();
+  await page.getByTestId("start-bulk-btn").click();
+  await expect.poll(() => backend.enqueueRequests.length).toBe(2);
+  expect(backend.enqueueRequests[0].requestId).toBe(backend.enqueueRequests[1].requestId);
+  expect(backend.enqueueRequests[0].clips).toEqual(backend.enqueueRequests[1].clips);
+});

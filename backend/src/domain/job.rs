@@ -15,6 +15,7 @@ pub enum JobStage {
     Rendering,
     Ready,
     Uploading,
+    UploadUncertain,
     Done,
     Failed,
     Cancelled,
@@ -57,6 +58,20 @@ pub struct BulkJob {
     pub youtube_url: Option<String>,
     pub error: Option<String>,
     pub created_at: String,
+}
+
+/// Durable ownership record for one processing attempt. Paths outside the
+/// private workspace are stored only as a configured output root and a
+/// generated file name; cleanup reconstructs and validates them before use.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobWorkspaceRecord {
+    pub job_id: String,
+    pub attempt_id: String,
+    #[serde(default)]
+    pub output_dir: Option<String>,
+    #[serde(default)]
+    pub final_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

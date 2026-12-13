@@ -1,7 +1,7 @@
 use crate::domain::auth::{AppSettings, YoutubeAccount};
 use crate::domain::composition::{ChannelBinding, CompositionDocument};
 use crate::domain::error::AppResult;
-use crate::domain::job::BulkJob;
+use crate::domain::job::{BulkJob, JobStage, JobWorkspaceRecord};
 use crate::domain::template::{MediaAsset, VideoTemplate};
 
 pub trait StorePort: Send + Sync {
@@ -36,7 +36,23 @@ pub trait StorePort: Send + Sync {
     fn list_jobs(&self) -> AppResult<Vec<BulkJob>>;
     fn get_job(&self, id: &str) -> AppResult<Option<BulkJob>>;
     fn upsert_job(&self, job: &BulkJob) -> AppResult<()>;
+    /// All-or-nothing bulk queue persistence (never overwrite an existing job).
+    fn insert_jobs_atomic(&self, jobs: &[BulkJob]) -> AppResult<()>;
+    /// Return the original response, rejecting reuse with a different payload.
+    fn bulk_replay(&self, key: &str, fingerprint: &[u8; 32]) -> AppResult<Option<Vec<BulkJob>>>;
+    /// Commit the jobs and replay record together. Some means a previously committed response.
+    fn insert_bulk_request(
+        &self,
+        key: &str,
+        fingerprint: &[u8; 32],
+        jobs: &[BulkJob],
+    ) -> AppResult<Option<Vec<BulkJob>>>;
+    /// Atomically replace an existing job only if its attempt timestamp and stage match.
+    fn transition_job(&self, job: &BulkJob, expected_stage: JobStage) -> AppResult<bool>;
     fn delete_job(&self, id: &str) -> AppResult<()>;
+    fn upsert_job_workspace(&self, workspace: &JobWorkspaceRecord) -> AppResult<()>;
+    fn list_job_workspaces(&self) -> AppResult<Vec<JobWorkspaceRecord>>;
+    fn delete_job_workspace(&self, job_id: &str, attempt_id: &str) -> AppResult<()>;
 
     fn list_accounts(&self) -> AppResult<Vec<YoutubeAccount>>;
     fn get_account(&self, id: &str) -> AppResult<Option<YoutubeAccount>>;
