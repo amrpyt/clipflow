@@ -26,15 +26,32 @@ import { TemplateStudioPage } from "./pages/TemplateStudioPage";
 import type {
   AppSettings,
   BulkJob,
+  FrameSource,
+  JobProgressEvent,
   ChannelBinding,
   CompositionDocument,
   MediaAsset,
   PublicYoutubeAccount,
 } from "./types";
 
+function applyProgress(job: BulkJob, ev: JobProgressEvent): BulkJob {
+  return {
+    ...job,
+    stage: ev.stage,
+    progress: ev.progress,
+    statusMessage: ev.statusMessage,
+    outputFilePath: ev.outputFilePath ?? job.outputFilePath,
+    youtubeVideoId: ev.youtubeVideoId ?? job.youtubeVideoId,
+    youtubeUrl: ev.youtubeUrl ?? job.youtubeUrl,
+    error: ev.error,
+  };
+}
+
 type Tab = "discover" | "templates" | "queue";
 
 export default function App() {
+  const [sources, setSources] = useState<FrameSource[]>([]);
+  const [sourceId, setSourceId] = useState("");
   const [tab, setTab] = useState<Tab>("discover");
   const [compositions, setCompositions] = useState<CompositionDocument[]>([]);
   const [bindings, setBindings] = useState<ChannelBinding[]>([]);
@@ -75,9 +92,34 @@ export default function App() {
     };
   }, []);
 
-  useEffect(() => {
-    jobsRef.current = jobs;
-  }, [jobs]);
+  const [jobLoad, setJobLoad] = useState<"loading" | "ready" | "error">("loading");
+  const pendingEvents = useRef<Map<string, JobProgressEvent> | null>(null);
+  const refreshAgain = useRef(false);
+  const refreshJobs = useCallback(async () => {
+    if (pendingEvents.current) {
+      refreshAgain.current = true;
+      return;
+    }
+    do {
+      refreshAgain.current = false;
+      const events = new Map<string, JobProgressEvent>();
+      pendingEvents.current = events;
+      try {
+        const snapshot = await api.listJobs();
+        const latest = snapshot.map(job => {
+          const event = events.get(job.id);
+          return event ? applyProgress(job, event) : job;
+        });
+        jobsRef.current = latest;
+        setJobs(latest);
+        setJobLoad("ready");
+      } catch {
+        setJobLoad("error");
+      } finally {
+        pendingEvents.current = null;
+      }
+    } while (refreshAgain.current && !unmountedRef.current);
+  }, []);
 
   // Fetch version + silent update check on startup
   useEffect(() => {
@@ -181,21 +223,20 @@ export default function App() {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [c, b, a, j, acc, st] = await Promise.allSettled([
+    if (!pendingEvents.current) void refreshJobs();
+    const [c, b, a, acc, st] = await Promise.allSettled([
       api.listCompositions(),
       api.listBindings(),
       api.listAssets(),
-      api.listJobs(),
       api.listAccounts(),
       api.getSettings(),
     ]);
     if (c.status === "fulfilled") setCompositions(c.value);
     if (b.status === "fulfilled") setBindings(b.value);
     if (a.status === "fulfilled") setAssets(a.value);
-    if (j.status === "fulfilled") setJobs(j.value);
     if (acc.status === "fulfilled") setAccounts(acc.value);
     if (st.status === "fulfilled") setSettings(st.value);
-  }, []);
+  }, [refreshJobs]);
 
   useEffect(() => {
     loadAll();
@@ -204,40 +245,29 @@ export default function App() {
   useEffect(() => {
     const unsub = api.subscribeJobEvents(
       (ev) => {
+        pendingEvents.current?.set(ev.jobId, ev);
         const current = jobsRef.current;
         const existingIdx = current.findIndex((j) => j.id === ev.jobId);
         if (existingIdx === -1) {
-          api.listJobs().then(setJobs).catch(() => {});
+          refreshJobs();
           return;
         }
         const prevJob = current[existingIdx];
         if (ev.stage === "ready" && prevJob.stage !== "ready") {
           notify(`جاهز للنشر: ${prevJob.title}`);
         }
-        setJobs((prev) => {
-          const idx = prev.findIndex((j) => j.id === ev.jobId);
-          if (idx === -1) return prev;
-          const next = [...prev];
-          next[idx] = {
-            ...next[idx],
-            stage: ev.stage,
-            progress: ev.progress,
-            statusMessage: ev.statusMessage,
-            outputFilePath: ev.outputFilePath ?? next[idx].outputFilePath,
-            youtubeVideoId: ev.youtubeVideoId ?? next[idx].youtubeVideoId,
-            youtubeUrl: ev.youtubeUrl ?? next[idx].youtubeUrl,
-            error: ev.error,
-          };
-          return next;
-        });
+        const next = [...current];
+        next[existingIdx] = applyProgress(prevJob, ev);
+        jobsRef.current = next;
+        setJobs(next);
       },
       () => {
         // Resync full jobs list after SSE reconnect so no progress event is ever missed.
-        api.listJobs().then(setJobs).catch(() => {});
+        refreshJobs();
       },
     );
     return unsub;
-  }, [notify]);
+  }, [notify, refreshJobs]);
 
   async function handleConnectYoutube() {
     setConnecting(true);
@@ -319,7 +349,10 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  if (item.id === "templates" && tab !== "templates") setSourceId("");
+                  setTab(item.id);
+                }}
                 className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium transition ${
                   tab === item.id
                     ? "bg-white text-violet-700 shadow-sm"
@@ -538,23 +571,29 @@ export default function App() {
             onConnectYoutube={handleConnectYoutube}
             onNotify={notify}
             onRefreshBindings={() => api.listBindings().then(setBindings).catch(() => {})}
+            onSources={setSources}
+            onEditFrame={(id) => {
+              setSourceId(id);
+              setTab("templates");
+            }}
             onJobsQueued={() => {
-              api.listJobs().then(setJobs).catch(() => {});
+              refreshJobs();
               notify("تمت الإضافة للطابور — جاري التحميل والتجهيز!");
               setTab("queue");
             }}
           />
         </div>
         {tab === "templates" && (
-          <TemplateStudioPage compositions={compositions} assets={assets} onNotify={notify} onRefresh={loadAll} />
+          <TemplateStudioPage sources={sources} sourceId={sourceId} compositions={compositions} assets={assets} onNotify={notify} onRefresh={loadAll} />
         )}
         {tab === "queue" && (
           <QueuePage
             jobs={jobs}
+            loadState={jobLoad}
             accounts={accounts}
             onNotify={notify}
             onConnectYoutube={handleConnectYoutube}
-            onRefresh={() => api.listJobs().then(setJobs).catch(() => {})}
+            onRefresh={refreshJobs}
           />
         )}
       </main>

@@ -39,6 +39,7 @@ interface Props {
   onNotify: (msg: string) => void;
   onConnectYoutube: () => void;
   onRefresh: () => void;
+  loadState: "loading" | "ready" | "error";
 }
 
 const STAGE_LABEL: Record<JobStage, { text: string; cls: string }> = {
@@ -81,9 +82,21 @@ function stepIndex(stage: JobStage): number {
   }
 }
 
-export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnectYoutube, onRefresh }) => {
+function Elapsed({ createdAt }: { createdAt: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = Math.max(0, Math.floor((now - Date.parse(createdAt)) / 1000));
+  return Number.isFinite(elapsed) ? <span dir="ltr" className="font-mono text-xs text-slate-500">⏱ {fmtTime(elapsed)}</span> : null;
+}
+
+const PAGE_SIZE = 25;
+
+export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify, onConnectYoutube, onRefresh }) => {
   const publishOnceRef = useRef(singleFlight());
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [page, setPage] = useState(0);
   const [publishTarget, setPublishTarget] = useState<BulkJob | null>(null);
   const [previewJob, setPreviewJob] = useState<BulkJob | null>(null);
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? "");
@@ -102,7 +115,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
   const [publishError, setPublishError] = useState<string | null>(null);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "active" | "ready" | "done" | "failed">("all");
+  const [filter, setFilter] = useState<"all" | "active" | "ready" | "done" | "failed" | "uploadUncertain">("all");
   const [clearingFinished, setClearingFinished] = useState(false);
   const [transcriptModal, setTranscriptModal] = useState<{ title: string; text: string } | null>(null);
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
@@ -110,14 +123,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
   const hasActive = jobs.some((j) =>
     ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage),
   );
-
-  // Live 1-second ticker for elapsed timer while any job is active
-  useEffect(() => {
-    if (!hasActive) return;
-    setNowMs(Date.now());
-    const t = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [hasActive]);
 
   // Revoke thumbnail preview blob on unmount
   useEffect(() => {
@@ -314,14 +319,20 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
   ).length;
   const readyCount = jobs.filter((j) => j.stage === "ready").length;
   const doneCount = jobs.filter((j) => j.stage === "done").length;
-  const failedCount = jobs.filter((j) => j.stage === "failed" || j.stage === "cancelled" || j.stage === "uploadUncertain").length;
+  const uncertain = jobs.filter(j => j.stage === "uploadUncertain").length;
+  const failedCount = jobs.filter((j) => j.stage === "failed" || j.stage === "cancelled").length;
   const filteredJobs = jobs.filter((j) => {
     if (filter === "active") return ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage);
     if (filter === "ready") return j.stage === "ready";
     if (filter === "done") return j.stage === "done";
-    if (filter === "failed") return j.stage === "failed" || j.stage === "cancelled" || j.stage === "uploadUncertain";
+    if (filter === "failed") return j.stage === "failed" || j.stage === "cancelled";
+    if (filter === "uploadUncertain") return j.stage === filter;
     return true;
   });
+
+  const last = Math.max(0, Math.ceil(filteredJobs.length / PAGE_SIZE) - 1);
+  const current = Math.min(page, last);
+  const offset = current * PAGE_SIZE;
 
   async function handleClearFinished() {
     setClearingFinished(true);
@@ -381,12 +392,13 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
       {jobs.length > 0 && (
         <BoardButtonGroup
           value={filter}
-          onChange={setFilter}
+          onChange={value => { setPage(0); setFilter(value); }}
           options={[
             { id: "all", label: "الكل", count: jobs.length },
             { id: "active", label: "شغّال", count: activeCount },
             { id: "ready", label: "جاهز للنشر", count: readyCount },
             { id: "done", label: "منشور", count: doneCount },
+            ...(uncertain || filter === "uploadUncertain" ? [{ id: "uploadUncertain" as const, label: "راجع الرفع", count: uncertain }] : []),
             { id: "failed", label: "فشل / ملغي", count: failedCount },
           ]}
         />
@@ -398,7 +410,19 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
         </div>
       )}
 
-      {filteredJobs.length === 0 ? (
+      {loadState === "error" && (
+        <div role="alert" className="flex items-center justify-between rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
+          {jobs.length ? "تعذر التحديث. بنعرض آخر بيانات متاحة." : "تعذر تحميل المهام"}
+          <button type="button" className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-bold" onClick={onRefresh}>إعادة تحميل المهام</button>
+        </div>
+      )}
+      {last > 0 && <nav aria-label="صفحات المهام" className="flex items-center justify-center gap-4 text-sm">
+        <button disabled={!current} onClick={() => setPage(current - 1)} className="rounded-lg border bg-white px-3 py-2 disabled:opacity-40">السابق</button>
+        <span>{offset + 1} – {Math.min(offset + PAGE_SIZE, filteredJobs.length)} من {filteredJobs.length}</span>
+        <button disabled={current === last} onClick={() => setPage(current + 1)} className="rounded-lg border bg-white px-3 py-2 disabled:opacity-40">التالي</button>
+      </nav>}
+      {loadState === "loading" && !jobs.length ? <p role="status">جاري تحميل المهام…</p> :
+      loadState === "error" && !jobs.length ? null : filteredJobs.length === 0 ? (
         <BoardEmptyState
           icon={<Layers className="h-6 w-6" />}
           title={jobs.length === 0 ? "مفيش فيديوهات قيد التجهيز دلوقتي" : "مفيش مهام في هذا الفلتر"}
@@ -406,21 +430,20 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
         />
       ) : (
         <div className="space-y-4">
-          {filteredJobs.map((job) => {
+          {filteredJobs.slice(offset, offset + PAGE_SIZE).map((job) => {
             const badge = STAGE_LABEL[job.stage] ?? STAGE_LABEL.queued;
             const pct = Math.round(Math.min(100, Math.max(0, job.progress * 100)));
             const isActive = ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(
               job.stage,
             );
             const curStep = stepIndex(job.stage);
-            const elapsedSec = Math.max(0, Math.floor((nowMs - new Date(job.createdAt).getTime()) / 1000));
             const localizedErr =
               job.stage === "failed" ? localizeError(job.error || job.statusMessage) : null;
 
             return (
               <div
                 key={job.id}
-                className={`space-y-4 rounded-3xl border p-5 shadow-sm transition ${
+                className={`space-y-2 rounded-2xl border p-4 shadow-sm transition ${
                   isActive
                     ? "border-violet-200 bg-white ring-2 ring-violet-500/10"
                     : job.stage === "ready" || job.stage === "done"
@@ -448,11 +471,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                           🚀 نشر تلقائي
                         </span>
                       )}
-                      {isActive && !Number.isNaN(elapsedSec) && (
-                        <span dir="ltr" className="font-mono text-xs text-slate-400">
-                          ⏱ {fmtTime(elapsedSec)}
-                        </span>
-                      )}
+                      {isActive && <Elapsed createdAt={job.createdAt} />}
                     </div>
                     <h3 className="text-base font-bold text-slate-900">{job.title}</h3>
                     {(job.compositionSnapshot || job.targetAccountId) && (
@@ -595,7 +614,9 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
 
                 {/* 4-Stage Visual Pipeline Stepper */}
                 {job.stage !== "cancelled" && job.stage !== "failed" && (
-                  <div className="grid grid-cols-4 gap-2 rounded-2xl border border-slate-100 bg-slate-50/80 p-2.5">
+                  <details>
+                  <summary className="cursor-pointer text-xs font-semibold text-slate-600">مراحل التجهيز</summary>
+                  <div className="mt-2 grid grid-cols-4 gap-2 rounded-2xl border border-slate-100 bg-slate-50/80 p-2.5">
                     {PIPELINE_STEPS.map((st, idx) => {
                       const done = curStep > idx || job.stage === "ready" || job.stage === "done";
                       const active = curStep === idx && isActive;
@@ -616,6 +637,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, accounts, onNotify, onConnect
                       );
                     })}
                   </div>
+                  </details>
                 )}
 
                 {/* Action Buttons when Ready / Published */}

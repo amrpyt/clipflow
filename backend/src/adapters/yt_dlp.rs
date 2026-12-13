@@ -238,7 +238,7 @@ impl MediaSourcePort for YtDlpAdapter {
                     "-loglevel",
                     "error",
                     "-ss",
-                    &format!("{at_sec:.2}"),
+                    &format!("{at_sec:.6}"),
                     "-i",
                     &src,
                     "-frames:v",
@@ -982,12 +982,11 @@ fn pick_preview_stream_url(v: &serde_json::Value) -> Option<String> {
             continue;
         }
         let Some(u) = f["url"].as_str() else { continue };
-        let score = if h <= 480 && ext == "mp4" {
-            1000 - h
-        } else if h <= 720 {
-            500 - h
+        // Prefer a clear still without fetching a 4K stream when 720p is available.
+        let score = if (1..=720).contains(&h) {
+            h * 2 + i64::from(ext == "mp4")
         } else {
-            100
+            -h.max(0)
         };
         if best.as_ref().is_none_or(|(bs, _)| score > *bs) {
             best = Some((score, u.to_string()));
@@ -1175,4 +1174,15 @@ mod hls_mux_tests {
             PathBuf::from(r"\\server\share\v.m3u8")
         );
     }
+}
+
+#[test]
+fn preview_stream_prefers_clear_bounded_mp4() {
+    let formats = [144, 360, 720, 1080].map(|h| serde_json::json!({
+        "height":h,"ext":"mp4","protocol":"https","vcodec":"avc1","url":h.to_string()
+    }));
+    assert_eq!(
+        pick_preview_stream_url(&serde_json::json!({"formats":formats})).as_deref(),
+        Some("720")
+    );
 }

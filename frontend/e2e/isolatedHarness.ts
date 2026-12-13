@@ -16,6 +16,10 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
   let nextId = 0;
   await page.addInitScript(() => {
     class MockEventSource {
+      constructor() {
+        (window as any).sendJobEvent = (data: unknown) =>
+          this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(data) }));
+      }
       onopen: ((event: Event) => void) | null = null;
       onerror: ((event: Event) => void) | null = null;
       onmessage: ((event: MessageEvent) => void) | null = null;

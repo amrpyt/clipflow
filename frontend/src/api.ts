@@ -190,6 +190,7 @@ export const api = {
     sampleUrl?: string,
     atSec?: number,
     signal?: AbortSignal,
+    raw = false,
   ): Promise<string> => {
     const res = await fetch("/api/editor/preview", {
       method: "POST",
@@ -199,6 +200,7 @@ export const api = {
         composition,
         sampleUrl: sampleUrl?.trim() || null,
         atSec: atSec ?? 5,
+        raw,
       }),
     });
     if (!res.ok) {
@@ -290,7 +292,9 @@ export const api = {
     };
     es.onmessage = (e) => {
       try {
-        onEvent(JSON.parse(e.data) as JobProgressEvent);
+        const data = JSON.parse(e.data);
+        if (data.resync) onReconnect?.();
+        else onEvent(data as JobProgressEvent);
       } catch {
         // ignore malformed keepalive
       }

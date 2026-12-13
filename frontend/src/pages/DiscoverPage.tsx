@@ -1,3 +1,4 @@
+import type { FrameSource } from "../types";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ClipboardPaste,
@@ -63,6 +64,8 @@ const SILENCE_MODES: { id: string; label: string; cfg: SilenceConfig }[] = [
 ];
 
 interface Props {
+  onSources: (sources: FrameSource[]) => void;
+  onEditFrame: (id: string) => void;
   compositions: CompositionDocument[];
   bindings: ChannelBinding[];
   accounts: PublicYoutubeAccount[];
@@ -81,6 +84,7 @@ interface ClipRow {
   localDurationSec: number;
   localPeaks: number[];
   pickingLocal?: boolean;
+  folded?: boolean;
   mode: "range" | "full";
   fromText: string;
   toText: string;
@@ -142,6 +146,8 @@ export const DiscoverPage: React.FC<Props> = ({
   onNotify,
   onRefreshBindings,
   onJobsQueued,
+  onSources,
+  onEditFrame,
 }) => {
   const defaultAccId = accounts[0]?.id ?? "";
   const defaultTplId = accounts[0]
@@ -149,6 +155,16 @@ export const DiscoverPage: React.FC<Props> = ({
     : "";
 
   const [rows, setRows] = useState<ClipRow[]>(() => [makeRow("", defaultTplId, defaultAccId)]);
+  useEffect(() => {
+    onSources(rows.flatMap((row, i) => {
+      if (row.sourceKind !== "youtube" || !row.url.trim()) return [];
+      const start = row.mode === "full" ? 0 : parseTimeInput(row.fromText);
+      const end = row.mode === "full" ? row.meta?.durationSec : parseTimeInput(row.toText);
+      if (start == null || start < 0 || end === null || (end !== undefined && !validateClipRange(start, end, row.meta?.durationSec ?? null))) return [];
+      return [{ id: row.id, title: row.title || row.meta?.title || "مقطع " + (i + 1),
+        url: row.url.trim(), start, end, templateId: row.templateId }];
+    }));
+  }, [rows, onSources]);
   const [quality, setQuality] = useState<QualityPreset>("mp41080");
   const [silenceModeId, setSilenceModeId] = useState<string>("auto");
   const [enqueuing, setEnqueuing] = useState(false);
@@ -437,6 +453,9 @@ export const DiscoverPage: React.FC<Props> = ({
       thumbFile?: File | null;
     }[] = [];
 
+    if (rows.some(row => row.folded)) {
+      setRows(prev => prev.map(row => row.folded ? { ...row, folded: false } : row));
+    }
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       const isLocal = r.sourceKind === "local";
@@ -586,7 +605,7 @@ export const DiscoverPage: React.FC<Props> = ({
         <div>
           <h1 className="text-xl font-extrabold text-slate-900">إضافة الفيديوهات والمقاطع</h1>
           <p className="text-xs text-slate-500">
-            حط رابط الفيديو وحدد التوقيت، وزوّد أي عدد من المقاطع أو الفيديوهات براحتك — وبعدها اضغط «ابدأ».
+            اختار المصدر والتوقيت، وعاين القالب قبل تجهيز المقاطع.
           </p>
         </div>
         <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
@@ -623,6 +642,7 @@ export const DiscoverPage: React.FC<Props> = ({
       {/* Clip Cards List */}
       <div className="space-y-3" data-testid="clip-rows-list">
         {rows.map((row, idx) => {
+          const folded = rows.length > 1 && !!row.folded;
           const parsedFrom = parseTimeInput(row.fromText);
           const parsedTo = parseTimeInput(row.toText);
           const durSec =
@@ -643,8 +663,11 @@ export const DiscoverPage: React.FC<Props> = ({
                     {idx + 1}
                   </span>
                   <span className="text-sm font-bold text-slate-900">مقطع #{idx + 1}</span>
+                  {folded && <span className="max-w-60 truncate text-sm font-semibold text-slate-700" dir="auto">
+                    {row.title || row.meta?.title || row.localFileName || row.url || "مقطع جديد"}
+                  </span>}
                   {/* Source switch: YouTube vs Local File */}
-                  <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5">
+                  <div className={folded ? "hidden" : "inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5"}>
                     <button
                       type="button"
                       data-testid={`row-source-yt-${idx}`}
@@ -695,6 +718,13 @@ export const DiscoverPage: React.FC<Props> = ({
                     </button>
                   )}
                   {rows.length > 1 && (
+                    <button type="button" data-testid={`fold-${idx}`} aria-expanded={!folded}
+                      onClick={() => updateRow(row.id, { folded: !folded })}
+                      className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700">
+                      {folded ? "تعديل المقطع" : "طي المقطع"}
+                    </button>
+                  )}
+                  {rows.length > 1 && (
                     <button
                       type="button"
                       data-testid={`remove-row-btn-${idx}`}
@@ -708,6 +738,10 @@ export const DiscoverPage: React.FC<Props> = ({
                 </div>
               </div>
 
+              {folded && <p className="text-xs text-slate-600">
+                {accounts.find(a => a.id === row.targetAccountId)?.channelTitle || "بدون قناة"} · {compositions.find(c => c.templateId === row.templateId)?.name || "بدون قالب"} · {row.autoPublish.enabled ? "نشر تلقائي" : "نشر يدوي"}
+              </p>}
+              <div hidden={folded} className="space-y-3.5">
               {/* Source Input: YouTube URL OR Local File Picker */}
               {row.sourceKind === "youtube" ? (
                 <div className="flex flex-col gap-2 sm:flex-row">
@@ -1043,6 +1077,23 @@ export const DiscoverPage: React.FC<Props> = ({
                 </div>
               )}
 
+              {row.sourceKind === "youtube" && row.url.trim() && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-violet-50 px-3 py-2 text-xs">
+                  <span className="font-semibold text-violet-950">
+                    {compositions.find(c => c.templateId === row.templateId)?.name || "بدون قالب"}
+                    {row.templateId && (row.templateSource === "manual" ? " · اختيار يدوي" : " · ربط القناة")}
+                    {row.hookIntro.enabled && " · مقدمة"}
+                    {row.autoPublish.enabled && " · نشر تلقائي"}
+                  </span>
+                  {row.mode === "range" && (parsedFrom == null || parsedTo == null || !validateClipRange(parsedFrom, parsedTo, row.meta?.durationSec ?? null)) ?
+                    <span className="text-rose-700">حدّد بداية ونهاية صحيحة للمعاينة</span> :
+                    <button type="button" data-testid={`edit-frame-${idx}`} onClick={() => onEditFrame(row.id)}
+                      className="rounded-lg border border-violet-200 bg-white px-3 py-2 font-bold text-violet-800 hover:bg-violet-100">
+                      معاينة المقطع في المحرر
+                    </button>}
+                </div>
+              )}
+              <div className={row.hookIntro.enabled || row.autoPublish.enabled ? "grid gap-3" : "grid items-start gap-2 lg:grid-cols-2"}>
               {/* Dynamic Hook Intro Builder ("تشاهدون في هذا الفيديو...") */}
               <HookIntroPanel
                 config={row.hookIntro}
@@ -1064,6 +1115,8 @@ export const DiscoverPage: React.FC<Props> = ({
                 onConnectYoutube={onConnectYoutube}
                 onChange={(nextAp) => updateRow(row.id, { autoPublish: nextAp })}
               />
+              </div>
+              </div>
             </div>
           );
         })}

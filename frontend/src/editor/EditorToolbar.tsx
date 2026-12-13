@@ -31,6 +31,8 @@ interface Props {
   canRedo: boolean;
   saving: boolean;
   previewLoading: boolean;
+  hasSource: boolean;
+  blockPreview: boolean;
   nameInputRef?: React.RefObject<HTMLInputElement>;
   onSelectComposition: (templateId: string) => void;
   onNewComposition: () => void;
@@ -56,6 +58,8 @@ export const EditorToolbar: React.FC<Props> = ({
   canRedo,
   saving,
   previewLoading,
+  hasSource,
+  blockPreview,
   nameInputRef,
   onSelectComposition,
   onNewComposition,
@@ -267,7 +271,7 @@ export const EditorToolbar: React.FC<Props> = ({
         <button
           type="button"
           data-testid="authoritative-preview-btn"
-          disabled={previewLoading}
+          disabled={previewLoading || blockPreview}
           onClick={onAuthoritativePreview}
           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
         >
@@ -276,7 +280,7 @@ export const EditorToolbar: React.FC<Props> = ({
           ) : (
             <Camera className="h-3.5 w-3.5 text-violet-600" />
           )}
-          معاينة FFmpeg
+          {hasSource ? "معاينة النتيجة النهائية" : "معاينة تجريبية"}
         </button>
 
         <button

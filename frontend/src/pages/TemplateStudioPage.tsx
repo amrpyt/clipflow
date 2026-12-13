@@ -1,3 +1,4 @@
+import type { FrameSource } from "../types";
 import React, { useEffect, useReducer, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { api } from "../api";
@@ -21,7 +22,13 @@ import { validateImportedComposition } from "../editor/validateComposition";
 import { MAX_CAPTION_CUES, validCaptionCue } from "../editor/captionCues";
 import type { CompositionDocument, MediaAsset } from "../types";
 
+function midpoint(source?: FrameSource) {
+  return String(source?.end == null ? source?.start ?? 0 : (source.start + source.end) / 2);
+}
+
 interface Props {
+  sources: FrameSource[];
+  sourceId: string;
   compositions: CompositionDocument[];
   assets: MediaAsset[];
   onNotify: (msg: string) => void;
@@ -30,15 +37,21 @@ interface Props {
 
 export const TemplateStudioPage: React.FC<Props> = ({
   compositions,
+  sources,
+  sourceId,
   assets,
   onNotify,
   onRefresh,
 }) => {
+  const initialSource = sources.find(s => s.id === sourceId);
   const [state, dispatch] = useReducer(
     editorReducer,
     compositions,
-    (initialCompositions) => createInitialEditorState(selectInitialEditorDocument(initialCompositions)),
+    (initialCompositions) => createInitialEditorState(initialSource
+      ? initialCompositions.find(c => c.templateId === initialSource.templateId) ?? createDefaultComposition()
+      : selectInitialEditorDocument(initialCompositions)),
   );
+  const [panel, setPanel] = useState<"layers" | "properties" | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -51,7 +64,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
-  const didInitRef = useRef(compositions.length > 0);
+  const didInitRef = useRef(!!initialSource || compositions.length > 0);
   const pendingDraftRef = useRef<CompositionDocument | null>(null);
   const savingRef = useRef(false);
   const latestDocRef = useRef(state.doc);
@@ -244,28 +257,64 @@ export const TemplateStudioPage: React.FC<Props> = ({
     }
   }
 
-  async function handleAuthoritativePreview() {
-    previewAbortRef.current?.abort();
+  const [picked, setPicked] = useState(initialSource?.id ?? sources[0]?.id ?? "");
+  const selectedSource = sources.find(s => s.id === picked);
+  const [manualUrl, setManualUrl] = useState("");
+  const sourceUrl = selectedSource?.url ?? manualUrl.trim();
+  const [time, setTime] = useState(() => midpoint(selectedSource));
+  const second = Number(time);
+  const validTime = time.trim() !== "" && Number.isFinite(second) &&
+    second >= (selectedSource?.start ?? 0) && second < (selectedSource?.end ?? Infinity);
+  const [frame, setFrame] = useState<string | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const frameRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    if (frame) URL.revokeObjectURL(frame);
+  }, [frame]);
+  useEffect(() => () => frameRequest.current?.abort(), []);
+  useEffect(() => { invalidatePreview(); }, [state.doc]);
+
+  function resetFrame() {
+    frameRequest.current?.abort();
+    frameRequest.current = null;
+    setCapturing(false);
+    setFrame(null);
+    setError(null);
+    invalidatePreview();
+  }
+
+  async function requestStill(raw: boolean) {
+    if (sourceUrl && !validTime) {
+      setError("اختار وقت داخل المقطع");
+      return;
+    }
+    const ref = raw ? frameRequest : previewAbortRef;
+    const loading = raw ? setCapturing : setPreviewLoading;
+    ref.current?.abort();
     const ctrl = new AbortController();
-    previewAbortRef.current = ctrl;
-    setPreviewLoading(true);
+    ref.current = ctrl;
+    loading(true);
     setError(null);
     try {
-      const url = await api.previewComposition(state.doc, undefined, 5, ctrl.signal);
-      if (ctrl.signal.aborted || previewAbortRef.current !== ctrl) {
+      const url = await api.previewComposition(state.doc, sourceUrl || undefined, second, ctrl.signal, raw);
+      if (ctrl.signal.aborted || ref.current !== ctrl) {
         URL.revokeObjectURL(url);
         return;
       }
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-      previewUrlRef.current = url;
-      setPreviewUrl(url);
-      setShowAuthoritative(true);
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        setError(err instanceof Error ? err.message : "فشلت معاينة FFmpeg");
+      if (raw) {
+        setFrame(url);
+        setShowAuthoritative(false);
+      } else {
+        if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = url;
+        setPreviewUrl(url);
+        setShowAuthoritative(true);
       }
+    } catch {
+      if (!ctrl.signal.aborted) setError("تعذر تحميل اللقطة. راجع رابط الفيديو والتوقيت وحاول تاني.");
     } finally {
-      if (previewAbortRef.current === ctrl) setPreviewLoading(false);
+      if (ref.current === ctrl) loading(false);
     }
   }
 
@@ -321,11 +370,14 @@ export const TemplateStudioPage: React.FC<Props> = ({
         canRedo={state.future.length > 0}
         saving={saving}
         previewLoading={previewLoading}
+        hasSource={!!sourceUrl}
+        blockPreview={capturing || (!!sourceUrl && !validTime)}
         nameInputRef={nameInputRef}
         onSelectComposition={(tid) => {
           if (savingRef.current) return;
           const found = compositions.find((c) => c.templateId === tid);
           if (found) {
+            if (state.dirty && !window.confirm("في تعديلات مش محفوظة. نحتفظ بمسودة ونفتح القالب التاني؟")) return;
             if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
             didInitRef.current = true;
             rememberEditorSelection(tid);
@@ -337,6 +389,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
         }}
         onNewComposition={() => {
           if (savingRef.current) return;
+          if (state.dirty && !window.confirm("نحتفظ بمسودة ونبدأ قالب جديد؟")) return;
           if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
           didInitRef.current = true;
           rememberEditorSelection("");
@@ -386,7 +439,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
         onSelectAspect={(width, height) => dispatch({ type: "UPDATE_CANVAS", patch: { width, height } })}
         onUndo={() => dispatch({ type: "UNDO" })}
         onRedo={() => dispatch({ type: "REDO" })}
-        onAuthoritativePreview={handleAuthoritativePreview}
+        onAuthoritativePreview={() => requestStill(false)}
         onSave={handleSave}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
@@ -420,6 +473,34 @@ export const TemplateStudioPage: React.FC<Props> = ({
         </div>
       )}
 
+      <section aria-label="مصدر المعاينة" className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-xs shadow-sm">
+        <label className="grid min-w-0 flex-1 gap-1.5 font-bold text-slate-700">مصدر المعاينة
+          <select className="min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2.5" value={picked}
+            onChange={e => {
+              resetFrame();
+              setPicked(e.target.value);
+              setTime(midpoint(sources.find(s => s.id === e.target.value)));
+            }}>
+            {sources.map(s => <option key={s.id} value={s.id}>{s.title} · {s.start} – {s.end ?? "النهاية"} ث</option>)}
+            <option value="">رابط يوتيوب آخر</option>
+          </select>
+        </label>
+        {!picked && <input aria-label="رابط فيديو المعاينة" dir="ltr" type="url" value={manualUrl}
+          placeholder="https://youtube.com/…" className="min-w-0 flex-1 rounded-lg border border-slate-200 p-2.5"
+          onChange={e => { resetFrame(); setManualUrl(e.target.value); }} />}
+        <label className="grid gap-1.5 font-bold text-slate-700">وقت اللقطة بالثواني
+          <input type="number" dir="ltr" step="any" min={selectedSource?.start ?? 0}
+            className="w-32 rounded-lg border border-slate-200 p-2.5 font-mono" value={time}
+            onChange={e => { resetFrame(); setTime(e.target.value); }} />
+        </label>
+        <button type="button" disabled={!validTime || !sourceUrl || capturing || previewLoading}
+          className="rounded-xl bg-violet-600 px-4 py-3 font-bold text-white hover:bg-violet-700 disabled:opacity-50"
+          onClick={() => requestStill(true)}>{capturing ? "جاري تحميل اللقطة…" : "معاينة لقطة من الفيديو"}</button>
+        <p role="status" className="w-full text-slate-600">{!validTime ? "اختار وقت داخل المقطع وقبل نهايته" :
+          !sourceUrl ? "المعاينة تجريبية · اللقطة الحقيقية متاحة لفيديوهات يوتيوب فقط" :
+          showAuthoritative ? "النتيجة النهائية للقالب عند التوقيت المختار" :
+          frame ? "لقطة حقيقية · عدّل الطبقات ثم عاين النتيجة النهائية للتأكد من القص" : "حمّل لقطة عشان تشوف الفيديو بدل الصورة التجريبية"}</p>
+      </section>
       {error && (
         <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">
           <AlertCircle className="h-4 w-4 shrink-0" />
@@ -434,7 +515,16 @@ export const TemplateStudioPage: React.FC<Props> = ({
       )}
 
       {/* 3-pane studio layout: Layers | Interactive Stage | Inspector */}
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[260px_minmax(0,1fr)_300px]">
+      <div className="flex gap-2 xl:hidden">
+        {(["layers", "properties"] as const).map(key => (
+          <button key={key} type="button" aria-expanded={panel === key}
+            onClick={() => setPanel(panel === key ? null : key)}
+            className="flex-1 rounded-xl border border-slate-200 bg-white p-2 text-sm font-bold aria-expanded:bg-violet-100">
+            {key === "layers" ? "الطبقات واللوجو" : "خصائص العنصر"}
+          </button>
+        ))}
+      </div>
+      <div data-panel={panel} className="studio-grid grid grid-cols-1 items-start gap-3 xl:grid-cols-[220px_minmax(0,1fr)_280px]">
         <LayerPanel
           layers={state.doc.layers}
           selectedLayerId={state.selectedLayerId}
@@ -461,6 +551,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
         <EditorCanvas
           doc={state.doc}
           selectedLayerId={state.selectedLayerId}
+          frameUrl={frame}
           authoritativePreviewUrl={previewUrl}
           showAuthoritative={showAuthoritative}
           onToggleAuthoritative={setShowAuthoritative}

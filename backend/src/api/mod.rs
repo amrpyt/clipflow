@@ -1003,6 +1003,18 @@ struct EditorPreviewBody {
     composition: CompositionDocument,
     sample_url: Option<String>,
     at_sec: Option<f64>,
+    #[serde(default)]
+    raw: bool,
+}
+
+fn preview_time(value: Option<f64>, duration: f64) -> Result<f64, DomainError> {
+    let second = value.unwrap_or(0.0);
+    if !second.is_finite() || second < 0.0 || second >= duration || !duration.is_finite() {
+        return Err(DomainError::InvalidInput(
+            "وقت اللقطة خارج مدة الفيديو".into(),
+        ));
+    }
+    Ok(second)
 }
 
 async fn preview_composition(
@@ -1012,27 +1024,38 @@ async fn preview_composition(
     body.composition.validate()?;
     let temp_guard = crate::adapters::workspace::managed_temp_path(".tmp-edprev-", ".png")?;
     let tmp_frame = temp_guard.to_path_buf();
-    let got_real = if let Some(url) = body.sample_url.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(url) = body
+        .sample_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         validate_preview_url(url)?;
         let settings = st.pipeline.store.get_settings()?;
         let cookies =
             (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
-        if let Ok(meta) = st.pipeline.media.fetch_metadata(url, cookies).await
-            && let Some(stream) = meta.stream_url
-            && let Ok(bytes) = st
-                .pipeline
-                .media
-                .extract_frame_png(&stream, body.at_sec.unwrap_or(5.0))
-                .await
-        {
-            std::fs::write(&tmp_frame, bytes).is_ok()
-        } else {
-            false
+        let bytes = tokio::time::timeout(std::time::Duration::from_secs(45), async {
+            let meta = st.pipeline.media.fetch_metadata(url, cookies).await?;
+            let at = preview_time(body.at_sec, meta.duration_sec)?;
+            let stream = meta
+                .stream_url
+                .ok_or_else(|| DomainError::InvalidInput("تعذر العثور على مسار الفيديو".into()))?;
+            st.pipeline.media.extract_frame_png(&stream, at).await
+        })
+        .await
+        .map_err(|_| DomainError::InvalidInput("انتهت مهلة تحميل اللقطة".into()))??;
+        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err(DomainError::InvalidInput(
+                "تعذر استخراج صورة من الفيديو".into(),
+            ));
         }
+        if body.raw {
+            return Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response());
+        }
+        std::fs::write(&tmp_frame, bytes).map_err(|e| DomainError::Storage(e.to_string()))?;
+    } else if body.raw {
+        return Err(DomainError::InvalidInput("اختر فيديو للمعاينة".into()));
     } else {
-        false
-    };
-    if !got_real {
         generate_placeholder_frame(&tmp_frame)?;
     }
 
@@ -1660,7 +1683,7 @@ async fn job_events_sse(
         Ok(ev) => serde_json::to_string(&ev)
             .ok()
             .map(|data| Ok(Event::default().data(data))),
-        Err(_) => None,
+        Err(_) => Some(Ok(Event::default().data(r#"{"resync":true}"#))),
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -1828,4 +1851,12 @@ async fn serve_embedded_ui(uri: Uri) -> Response {
         "Frontend not built yet. Run `bun run build` in frontend/.",
     )
         .into_response()
+}
+
+#[cfg(test)]
+#[test]
+fn preview_time_respects_duration() {
+    assert_eq!(preview_time(Some(0.25), 0.75).unwrap(), 0.25);
+    assert!(preview_time(Some(-1.0), 10.0).is_err());
+    assert!(preview_time(Some(2.0), 2.0).is_err());
 }

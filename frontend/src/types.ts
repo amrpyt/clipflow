@@ -288,3 +288,12 @@ export function fmtClipTime(secs: number): string {
   return `${fmtTime(Math.floor(millis / 1000))}${remainder
     ? `.${String(remainder).padStart(3, "0").replace(/0+$/, "")}` : ""}`;
 }
+
+export interface FrameSource {
+  id: string;
+  title: string;
+  url: string;
+  start: number;
+  end?: number;
+  templateId: string;
+}

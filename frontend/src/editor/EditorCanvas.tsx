@@ -12,6 +12,7 @@ import {
 interface Props {
   doc: CompositionDocument;
   selectedLayerId: string | null;
+  frameUrl?: string | null;
   authoritativePreviewUrl: string | null;
   showAuthoritative: boolean;
   onToggleAuthoritative: (show: boolean) => void;
@@ -21,11 +22,21 @@ interface Props {
   onCommitInteraction: () => void;
 }
 
+// Match the renderer's order: crop the source first, then fit it inside the layer.
+function frameBox(layer: Extract<LayerSpec, { kind: "sourceVideo" }>, aspect: number, width: number, height: number) {
+  const { crop, transform } = layer;
+  if (transform.fit === "fill") return { width, height };
+  const ratio = aspect * (1 - crop.left - crop.right) / (1 - crop.top - crop.bottom);
+  const fitWidth = (ratio > width / height) !== (transform.fit === "cover");
+  return fitWidth ? { width, height: width / ratio } : { width: height * ratio, height };
+}
+
 type DragMode = "move" | "resize";
 
 export const EditorCanvas: React.FC<Props> = ({
   doc,
   selectedLayerId,
+  frameUrl,
   authoritativePreviewUrl,
   showAuthoritative,
   onToggleAuthoritative,
@@ -39,6 +50,7 @@ export const EditorCanvas: React.FC<Props> = ({
   const [zoom, setZoom] = useState(1);
   const [showGuides, setShowGuides] = useState(true);
   const [activeGuides, setActiveGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
+  const [frameAspect, setFrameAspect] = useState(16 / 9);
   const [assetAspects, setAssetAspects] = useState<Record<string, number>>({});
 
   const dragRef = useRef<{
@@ -142,7 +154,7 @@ export const EditorCanvas: React.FC<Props> = ({
             }`}
           >
             <Eye className="h-3.5 w-3.5" />
-            نتيجة FFmpeg
+            النتيجة النهائية
           </button>
         </div>
 
@@ -223,7 +235,7 @@ export const EditorCanvas: React.FC<Props> = ({
               <div
                 className="pointer-events-none absolute inset-0"
                 style={{
-                  background:
+                  background: frameUrl ? `center / cover url("${frameUrl}")` :
                     "radial-gradient(circle at 30% 30%, #3b4f8c, #18203c 65%, #0e1222)",
                   filter: `blur(${Math.min(24, bg.sigma / 2)}px)`,
                 }}
@@ -298,17 +310,30 @@ export const EditorCanvas: React.FC<Props> = ({
                         borderRadius: `${
                           layer.cornerRadius * Math.min(stageSize.width, stageSize.height)
                         }px`,
-                        clipPath: `inset(${layer.crop.top * 100}% ${layer.crop.right * 100}% ${
+                        clipPath: frameUrl ? undefined : `inset(${layer.crop.top * 100}% ${layer.crop.right * 100}% ${
                           layer.crop.bottom * 100
                         }% ${layer.crop.left * 100}%)`,
-                        background:
+                        background: frameUrl ? "#000" :
                           "linear-gradient(135deg, #25365e 0%, #37568a 50%, #4b739c 100%)",
                       }}
                       className="flex h-full w-full items-center justify-center overflow-hidden text-white/80 shadow-inner"
                     >
+                      {frameUrl ? (
+                        <div className="relative shrink-0 overflow-hidden" style={frameBox(layer, frameAspect, rect.width, rect.height)}>
+                          <img data-testid="source-frame" alt="لقطة من الفيديو" draggable={false}
+                            onLoad={e => setFrameAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+                            src={frameUrl} className="pointer-events-none absolute max-w-none"
+                            style={{
+                              width: 100 / (1 - layer.crop.left - layer.crop.right) + "%",
+                              height: 100 / (1 - layer.crop.top - layer.crop.bottom) + "%",
+                              transform: `translate(${-100 * layer.crop.left}%, ${-100 * layer.crop.top}%)`,
+                              top: 0, left: 0,
+                            }} />
+                        </div>
+                      ) :
                       <span className="rounded-full bg-black/35 px-3 py-1 text-xs font-medium backdrop-blur-sm">
-                        الفيديو الأساسي
-                      </span>
+                        صورة تجريبية
+                      </span>}
                     </div>
                   ) : (
                     <img

@@ -57,3 +57,21 @@
     background: #94a3b8;
   }
 }
+
+/* Keep the stage in view when both side panels cannot fit. */
+@media (width < 80rem) {
+  .studio-grid > aside {
+    grid-row: 1;
+    max-height: 42vh;
+    overflow: auto;
+  }
+  .studio-grid:not([data-panel="layers"]) > aside:first-child,
+  .studio-grid:not([data-panel="properties"]) > aside:last-child {
+    display: none;
+  }
+}
+.studio-grid > * { min-width: 0; }
+main :is(button, summary, input, select):focus-visible {
+  outline: 2px solid #6d28d9;
+  outline-offset: 2px;
+}
