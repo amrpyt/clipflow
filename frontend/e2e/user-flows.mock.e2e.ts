@@ -276,3 +276,21 @@ test("MOCKED duplicate/error: one submission in-flight, failed request retries w
   expect(backend.enqueueRequests[0].requestId).toBe(backend.enqueueRequests[1].requestId);
   expect(backend.enqueueRequests[0].clips).toEqual(backend.enqueueRequests[1].clips);
 });
+
+test("MOCKED tab switch: switching to templates or queue and returning preserves DiscoverPage cards", async ({ page }) => {
+  await mockApplication(page);
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-from-0").fill("01:15");
+  await page.getByTestId("row-to-0").fill("05:30");
+
+  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await expect(page.getByTestId("row-url-0")).toBeHidden();
+  await page.getByRole("button", { name: /المهام والنشر/ }).click();
+  await page.getByRole("button", { name: "الكليبس" }).click();
+
+  await expect(page.getByTestId("row-url-0")).toBeVisible();
+  await expect(page.getByTestId("row-url-0")).toHaveValue(videoUrl);
+  await expect(page.getByTestId("row-from-0")).toHaveValue("01:15");
+  await expect(page.getByTestId("row-to-0")).toHaveValue("05:30");
+});

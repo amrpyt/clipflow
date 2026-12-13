@@ -530,7 +530,7 @@ export default function App() {
             )}
           </div>
         )}
-        {tab === "discover" && (
+        <div className={tab === "discover" ? undefined : "hidden"} aria-hidden={tab !== "discover"}>
           <DiscoverPage
             compositions={compositions}
             bindings={bindings}
@@ -544,7 +544,7 @@ export default function App() {
               setTab("queue");
             }}
           />
-        )}
+        </div>
         {tab === "templates" && (
           <TemplateStudioPage compositions={compositions} assets={assets} onNotify={notify} onRefresh={loadAll} />
         )}
