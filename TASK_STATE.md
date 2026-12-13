@@ -7,5 +7,5 @@ Review — fixed stale keyboard save, retained editor session, guarded new draft
 Final review cleared all four findings. Draft decisions now precede editing.
 Pre-release UX build verified. Isolated local smoke passed with caption white pixels 0/101/0. Synthetic metadata and real FFmpeg frame test passed for blue at 1.25s, red at 2.75s, final red and rejection at 5s. No live YouTube request or publish. Screenshots in staging/ClipFlow-UX-review.
 Release v2.4.0 — backend/Cargo.toml, Cargo.lock and version-aware security test. Verified locked Windows build, 99 Rust tests (two threads), 36 unit tests, 23 mocked browser flows and isolated local render. Manual unsigned distribution with SHA-256. No publishing to YouTube.
-Remaining — verify public GitHub artifacts and remove the merged local branch.
-Next command — gh release view v2.4.0 -R amrpyt/clipflow
+Complete — v2.4.0 published as the latest public GitHub release from 7ccd72d. Both asset digests verified. The public Windows download matched the tested binary byte-for-byte by SHA-256. Merged branch deleted and temporary QA outputs removed. Prior untracked hardening materials preserved.
+Remaining — none for this release. Future verification command — gh release view v2.4.0 -R amrpyt/clipflow
