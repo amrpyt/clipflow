@@ -100,9 +100,17 @@ fn local_request_guard_rejects_rebinding_and_cross_origin() {
 
 #[test]
 fn single_instance_never_overwrites_newer_or_unknown_versions() {
-    assert!(should_replace_running_version("2.3.1"));
-    assert!(!should_replace_running_version("2.3.2"));
-    assert!(!should_replace_running_version("v2.3.3"));
+    let current = env!("CARGO_PKG_VERSION");
+    let patch = env!("CARGO_PKG_VERSION_PATCH").parse::<u64>().unwrap();
+    let newer = format!(
+        "v{}.{}.{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        patch + 1
+    );
+    assert!(should_replace_running_version("2.3.2"));
+    assert!(!should_replace_running_version(current));
+    assert!(!should_replace_running_version(&newer));
     assert!(!should_replace_running_version("unknown"));
     assert!(!should_replace_running_version(""));
 }
