@@ -132,7 +132,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
 
   // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+S — using e.code so they work on Arabic keyboard layouts too!)
   useEffect(() => {
-    if (!active) return;
+    if (!active || restorableDraft) return;
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") {
         e.preventDefault();
@@ -191,7 +191,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, state.doc, state.selectedLayerId]);
+  }, [active, restorableDraft, state.doc, state.selectedLayerId]);
 
   const selectedLayer =
     state.doc.layers.find((l) => l.id === state.selectedLayerId) ?? null;
@@ -389,6 +389,37 @@ export const TemplateStudioPage: React.FC<Props> = ({
     }
   }
 
+  // Resolve the previous draft before any edit can overwrite its storage key.
+  if (restorableDraft) {
+    return (
+        <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+          <span>توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟</span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                dispatch({ type: "LOAD_DOC", doc: restorableDraft, dirty: true });
+                setRestorableDraft(null);
+              }}
+              className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700"
+            >
+              استعادة
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearEditorDraft(state.doc.templateId || "new");
+                setRestorableDraft(null);
+              }}
+              className="rounded-lg border border-amber-300 px-3 py-1 font-semibold text-amber-800"
+            >
+              تجاهل
+            </button>
+          </div>
+        </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <EditorToolbar
@@ -473,34 +504,6 @@ export const TemplateStudioPage: React.FC<Props> = ({
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
       />
-
-      {restorableDraft && (
-        <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-          <span>توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟</span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                dispatch({ type: "LOAD_DOC", doc: restorableDraft, dirty: true });
-                setRestorableDraft(null);
-              }}
-              className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700"
-            >
-              استعادة
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                clearEditorDraft(state.doc.templateId || "new");
-                setRestorableDraft(null);
-              }}
-              className="rounded-lg border border-amber-300 px-3 py-1 font-semibold text-amber-800"
-            >
-              تجاهل
-            </button>
-          </div>
-        </div>
-      )}
 
       <section aria-label="مصدر المعاينة" className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-xs shadow-sm">
         <label className="grid min-w-0 flex-1 gap-1.5 font-bold text-slate-700">مصدر المعاينة

@@ -164,3 +164,20 @@ test("unsaved new template cannot silently be replaced",async ({page})=>{
   expect(message).toContain("فقد");
   await expect(page.getByTestId("template-name-input")).toHaveValue("مسودة مهمة");
 });
+
+test("opening an unbound clip protects the existing new draft",async ({page})=>{
+  await mockApplication(page);
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(url);
+  await page.getByTestId("row-from-0").fill("00:01");
+  await page.getByTestId("row-to-0").fill("00:04");
+  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("template-name-input").fill("مسودة قبل فتح المقطع");
+  await page.getByRole("button",{name:"الكليبس"}).click();
+  page.once("dialog", dialog=>dialog.accept());
+  await page.getByTestId("edit-frame-0").click();
+  await expect(page.getByRole("button",{name:"استعادة"})).toBeVisible();
+  await expect(page.getByTestId("template-name-input")).toBeHidden({timeout:1500});
+  await page.getByRole("button",{name:"استعادة"}).click();
+  await expect(page.getByTestId("template-name-input")).toHaveValue("مسودة قبل فتح المقطع");
+});
