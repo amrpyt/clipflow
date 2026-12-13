@@ -722,19 +722,44 @@ async fn try_parallel_hls_download(
         let _work_guard = work_guard;
         let mut cmd =
             build_hls_mux_command(&ff, &v_m3u8_clone, a_m3u8_clone.as_deref(), &out_clone);
-        let ok = process::output(
+        let mux_result = process::output(
             &mut cmd,
             Duration::from_secs(3600),
             Some(&mux_cancel),
             1024 * 1024,
-        )
-        .map(|s| s.status.success())
-        .unwrap_or(false);
-        (ok, staging)
+        );
+        let (ok, failure) = match mux_result {
+            Ok(output) if output.status.success() => (true, None),
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let detail = stderr
+                    .lines()
+                    .rev()
+                    .take(12)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let code = output
+                    .status
+                    .code()
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "terminated".into());
+                let reason = if detail.is_empty() {
+                    format!("ffmpeg exited with status {code} without stderr")
+                } else {
+                    format!("ffmpeg exited with status {code}: {detail}")
+                };
+                (false, Some(reason))
+            }
+            Err(error) => (false, Some(format!("ffmpeg process error: {error}"))),
+        };
+        (ok, failure, staging)
     })
     .await;
     abandoned.0 = None;
-    let (mux_ok, staging) =
+    let (mux_ok, mux_failure, staging) =
         result.map_err(|e| DomainError::Tool(format!("mux join error: {e}")))?;
 
     if mux_ok && staging.path().join("media.mp4").is_file() && !cancel.load(Ordering::Relaxed) {
@@ -751,8 +776,33 @@ async fn try_parallel_hls_download(
         if cancel.load(Ordering::Relaxed) {
             return Err(DomainError::Tool("Cancelled by user".into()));
         }
-        Ok(Err("ffmpeg HLS concat mux failed".into()))
+        let reason = if mux_ok {
+            "ffmpeg reported success but did not create media.mp4".into()
+        } else {
+            mux_failure.unwrap_or_else(|| {
+                "ffmpeg HLS concat mux failed without a process diagnostic".into()
+            })
+        };
+        Ok(Err(reason))
     }
+}
+
+/// Strip Windows extended verbatim prefixes (`\\?\D:\...` -> `D:\...`,
+/// `\\?\UNC\server\share\...` -> `\\server\share\...`) before passing paths to FFmpeg.
+/// FFmpeg's HLS demuxer splits input URLs on `?` in `ff_make_absolute_url`, which turns
+/// `\\?\D:\...\video.m3u8` + `seg_00000.ts` into `\\seg_00000.ts` and breaks every HLS mux.
+pub(crate) fn ffmpeg_friendly_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 /// Build the local HLS remux command. FFmpeg already uses the source PTS in
@@ -765,6 +815,8 @@ pub(crate) fn build_hls_mux_command(
     audio_playlist: Option<&Path>,
     output: &Path,
 ) -> std::process::Command {
+    let video_playlist = ffmpeg_friendly_path(video_playlist);
+    let output = ffmpeg_friendly_path(output);
     let mut cmd = bg_command(ffmpeg);
     cmd.args([
         "-y",
@@ -777,6 +829,7 @@ pub(crate) fn build_hls_mux_command(
     ])
     .arg(video_playlist);
     if let Some(audio) = audio_playlist {
+        let audio = ffmpeg_friendly_path(audio);
         cmd.args(["-allowed_extensions", "ALL", "-i"])
             .arg(audio)
             .args(["-map", "0:v:0", "-map", "1:a:0", "-shortest"]);
@@ -1087,5 +1140,39 @@ fn apply_js_runtime(cmd: &mut std::process::Command) {
         cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
     } else if let Some(node) = find_tool("node") {
         cmd.args(["--js-runtimes", &format!("node:{}", node.to_string_lossy())]);
+    }
+}
+
+#[cfg(test)]
+mod hls_mux_tests {
+    use super::*;
+
+    #[test]
+    fn regression_hls_mux_command_strips_windows_verbatim_paths_and_has_no_itsoffset() {
+        let cmd = build_hls_mux_command(
+            Path::new("ffmpeg.exe"),
+            Path::new(r"\\?\D:\clipflow\work\v\video.m3u8"),
+            Some(Path::new(r"\\?\D:\clipflow\work\a\audio.m3u8")),
+            Path::new(r"\\?\D:\clipflow\work\media.mp4"),
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|a| a == r"D:\clipflow\work\v\video.m3u8"));
+        assert!(args.iter().any(|a| a == r"D:\clipflow\work\a\audio.m3u8"));
+        assert!(args.iter().any(|a| a == r"D:\clipflow\work\media.mp4"));
+        assert!(
+            !args.iter().any(|a| a.starts_with(r"\\?\")),
+            "verbatim path leaked into ffmpeg args: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|a| a == "-itsoffset"),
+            "unexpected -itsoffset in HLS mux args: {args:?}"
+        );
+        assert_eq!(
+            ffmpeg_friendly_path(Path::new(r"\\?\UNC\server\share\v.m3u8")),
+            PathBuf::from(r"\\server\share\v.m3u8")
+        );
     }
 }

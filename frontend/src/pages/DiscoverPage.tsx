@@ -1005,7 +1005,7 @@ export const DiscoverPage: React.FC<Props> = ({
                 videoTitle={row.title || row.meta?.title || row.localFileName || `مقطع #${idx + 1}`}
                 videoUrl={row.sourceKind === "youtube" ? row.url : undefined}
                 clipStartSec={row.mode === "range" ? (parsedFrom ?? 0) : 0}
-                clipEndSec={row.mode === "range" ? (parsedTo ?? 0) : 0}
+                clipEndSec={parsedTo ?? row.meta?.durationSec ?? 0}
                 segments={row.segments ?? []}
                 onChange={(nextHook) => updateRow(row.id, { hookIntro: nextHook })}
                 onNotify={onNotify}

@@ -1,7 +1,9 @@
 import React, { useRef, useState } from "react";
-import { ClipboardPaste, Plus, Trash2, Wand2, Zap } from "lucide-react";
+import { ClipboardPaste, Play, Plus, Trash2, Wand2, X, Zap } from "lucide-react";
 import { api } from "@/api";
 import { AiLaunchButtons } from "@/components/AiLaunchButtons";
+import { buildYouTubeHookPreviewUrl, parseYouTubeVideoId } from "@/components/hookPreview";
+import { SILENCE_PRESET_CONFIGS } from "@/editor/silencePresets";
 import {
   fmtTime,
   type CornerPosition,
@@ -30,6 +32,7 @@ export function createDefaultHookIntro(): HookIntroConfig {
     badgePosition: "topRight",
     visualFilter: "cinematicContrast",
     transition: "whiteFlash",
+    silence: { ...SILENCE_PRESET_CONFIGS.off },
   };
 }
 
@@ -51,12 +54,49 @@ export const HookIntroPanel: React.FC<Props> = ({
   const [aiPasteText, setAiPasteText] = useState("");
   const [parsing, setParsing] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const [previewMomentIndex, setPreviewMomentIndex] = useState<number | null>(null);
   const transcriptCacheRef = useRef<{ url: string; promise: Promise<TranscriptSegment[]> } | null>(null);
   const pasteTokenRef = useRef(0);
   const configRef = useRef(config);
   configRef.current = config;
   const scopeRef = useRef("");
   scopeRef.current = `${videoUrl?.trim() || ""}|${clipStartSec}|${clipEndSec}`;
+
+  const rangeStart = Math.max(0, Number.isFinite(clipStartSec) ? clipStartSec : 0);
+  const inferredEnd = Math.max(
+    rangeStart + 60,
+    ...segments.map((segment) => segment.endSec),
+    ...config.moments.map((moment) => moment.endSec),
+  );
+  const rangeEnd = clipEndSec > rangeStart ? clipEndSec : inferredEnd;
+  const hookSilence = config.silence ?? SILENCE_PRESET_CONFIGS.off;
+  const hookSilenceMode = !hookSilence.enabled
+    ? "off"
+    : hookSilence.thresholdDb >= -28
+      ? "fast"
+      : "auto";
+  const previewMoment = previewMomentIndex === null ? null : config.moments[previewMomentIndex] ?? null;
+  const previewSrc = previewMoment && videoUrl
+    ? buildYouTubeHookPreviewUrl(videoUrl, previewMoment.startSec, previewMoment.endSec)
+    : null;
+
+  function updateMoment(index: number, patch: Partial<HookIntroConfig["moments"][number]>) {
+    const current = config.moments[index];
+    if (!current) return;
+    const minimumDuration = 0.5;
+    const nextStart = patch.startSec === undefined
+      ? current.startSec
+      : Math.max(rangeStart, Math.min(patch.startSec, rangeEnd - minimumDuration));
+    const nextEnd = patch.endSec === undefined
+      ? current.endSec
+      : Math.min(rangeEnd, Math.max(patch.endSec, nextStart + minimumDuration));
+    onChange({
+      ...config,
+      moments: config.moments.map((moment, i) => i === index
+        ? { ...moment, ...patch, startSec: nextStart, endSec: Math.max(nextStart + minimumDuration, nextEnd) }
+        : moment),
+    });
+  }
 
   async function ensureSegments(): Promise<TranscriptSegment[]> {
     if (segments.length > 0) return segments;
@@ -123,7 +163,12 @@ export const HookIntroPanel: React.FC<Props> = ({
   }
 
   function addManualMoment() {
-    const base = Math.max(clipStartSec + 10, (config.moments.at(-1)?.endSec ?? clipStartSec + 10) + 15);
+    const suggested = Math.max(rangeStart + 10, (config.moments.at(-1)?.endSec ?? rangeStart + 10) + 15);
+    const base = Math.min(suggested, rangeEnd - 4);
+    if (base < rangeStart || base + 4 > rangeEnd) {
+      onNotify("مفيش مساحة كافية لإضافة لقطة جديدة داخل النطاق المحدد.");
+      return;
+    }
     onChange({
       ...config,
       enabled: true,
@@ -256,37 +301,124 @@ export const HookIntroPanel: React.FC<Props> = ({
                 {config.moments.map((m, idx) => (
                   <div
                     key={idx}
-                    className="flex flex-wrap items-center gap-2 rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs"
+                    className="space-y-2 rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-2 text-xs"
                   >
-                    <span className="rounded-md bg-accent-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-700">
-                      #{idx + 1}
-                    </span>
-                    <span dir="ltr" className="font-mono text-[11px] font-semibold text-text-primary">
-                      {fmtTime(m.startSec)} → {fmtTime(m.endSec)}
-                    </span>
-                    <span className="flex-1 truncate text-[11px] text-text-tertiary">
-                      {m.label || "لقطة هوك"}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChange({
-                          ...config,
-                          moments: config.moments.filter((_, i) => i !== idx),
-                        })
-                      }
-                      className="rounded-lg p-1 text-text-placeholder hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-md bg-accent-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-700">
+                        #{idx + 1}
+                      </span>
+                      <span dir="ltr" className="font-mono text-[11px] font-semibold text-text-primary">
+                        {fmtTime(m.startSec)} → {fmtTime(m.endSec)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[11px] text-text-tertiary">
+                        {m.label || "لقطة هوك"}
+                      </span>
+                      {videoUrl && parseYouTubeVideoId(videoUrl) && (
+                        <button
+                          type="button"
+                          data-testid={`hook-preview-${idx}`}
+                          onClick={() => setPreviewMomentIndex(idx)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-accent-200 bg-accent-50 px-2 py-1 text-[10px] font-bold text-accent-700 hover:bg-accent-100"
+                        >
+                          <Play className="h-3 w-3" />
+                          معاينة
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`حذف لقطة الهوك ${idx + 1}`}
+                        onClick={() => {
+                          onChange({ ...config, moments: config.moments.filter((_, i) => i !== idx) });
+                          if (previewMomentIndex === idx) setPreviewMomentIndex(null);
+                          else if (previewMomentIndex !== null && previewMomentIndex > idx) {
+                            setPreviewMomentIndex(previewMomentIndex - 1);
+                          }
+                        }}
+                        className="rounded-lg p-1 text-text-placeholder hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <label className="space-y-1 text-[10px] font-semibold text-text-secondary">
+                        <span className="flex items-center justify-between">
+                          <span>بداية اللقطة</span>
+                          <span dir="ltr" className="font-mono">{fmtTime(m.startSec)}</span>
+                        </span>
+                        <input
+                          type="range"
+                          dir="ltr"
+                          min={rangeStart}
+                          max={Math.max(rangeStart, Math.min(rangeEnd, m.endSec) - 0.5)}
+                          step={0.1}
+                          value={Math.max(rangeStart, Math.min(m.startSec, m.endSec - 0.5))}
+                          onChange={(e) => updateMoment(idx, { startSec: Number(e.target.value) })}
+                          aria-label={`بداية لقطة الهوك ${idx + 1}`}
+                          data-testid={`hook-start-${idx}`}
+                          className="w-full accent-accent-600"
+                        />
+                      </label>
+                      <label className="space-y-1 text-[10px] font-semibold text-text-secondary">
+                        <span className="flex items-center justify-between">
+                          <span>نهاية اللقطة</span>
+                          <span dir="ltr" className="font-mono">{fmtTime(m.endSec)}</span>
+                        </span>
+                        <input
+                          type="range"
+                          dir="ltr"
+                          min={Math.min(rangeEnd, m.startSec + 0.5)}
+                          max={rangeEnd}
+                          step={0.1}
+                          value={Math.min(rangeEnd, Math.max(m.endSec, m.startSec + 0.5))}
+                          onChange={(e) => updateMoment(idx, { endSec: Number(e.target.value) })}
+                          aria-label={`نهاية لقطة الهوك ${idx + 1}`}
+                          data-testid={`hook-end-${idx}`}
+                          className="w-full accent-accent-600"
+                        />
+                      </label>
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </div>
 
+          {previewMoment && previewSrc && (
+            <section data-testid="hook-preview-panel" className="space-y-2 rounded-xl border border-accent-200 bg-background-primary-default p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-text-primary">
+                  معاينة اللقطة #{previewMomentIndex! + 1} — {fmtTime(previewMoment.startSec)} إلى {fmtTime(previewMoment.endSec)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMomentIndex(null)}
+                  aria-label="إغلاق المعاينة"
+                  className="rounded-lg p-1 text-text-tertiary hover:bg-background-secondary-default"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="aspect-video overflow-hidden rounded-lg bg-black">
+                <iframe
+                  key={previewSrc}
+                  data-testid="hook-preview-player"
+                  src={previewSrc}
+                  title={`معاينة لقطة الهوك ${previewMomentIndex! + 1}`}
+                  allow="autoplay; encrypted-media; picture-in-picture; web-share"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  allowFullScreen
+                  loading="lazy"
+                  className="h-full w-full border-0"
+                />
+              </div>
+              <p className="text-[10px] text-text-tertiary">
+                المعاينة بتشتغل من يوتيوب مباشرة؛ البرنامج مش بينزّل الفيديو كاملًا.
+              </p>
+            </section>
+          )}
+
           {/* Dynamic Style Controls (Badge Text, Corner, Visual Filter, Transition) */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
             <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
               نص الشارة
               <input
@@ -335,6 +467,23 @@ export const HookIntroPanel: React.FC<Props> = ({
                 <option value="whiteFlash">فلاش أبيض ⚡</option>
                 <option value="fastDipToBlack">ومضة سوداء سريعة</option>
                 <option value="crossfade">تلاشي ناعم</option>
+              </select>
+            </label>
+
+            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
+              قص السكتات داخل الهوك
+              <select
+                value={hookSilenceMode}
+                onChange={(e) => {
+                  const mode = e.target.value as keyof typeof SILENCE_PRESET_CONFIGS;
+                  onChange({ ...config, silence: { ...SILENCE_PRESET_CONFIGS[mode] } });
+                }}
+                data-testid="hook-silence-mode"
+                className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
+              >
+                <option value="off">بدون قص</option>
+                <option value="auto">تلقائي — قص متوازن</option>
+                <option value="fast">سريع — قص أكثر</option>
               </select>
             </label>
           </div>

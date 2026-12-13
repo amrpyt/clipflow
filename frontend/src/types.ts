@@ -217,6 +217,7 @@ export interface HookIntroConfig {
   badgePosition: CornerPosition;
   visualFilter: HookVisualFilter;
   transition: HookTransition;
+  silence: SilenceConfig;
 }
 
 export interface BulkJob {

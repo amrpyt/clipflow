@@ -55,6 +55,47 @@ test("MOCKED parsed clip import preserves fractional cut times instead of roundi
   expect(backend.enqueueRequests[0].clips[0].endSec).toBe(2.75);
 });
 
+test("MOCKED hook editor: drag timing, preview only the selected YouTube interval, and persist hook silence mode", async ({ page }) => {
+  const backend = await mockApplication(page);
+  await page.route("https://www.youtube-nocookie.com/embed/**", (route) => route.fulfill({
+    status: 200,
+    contentType: "text/html",
+    body: "<!doctype html><html><body>Mock YouTube embed player</body></html>",
+  }));
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByText(`تحليل تجريبي ${videoUrl}`)).toBeVisible();
+
+  await page.getByTestId("hook-intro-toggle").check();
+  await page.getByRole("button", { name: "إضافة لقطة يدوياً" }).click();
+  const startSlider = page.getByTestId("hook-start-0");
+  await expect(startSlider).toHaveValue("8.5");
+  await startSlider.focus();
+  for (let i = 0; i < 5; i++) await startSlider.press("ArrowRight");
+  await expect(startSlider).toHaveValue("9");
+
+  await page.getByTestId("hook-preview-0").click();
+  const player = page.getByTestId("hook-preview-player");
+  await expect(player).toBeVisible();
+  const playerSrc = await player.getAttribute("src");
+  expect(playerSrc).toContain("youtube-nocookie.com/embed/MockClip123");
+  const playerUrl = new URL(playerSrc!);
+  expect(playerUrl.searchParams.get("start")).toBe("9");
+  expect(playerUrl.searchParams.get("end")).toBe("13");
+  expect(backend.enqueueRequests).toHaveLength(0);
+
+  await page.getByTestId("hook-silence-mode").selectOption("auto");
+  await page.getByTestId("row-from-0").fill("00:00");
+  await page.getByTestId("row-to-0").fill("00:12.5");
+  await page.getByTestId("start-bulk-btn").click();
+  await expect.poll(() => backend.enqueueRequests.length).toBe(1);
+  const hookConfig = backend.enqueueRequests[0].clips[0].hookIntro;
+  expect(hookConfig.silence.enabled).toBe(true);
+  expect(hookConfig.moments[0].startSec).toBe(9);
+  expect(hookConfig.moments[0].endSec).toBe(12.5);
+});
+
 test("MOCKED invalid range: rejects an end beyond analyzed video without enqueuing", async ({ page }) => {
   const backend = await mockApplication(page);
   await page.goto("/");

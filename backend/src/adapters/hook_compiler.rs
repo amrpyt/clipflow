@@ -11,6 +11,25 @@ use crate::adapters::tool_locator::bg_command;
 use crate::domain::edit_plan::RationalFps;
 use crate::domain::error::{AppResult, DomainError};
 use crate::domain::hook_intro::{CornerPosition, HookIntroConfig, HookTransition};
+use crate::domain::template::SilenceConfig;
+
+fn probe_has_audio(ffprobe: &Path, media: &Path) -> bool {
+    bg_command(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(media)
+        .bounded_output(30)
+        .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+        .unwrap_or(false)
+}
 
 /// Probe `(width, height, fps_int, has_audio)` of an already-rendered main video so the hook intro
 /// matches it 100% identically for lossless `-c copy` concatenation (zero re-encode, zero A/V drift!).
@@ -55,7 +74,7 @@ fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, RationalFps
         ])
         .arg(main_video)
         .bounded_output(30)
-        .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
         .unwrap_or(true);
     (w, h, fps, has_audio)
 }
@@ -81,6 +100,136 @@ fn probe_duration_sec(ffprobe: &Path, media: &Path) -> f64 {
         })
         .filter(|d| d.is_finite() && *d > 0.0)
         .unwrap_or(0.0)
+}
+
+fn parse_silence_timestamp(line: &str, marker: &str) -> Option<f64> {
+    let (_, tail) = line.split_once(marker)?;
+    let token = tail
+        .trim_start()
+        .split(|ch: char| ch.is_whitespace() || ch == '|')
+        .next()?;
+    let value = token.parse::<f64>().ok()?;
+    value.is_finite().then_some(value)
+}
+
+fn parse_silence_spans(stderr: &str, duration_sec: f64) -> Vec<(f64, f64)> {
+    if !duration_sec.is_finite() || duration_sec <= 0.0 {
+        return Vec::new();
+    }
+    let mut open_start = None;
+    let mut spans = Vec::new();
+    for line in stderr.lines() {
+        if let Some(start) = parse_silence_timestamp(line, "silence_start:") {
+            open_start = Some(start.clamp(0.0, duration_sec));
+        }
+        if let Some(end) = parse_silence_timestamp(line, "silence_end:")
+            && let Some(start) = open_start.take()
+        {
+            let end = end.clamp(start, duration_sec);
+            if end > start {
+                spans.push((start, end));
+            }
+        }
+    }
+    if let Some(start) = open_start {
+        let start = start.clamp(0.0, duration_sec);
+        if duration_sec > start {
+            spans.push((start, duration_sec));
+        }
+    }
+    spans
+}
+
+fn kept_segments_from_silence_spans(
+    duration_sec: f64,
+    spans: &[(f64, f64)],
+    cfg: &SilenceConfig,
+) -> Vec<(f64, f64)> {
+    if !duration_sec.is_finite() || duration_sec <= 0.0 {
+        return Vec::new();
+    }
+    let margin_before = cfg.margin_before.clamp(0.0, 2.0);
+    let margin_after = cfg.margin_after.clamp(0.0, 2.0);
+    let min_clip = cfg.min_clip.clamp(0.05, 10.0);
+    let mut cursor = 0.0;
+    let mut kept = Vec::new();
+
+    for (raw_start, raw_end) in spans {
+        let start = raw_start.clamp(cursor, duration_sec);
+        let end = raw_end.clamp(start, duration_sec);
+        let cut_start = (start + margin_before).min(end);
+        let cut_end = (end - margin_after).max(cut_start);
+        if cut_start - cursor >= min_clip {
+            kept.push((cursor, cut_start));
+        }
+        cursor = cursor.max(cut_end);
+    }
+
+    if duration_sec - cursor >= min_clip {
+        kept.push((cursor, duration_sec));
+    }
+    if kept.is_empty() {
+        vec![(0.0, duration_sec)]
+    } else {
+        kept
+    }
+}
+
+fn detect_silence_spans(
+    ffmpeg: &Path,
+    raw_source: &Path,
+    start_sec: f64,
+    end_sec: f64,
+    cfg: &SilenceConfig,
+    cancel: &AtomicBool,
+) -> AppResult<Vec<(f64, f64)>> {
+    let duration_sec = end_sec - start_sec;
+    if !cfg.enabled || duration_sec <= 0.05 {
+        return Ok(Vec::new());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DomainError::Tool("Cancelled by user".into()));
+    }
+
+    let threshold_db = cfg.threshold_db.clamp(-80.0, 0.0);
+    let min_cut = cfg.min_cut.clamp(0.05, 10.0);
+    let mut cmd = bg_command(ffmpeg);
+    cmd.args([
+        "-nostdin",
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-ss",
+    ])
+    .arg(format!("{start_sec:.6}"))
+    .arg("-i")
+    .arg(raw_source)
+    .arg("-t")
+    .arg(format!("{duration_sec:.6}"))
+    .args(["-map", "0:a:0", "-af"])
+    .arg(format!(
+        "silencedetect=noise={threshold_db:.2}dB:d={min_cut:.3}"
+    ))
+    .args(["-f", "null", "-"]);
+
+    let output = process::output(
+        &mut cmd,
+        Duration::from_secs(120),
+        Some(cancel),
+        1024 * 1024,
+    )
+    .map_err(|error| DomainError::Tool(format!("hook silence detection failed: {error}")))?;
+    if !output.status.success() {
+        return Err(DomainError::Tool(format!(
+            "hook silence detection failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(parse_silence_spans(
+        &String::from_utf8_lossy(&output.stderr),
+        duration_sec,
+    ))
 }
 
 fn build_hook_badge_ass(
@@ -166,7 +315,7 @@ pub fn render_hook_intro_and_prepend(
 
     // Strict timestamp alignment against the actual downloaded `raw_source` window [media_origin_sec, media_origin_sec + raw_dur]:
     let raw_dur = probe_duration_sec(ffprobe, raw_source);
-    let valid_moments: Vec<(f64, f64)> = cfg
+    let source_moments: Vec<(f64, f64)> = cfg
         .moments
         .iter()
         .filter_map(|m| {
@@ -178,6 +327,39 @@ pub fn render_hook_intro_and_prepend(
             (clamped_e > s + 0.4).then_some((s, clamped_e))
         })
         .collect();
+    if source_moments.is_empty() {
+        return Ok(());
+    }
+
+    let mut valid_moments = Vec::new();
+    let source_has_audio = cfg.silence.enabled && probe_has_audio(ffprobe, raw_source);
+    for (start, end) in source_moments {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DomainError::Tool("Cancelled by user".into()));
+        }
+        if source_has_audio {
+            let duration = end - start;
+            let spans = detect_silence_spans(ffmpeg, raw_source, start, end, &cfg.silence, cancel)?;
+            let kept = kept_segments_from_silence_spans(duration, &spans, &cfg.silence);
+            let kept_duration: f64 = kept
+                .iter()
+                .map(|(kept_start, kept_end)| kept_end - kept_start)
+                .sum();
+            let minimum_kept = (duration * 0.5).clamp(0.2, 0.8);
+            if kept_duration < minimum_kept {
+                // Never erase a whole hook because its audio is quiet or the detector over-matched.
+                valid_moments.push((start, end));
+            } else {
+                valid_moments.extend(
+                    kept.into_iter()
+                        .map(|(kept_start, kept_end)| (start + kept_start, start + kept_end)),
+                );
+            }
+        } else {
+            valid_moments.push((start, end));
+        }
+    }
+    valid_moments.sort_by(|a, b| a.0.total_cmp(&b.0));
     if valid_moments.is_empty() {
         return Ok(());
     }
@@ -383,4 +565,106 @@ pub fn render_hook_intro_and_prepend(
     }
     replacement.persist(main_video).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_silence_config() -> SilenceConfig {
+        SilenceConfig {
+            enabled: true,
+            threshold_db: -32.0,
+            margin_before: 0.1,
+            margin_after: 0.2,
+            min_cut: 0.25,
+            min_clip: 0.2,
+        }
+    }
+
+    #[test]
+    fn parses_closed_and_trailing_silence_spans() {
+        let stderr = "silence_start: 1.000000\nsilence_end: 2.000000 | silence_duration: 1.000000\nsilence_start: 4.500000";
+        assert_eq!(
+            parse_silence_spans(stderr, 6.0),
+            vec![(1.0, 2.0), (4.5, 6.0)]
+        );
+    }
+
+    #[test]
+    fn removes_silence_but_keeps_configured_speech_margins() {
+        let kept = kept_segments_from_silence_spans(
+            6.0,
+            &[(1.0, 2.0), (4.0, 5.0)],
+            &test_silence_config(),
+        );
+        assert_eq!(kept, vec![(0.0, 1.1), (1.8, 4.1), (4.8, 6.0)]);
+    }
+
+    #[test]
+    fn no_detected_silence_keeps_the_complete_hook() {
+        assert_eq!(
+            kept_segments_from_silence_spans(4.0, &[], &test_silence_config()),
+            vec![(0.0, 4.0)]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg; set CLIPFLOW_TEST_FFMPEG to run the real silencedetect integration"]
+    fn detects_silence_in_a_generated_audio_fixture() {
+        let ffmpeg = std::env::var_os("CLIPFLOW_TEST_FFMPEG")
+            .map(std::path::PathBuf::from)
+            .or_else(|| crate::adapters::tool_locator::find_tool("ffmpeg"))
+            .expect("FFmpeg is required for this integration test");
+        let temp = tempfile::tempdir().unwrap();
+        let wav = temp.path().join("speech-silence-speech.wav");
+        let mut generate = bg_command(&ffmpeg);
+        generate
+            .args([
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:sample_rate=48000:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=mono:sample_rate=48000:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:sample_rate=48000:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=mono:sample_rate=48000:duration=1",
+                "-filter_complex",
+                "[0:a][1:a][2:a][3:a]concat=n=4:v=0:a=1[a]",
+                "-map",
+                "[a]",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&wav);
+        let generated =
+            process::output(&mut generate, Duration::from_secs(60), None, 1024 * 1024).unwrap();
+        assert!(
+            generated.status.success(),
+            "fixture generation failed: {}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+
+        let cancel = AtomicBool::new(false);
+        let spans =
+            detect_silence_spans(&ffmpeg, &wav, 0.0, 5.0, &test_silence_config(), &cancel).unwrap();
+        assert_eq!(spans.len(), 2, "detected spans: {spans:?}");
+        assert!((spans[0].0 - 1.0).abs() < 0.05, "first start: {spans:?}");
+        assert!((spans[0].1 - 2.0).abs() < 0.05, "first end: {spans:?}");
+        assert!((spans[1].0 - 4.0).abs() < 0.05, "second start: {spans:?}");
+        assert!((spans[1].1 - 5.0).abs() < 0.05, "second end: {spans:?}");
+    }
 }

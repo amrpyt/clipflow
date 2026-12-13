@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 use crate::domain::clip::{TranscriptSegment, fmt_time, format_transcript_text, parse_timestamp};
+use crate::domain::template::SilenceConfig;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,10 +91,19 @@ pub struct HookIntroConfig {
     pub visual_filter: HookVisualFilter,
     #[serde(default)]
     pub transition: HookTransition,
+    #[serde(default = "default_hook_silence")]
+    pub silence: SilenceConfig,
 }
 
 fn default_badge_text() -> String {
     "تشاهدون في هذه الحلقة 🔥".into()
+}
+
+fn default_hook_silence() -> SilenceConfig {
+    SilenceConfig {
+        enabled: false,
+        ..SilenceConfig::default()
+    }
 }
 
 impl Default for HookIntroConfig {
@@ -105,6 +115,7 @@ impl Default for HookIntroConfig {
             badge_position: CornerPosition::TopRight,
             visual_filter: HookVisualFilter::CinematicContrast,
             transition: HookTransition::WhiteFlash,
+            silence: default_hook_silence(),
         }
     }
 }
@@ -307,4 +318,22 @@ pub fn suggest_hook_moments(
     }
     picked.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_hook_config_defaults_hook_silence_removal_to_off() {
+        let config: HookIntroConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(config.enabled);
+        assert!(!config.silence.enabled);
+        assert_eq!(config.silence.threshold_db, -28.0);
+    }
+
+    #[test]
+    fn default_hook_config_keeps_silence_removal_disabled() {
+        assert!(!HookIntroConfig::default().silence.enabled);
+    }
 }
