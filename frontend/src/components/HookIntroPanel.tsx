@@ -1,8 +1,13 @@
 import React, { useRef, useState } from "react";
-import { ClipboardPaste, Play, Plus, Trash2, Wand2, X, Zap } from "lucide-react";
+import { ClipboardPaste, ExternalLink, Loader2, Play, Plus, Trash2, Wand2, X, Zap } from "lucide-react";
 import { api } from "@/api";
 import { AiLaunchButtons } from "@/components/AiLaunchButtons";
-import { buildYouTubeHookPreviewUrl, parseYouTubeVideoId } from "@/components/hookPreview";
+import {
+  buildHookClipPreviewApiUrl,
+  buildYouTubeHookPreviewUrl,
+  buildYouTubeWatchAtUrl,
+  parseYouTubeVideoId,
+} from "@/components/hookPreview";
 import { SILENCE_PRESET_CONFIGS } from "@/editor/silencePresets";
 import {
   fmtTime,
@@ -55,6 +60,9 @@ export const HookIntroPanel: React.FC<Props> = ({
   const [parsing, setParsing] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [previewMomentIndex, setPreviewMomentIndex] = useState<number | null>(null);
+  const [previewMode, setPreviewMode] = useState<"native" | "youtube">("native");
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const transcriptCacheRef = useRef<{ url: string; promise: Promise<TranscriptSegment[]> } | null>(null);
   const pasteTokenRef = useRef(0);
   const configRef = useRef(config);
@@ -76,9 +84,22 @@ export const HookIntroPanel: React.FC<Props> = ({
       ? "fast"
       : "auto";
   const previewMoment = previewMomentIndex === null ? null : config.moments[previewMomentIndex] ?? null;
-  const previewSrc = previewMoment && videoUrl
+  const nativePreviewSrc = previewMoment && videoUrl
+    ? buildHookClipPreviewApiUrl(videoUrl, previewMoment.startSec, previewMoment.endSec)
+    : null;
+  const youtubePreviewSrc = previewMoment && videoUrl
     ? buildYouTubeHookPreviewUrl(videoUrl, previewMoment.startSec, previewMoment.endSec)
     : null;
+  const youtubeWatchUrl = previewMoment && videoUrl
+    ? buildYouTubeWatchAtUrl(videoUrl, previewMoment.startSec)
+    : null;
+
+  function openPreview(idx: number) {
+    setPreviewMomentIndex(idx);
+    setPreviewMode("native");
+    setPreviewLoading(true);
+    setPreviewError(null);
+  }
 
   function updateMoment(index: number, patch: Partial<HookIntroConfig["moments"][number]>) {
     const current = config.moments[index];
@@ -297,122 +318,288 @@ export const HookIntroPanel: React.FC<Props> = ({
             </div>
 
             {config.moments.length > 0 && (
-              <div className="space-y-1.5">
-                {config.moments.map((m, idx) => (
-                  <div
-                    key={idx}
-                    className="space-y-2 rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-2 text-xs"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-accent-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-700">
-                        #{idx + 1}
-                      </span>
-                      <span dir="ltr" className="font-mono text-[11px] font-semibold text-text-primary">
-                        {fmtTime(m.startSec)} → {fmtTime(m.endSec)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-[11px] text-text-tertiary">
-                        {m.label || "لقطة هوك"}
-                      </span>
-                      {videoUrl && parseYouTubeVideoId(videoUrl) && (
+              <div className="space-y-2">
+                {config.moments.map((m, idx) => {
+                  const durSec = Math.max(0.5, m.endSec - m.startSec);
+                  const isPreviewing = previewMomentIndex === idx;
+                  // Zoom sliders to ±15s around this moment so dragging works smoothly even on 3-hour streams!
+                  const winStart = Math.max(rangeStart, Math.floor((m.startSec - 15) * 10) / 10);
+                  const winEnd = Math.min(rangeEnd, Math.ceil((m.endSec + 15) * 10) / 10);
+                  const startMax = Math.max(winStart, Math.min(winEnd, m.endSec) - 0.5);
+                  const endMin = Math.min(winEnd, m.startSec + 0.5);
+
+                  return (
+                    <div
+                      key={idx}
+                      className={`space-y-2 rounded-2xl border p-3 text-xs transition ${
+                        isPreviewing
+                          ? "border-accent-400 bg-accent-50/30 shadow-sm"
+                          : "border-border-button-default bg-background-primary-default"
+                      }`}
+                    >
+                      {/* Row 1: Index + Editable Label + Duration + Preview + Delete */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-lg bg-accent-100 px-2 py-0.5 font-mono text-[10px] font-bold text-accent-700">
+                          #{idx + 1}
+                        </span>
+                        <input
+                          type="text"
+                          value={m.label}
+                          onChange={(e) => updateMoment(idx, { label: e.target.value })}
+                          placeholder="وصف اللقطة..."
+                          className="min-w-[140px] flex-1 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold text-text-primary outline-none hover:border-border-button-default focus:border-accent-400 focus:bg-white"
+                        />
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600">
+                          {durSec.toFixed(1)} ث
+                        </span>
+                        {videoUrl && parseYouTubeVideoId(videoUrl) && (
+                          <button
+                            type="button"
+                            data-testid={`hook-preview-${idx}`}
+                            onClick={() => (isPreviewing ? setPreviewMomentIndex(null) : openPreview(idx))}
+                            className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${
+                              isPreviewing
+                                ? "bg-accent-600 text-white shadow-sm"
+                                : "border border-accent-200 bg-accent-50 text-accent-700 hover:bg-accent-100"
+                            }`}
+                          >
+                            <Play className="h-3 w-3" />
+                            {isPreviewing ? "إخفاء المعاينة" : "معاينة"}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          data-testid={`hook-preview-${idx}`}
-                          onClick={() => setPreviewMomentIndex(idx)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-accent-200 bg-accent-50 px-2 py-1 text-[10px] font-bold text-accent-700 hover:bg-accent-100"
+                          aria-label={`حذف لقطة الهوك ${idx + 1}`}
+                          onClick={() => {
+                            onChange({ ...config, moments: config.moments.filter((_, i) => i !== idx) });
+                            if (previewMomentIndex === idx) setPreviewMomentIndex(null);
+                            else if (previewMomentIndex !== null && previewMomentIndex > idx) {
+                              setPreviewMomentIndex(previewMomentIndex - 1);
+                            }
+                          }}
+                          className="rounded-lg p-1 text-text-placeholder hover:bg-rose-50 hover:text-rose-600"
                         >
-                          <Play className="h-3 w-3" />
-                          معاينة
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        aria-label={`حذف لقطة الهوك ${idx + 1}`}
-                        onClick={() => {
-                          onChange({ ...config, moments: config.moments.filter((_, i) => i !== idx) });
-                          if (previewMomentIndex === idx) setPreviewMomentIndex(null);
-                          else if (previewMomentIndex !== null && previewMomentIndex > idx) {
-                            setPreviewMomentIndex(previewMomentIndex - 1);
-                          }
-                        }}
-                        className="rounded-lg p-1 text-text-placeholder hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      </div>
+
+                      {/* Row 2: Clean Start/End Stepper Pills + Local Zoomed Sliders */}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2">
+                          <div className="mb-1.5 flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-bold text-slate-500">البداية</span>
+                            <div dir="ltr" className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => updateMoment(idx, { startSec: m.startSec - 1 })}
+                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                              >
+                                -1s
+                              </button>
+                              <span className="min-w-[62px] text-center font-mono text-[11px] font-bold text-slate-900">
+                                {fmtTime(m.startSec)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateMoment(idx, { startSec: m.startSec + 1 })}
+                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                              >
+                                +1s
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            dir="ltr"
+                            min={winStart}
+                            max={startMax}
+                            step={0.1}
+                            value={Math.max(winStart, Math.min(m.startSec, startMax))}
+                            onChange={(e) => updateMoment(idx, { startSec: Number(e.target.value) })}
+                            aria-label={`بداية لقطة الهوك ${idx + 1}`}
+                            data-testid={`hook-start-${idx}`}
+                            className="h-1.5 w-full cursor-pointer accent-accent-600"
+                          />
+                        </div>
+
+                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2">
+                          <div className="mb-1.5 flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-bold text-slate-500">النهاية</span>
+                            <div dir="ltr" className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => updateMoment(idx, { endSec: m.endSec - 1 })}
+                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                              >
+                                -1s
+                              </button>
+                              <span className="min-w-[62px] text-center font-mono text-[11px] font-bold text-slate-900">
+                                {fmtTime(m.endSec)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateMoment(idx, { endSec: m.endSec + 1 })}
+                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
+                              >
+                                +1s
+                              </button>
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            dir="ltr"
+                            min={endMin}
+                            max={winEnd}
+                            step={0.1}
+                            value={Math.min(winEnd, Math.max(m.endSec, endMin))}
+                            onChange={(e) => updateMoment(idx, { endSec: Number(e.target.value) })}
+                            aria-label={`نهاية لقطة الهوك ${idx + 1}`}
+                            data-testid={`hook-end-${idx}`}
+                            className="h-1.5 w-full cursor-pointer accent-accent-600"
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label className="space-y-1 text-[10px] font-semibold text-text-secondary">
-                        <span className="flex items-center justify-between">
-                          <span>بداية اللقطة</span>
-                          <span dir="ltr" className="font-mono">{fmtTime(m.startSec)}</span>
-                        </span>
-                        <input
-                          type="range"
-                          dir="ltr"
-                          min={rangeStart}
-                          max={Math.max(rangeStart, Math.min(rangeEnd, m.endSec) - 0.5)}
-                          step={0.1}
-                          value={Math.max(rangeStart, Math.min(m.startSec, m.endSec - 0.5))}
-                          onChange={(e) => updateMoment(idx, { startSec: Number(e.target.value) })}
-                          aria-label={`بداية لقطة الهوك ${idx + 1}`}
-                          data-testid={`hook-start-${idx}`}
-                          className="w-full accent-accent-600"
-                        />
-                      </label>
-                      <label className="space-y-1 text-[10px] font-semibold text-text-secondary">
-                        <span className="flex items-center justify-between">
-                          <span>نهاية اللقطة</span>
-                          <span dir="ltr" className="font-mono">{fmtTime(m.endSec)}</span>
-                        </span>
-                        <input
-                          type="range"
-                          dir="ltr"
-                          min={Math.min(rangeEnd, m.startSec + 0.5)}
-                          max={rangeEnd}
-                          step={0.1}
-                          value={Math.min(rangeEnd, Math.max(m.endSec, m.startSec + 0.5))}
-                          onChange={(e) => updateMoment(idx, { endSec: Number(e.target.value) })}
-                          aria-label={`نهاية لقطة الهوك ${idx + 1}`}
-                          data-testid={`hook-end-${idx}`}
-                          className="w-full accent-accent-600"
-                        />
-                      </label>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {previewMoment && previewSrc && (
-            <section data-testid="hook-preview-panel" className="space-y-2 rounded-xl border border-accent-200 bg-background-primary-default p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-text-primary">
-                  معاينة اللقطة #{previewMomentIndex! + 1} — {fmtTime(previewMoment.startSec)} إلى {fmtTime(previewMoment.endSec)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setPreviewMomentIndex(null)}
-                  aria-label="إغلاق المعاينة"
-                  className="rounded-lg p-1 text-text-tertiary hover:bg-background-secondary-default"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+          {previewMoment && (nativePreviewSrc || youtubePreviewSrc) && (
+            <section data-testid="hook-preview-panel" className="space-y-2.5 rounded-2xl border border-accent-200 bg-white p-3 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-md bg-accent-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-700">
+                    #{previewMomentIndex! + 1}
+                  </span>
+                  <span className="text-xs font-bold text-text-primary">
+                    معاينة اللقطة — <span dir="ltr" className="font-mono">{fmtTime(previewMoment.startSec)} → {fmtTime(previewMoment.endSec)}</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-bold">
+                    <button
+                      type="button"
+                      data-testid="hook-preview-mode-native"
+                      onClick={() => {
+                        setPreviewMode("native");
+                        setPreviewLoading(true);
+                        setPreviewError(null);
+                      }}
+                      className={`rounded-md px-2 py-1 transition ${
+                        previewMode === "native" ? "bg-accent-600 text-white" : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      فيديو مباشر (بالصوت)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="hook-preview-mode-youtube"
+                      onClick={() => {
+                        setPreviewMode("youtube");
+                        setPreviewLoading(false);
+                        setPreviewError(null);
+                      }}
+                      className={`rounded-md px-2 py-1 transition ${
+                        previewMode === "youtube" ? "bg-accent-600 text-white" : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      مشغّل يوتيوب
+                    </button>
+                  </div>
+                  {youtubeWatchUrl && (
+                    <a
+                      href={youtubeWatchUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      يوتيوب
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMomentIndex(null)}
+                    aria-label="إغلاق المعاينة"
+                    className="rounded-lg p-1 text-text-tertiary hover:bg-background-secondary-default"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="aspect-video overflow-hidden rounded-lg bg-black">
-                <iframe
-                  key={previewSrc}
-                  data-testid="hook-preview-player"
-                  src={previewSrc}
-                  title={`معاينة لقطة الهوك ${previewMomentIndex! + 1}`}
-                  allow="autoplay; encrypted-media; picture-in-picture; web-share"
-                  referrerPolicy="strict-origin-when-cross-origin"
-                  allowFullScreen
-                  loading="lazy"
-                  className="h-full w-full border-0"
-                />
+
+              <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-950">
+                {previewMode === "native" && nativePreviewSrc ? (
+                  <>
+                    {previewLoading && !previewError && (
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-950/90 text-white">
+                        <Loader2 className="h-6 w-6 animate-spin text-accent-400" />
+                        <span className="text-xs font-semibold">
+                          جاري تجهيز معاينة الـ {Math.max(1, Math.round(previewMoment.endSec - previewMoment.startSec))} ثواني بالصوت...
+                        </span>
+                      </div>
+                    )}
+                    {previewError && (
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-950/95 p-4 text-center text-white">
+                        <p className="text-xs font-semibold text-rose-300">{previewError}</p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openPreview(previewMomentIndex!)}
+                            className="rounded-lg bg-accent-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-accent-700"
+                          >
+                            إعادة المحاولة
+                          </button>
+                          {youtubeWatchUrl && (
+                            <a
+                              href={youtubeWatchUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="rounded-lg border border-slate-600 px-3 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+                            >
+                              فتح على يوتيوب
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    <video
+                      key={nativePreviewSrc}
+                      data-testid="hook-preview-video"
+                      src={nativePreviewSrc}
+                      controls
+                      autoPlay
+                      playsInline
+                      onLoadedData={() => {
+                        setPreviewLoading(false);
+                        setPreviewError(null);
+                      }}
+                      onError={() => {
+                        setPreviewLoading(false);
+                        setPreviewError("تعذر تجهيز المعاينة المباشرة — جرّب إعادة المحاولة أو افتحها على يوتيوب.");
+                      }}
+                      className="h-full w-full object-contain"
+                    />
+                  </>
+                ) : (
+                  youtubePreviewSrc && (
+                    <iframe
+                      key={youtubePreviewSrc}
+                      data-testid="hook-preview-player"
+                      src={youtubePreviewSrc}
+                      title={`معاينة لقطة الهوك ${previewMomentIndex! + 1}`}
+                      allow="autoplay; encrypted-media; picture-in-picture; web-share"
+                      referrerPolicy="strict-origin-when-cross-origin"
+                      allowFullScreen
+                      className="h-full w-full border-0"
+                    />
+                  )
+                )}
               </div>
               <p className="text-[10px] text-text-tertiary">
-                المعاينة بتشتغل من يوتيوب مباشرة؛ البرنامج مش بينزّل الفيديو كاملًا.
+                المعاينة بتسحب الجزء المحدد فقط (ثواني معدودة بالصوت) — البرنامج مش بينزّل الفيديو كاملًا.
               </p>
             </section>
           )}

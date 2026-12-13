@@ -52,3 +52,28 @@ export function buildYouTubeHookPreviewUrl(
   });
   return `https://www.youtube-nocookie.com/embed/${id}?${query.toString()}`;
 }
+
+/** Direct YouTube watch link jumping to the exact hook start second. */
+export function buildYouTubeWatchAtUrl(videoUrl: string, startSec: number): string | null {
+  const id = parseYouTubeVideoId(videoUrl);
+  if (!id || !Number.isFinite(startSec) || startSec < 0) return null;
+  return `https://www.youtube.com/watch?v=${id}&t=${Math.floor(startSec)}s`;
+}
+
+/** Local backend endpoint returning a fast, range-only native MP4 preview (with sound). */
+export function buildHookClipPreviewApiUrl(
+  videoUrl: string,
+  startSec: number,
+  endSec: number,
+): string | null {
+  const id = parseYouTubeVideoId(videoUrl);
+  if (!id || !Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) {
+    return null;
+  }
+  const query = new URLSearchParams({
+    url: videoUrl.trim(),
+    startSec: startSec.toFixed(2),
+    endSec: Math.min(endSec, startSec + 30).toFixed(2),
+  });
+  return `/api/videos/hook-preview?${query.toString()}`;
+}

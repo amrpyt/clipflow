@@ -100,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .route("/videos/parse-bulk", post(parse_bulk))
         .route("/videos/parse-hooks", post(parse_hooks))
         .route("/videos/suggest-hooks", post(suggest_hooks))
+        .route("/videos/hook-preview", get(preview_hook_clip))
         .route("/videos/srt", post(export_srt))
         .route("/local/pick-video", post(pick_local_video))
         .route("/local/inspect", post(inspect_local_video))
@@ -567,6 +568,120 @@ async fn suggest_hooks(Json(body): Json<SuggestHooksBody>) -> Json<Value> {
         body.count,
     );
     Json(json!({ "moments": moments }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HookPreviewQuery {
+    url: String,
+    start_sec: f64,
+    end_sec: f64,
+}
+
+/// Fast native range-only MP4 preview for a single hook moment (max 30s, never downloads full video).
+async fn preview_hook_clip(
+    State(st): State<AppState>,
+    Query(q): Query<HookPreviewQuery>,
+) -> Result<Response, DomainError> {
+    validate_preview_url(&q.url)?;
+    if !q.start_sec.is_finite()
+        || !q.end_sec.is_finite()
+        || q.start_sec < 0.0
+        || q.end_sec <= q.start_sec
+    {
+        return Err(DomainError::InvalidInput(
+            "invalid hook preview range".into(),
+        ));
+    }
+    let duration = (q.end_sec - q.start_sec).min(30.0);
+    let end_sec = q.start_sec + duration;
+    let cookies_file = st
+        .pipeline
+        .store
+        .get_settings()
+        .ok()
+        .and_then(|s| (!s.cookies_file.trim().is_empty()).then_some(s.cookies_file));
+
+    let work = crate::adapters::workspace::managed_tempdir(".tmp-hook-prev-")?;
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let acq = st
+        .pipeline
+        .media
+        .download_section(
+            crate::ports::media_source::SectionDownloadRequest {
+                url: q.url.trim().to_string(),
+                start_sec: q.start_sec,
+                end_sec,
+                quality: QualityPreset::Mp4480,
+                output_dir: work.path().to_path_buf(),
+                cookies_file,
+            },
+            cancel,
+            Box::new(|_, _| {}),
+        )
+        .await?;
+
+    let rel_start = ((acq.requested_start_us - acq.media_origin_us).max(0) as f64) / 1_000_000.0;
+    let out_mp4 = work.path().join("preview.mp4");
+    let raw_path = acq.file_path.clone();
+    let out_clone = out_mp4.clone();
+    let ffmpeg = crate::adapters::tool_locator::find_tool("ffmpeg")
+        .ok_or_else(|| DomainError::Tool("ffmpeg not found".into()))?;
+
+    tokio::task::spawn_blocking(move || {
+        use crate::adapters::process::BoundedCommand;
+        let out = crate::adapters::tool_locator::bg_command(&ffmpeg)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                &format!("{rel_start:.3}"),
+                "-i",
+            ])
+            .arg(&raw_path)
+            .args([
+                "-t",
+                &format!("{duration:.3}"),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "28",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&out_clone)
+            .bounded_output(45)
+            .map_err(|e| DomainError::Tool(format!("hook preview trim failed: {e}")))?;
+        if !out.status.success() || !out_clone.is_file() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(DomainError::Tool(format!(
+                "hook preview encode failed: {err}"
+            )));
+        }
+        Ok::<(), DomainError>(())
+    })
+    .await
+    .map_err(|e| DomainError::Tool(format!("task join error: {e}")))??;
+
+    let bytes = std::fs::read(&out_mp4)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "video/mp4"),
+            (header::CACHE_CONTROL, "private, max-age=300"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

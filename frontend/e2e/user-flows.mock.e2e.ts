@@ -76,6 +76,14 @@ test("MOCKED hook editor: drag timing, preview only the selected YouTube interva
   await expect(startSlider).toHaveValue("9");
 
   await page.getByTestId("hook-preview-0").click();
+  const nativeVideo = page.getByTestId("hook-preview-video");
+  await expect(nativeVideo).toBeVisible();
+  const nativeSrc = await nativeVideo.getAttribute("src");
+  expect(nativeSrc).toContain("/api/videos/hook-preview?");
+  expect(nativeSrc).toContain("startSec=9.00");
+  expect(nativeSrc).toContain("endSec=12.50");
+
+  await page.getByTestId("hook-preview-mode-youtube").click();
   const player = page.getByTestId("hook-preview-player");
   await expect(player).toBeVisible();
   const playerSrc = await player.getAttribute("src");
