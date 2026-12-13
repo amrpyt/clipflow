@@ -41,7 +41,7 @@ import {
   type VideoMetadata,
 } from "../types";
 import { localizeError } from "../utils/errorLocalization";
-import { isCurrentAnalysis, parsePublishTags, resolveBoundTemplateId, validateClipRange } from "./discoverModel";
+import { isCurrentAnalysis, parsePublishTags, parseSmartClipLines, resolveBoundTemplateId, validateClipRange } from "./discoverModel";
 import { singleFlight } from "../utils/singleFlight";
 
 const SILENCE_MODES: { id: string; label: string; cfg: SilenceConfig }[] = [
@@ -206,6 +206,47 @@ export const DiscoverPage: React.FC<Props> = ({
   }, [accounts, bindings, compositions]);
 
   const localizedErr = error ? localizeError(error) : null;
+
+  function handleSmartPasteIntoRow(row: ClipRow, e: React.ClipboardEvent<HTMLInputElement>) {
+    const pasted = e.clipboardData.getData("text");
+    if (!pasted) return;
+    const parsed = parseSmartClipLines(pasted);
+    if (parsed.length === 0) return;
+    e.preventDefault();
+    const [first, ...rest] = parsed;
+    setRows((prev) => {
+      const idx = prev.findIndex((r) => r.id === row.id);
+      if (idx === -1) return prev;
+      const base = prev[idx];
+      const updatedFirst: ClipRow = {
+        ...base,
+        mode: "range",
+        fromText: first.fromText,
+        toText: first.toText,
+        title: first.title || base.title,
+        url: first.url || base.url,
+      };
+      const extraRows: ClipRow[] = rest.map((item) => ({
+        ...makeRow(item.url || base.url, base.templateId, base.targetAccountId),
+        sourceKind: base.sourceKind,
+        localFilePath: base.localFilePath,
+        localFileName: base.localFileName,
+        localDurationSec: base.localDurationSec,
+        localPeaks: base.localPeaks,
+        templateSource: base.templateSource,
+        mode: "range",
+        fromText: item.fromText,
+        toText: item.toText,
+        title: item.title,
+      }));
+      return [...prev.slice(0, idx), updatedFirst, ...extraRows, ...prev.slice(idx + 1)];
+    });
+    onNotify(
+      parsed.length === 1
+        ? "تم تصنيف التوقيت والعنوان تلقائياً ✓"
+        : `تم تصنيف وإضافة ${parsed.length} مقاطع تلقائياً ✓`,
+    );
+  }
 
   function updateRow(id: string, patch: Partial<ClipRow>) {
     const current = rows.find((row) => row.id === id);
@@ -793,6 +834,7 @@ export const DiscoverPage: React.FC<Props> = ({
                         data-testid={`row-from-${idx}`}
                         value={row.fromText}
                         onChange={(e) => updateRow(row.id, { fromText: e.target.value })}
+                        onPaste={(e) => handleSmartPasteIntoRow(row, e)}
                         placeholder="00:00"
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-center font-mono text-xs font-bold text-slate-900 focus:border-violet-500 focus:outline-none"
                       />
@@ -805,6 +847,7 @@ export const DiscoverPage: React.FC<Props> = ({
                         data-testid={`row-to-${idx}`}
                         value={row.toText}
                         onChange={(e) => updateRow(row.id, { toText: e.target.value })}
+                        onPaste={(e) => handleSmartPasteIntoRow(row, e)}
                         placeholder="10:00"
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-center font-mono text-xs font-bold text-slate-900 focus:border-violet-500 focus:outline-none"
                       />
@@ -821,7 +864,8 @@ export const DiscoverPage: React.FC<Props> = ({
                     data-testid={`row-title-${idx}`}
                     value={row.title}
                     onChange={(e) => updateRow(row.id, { title: e.target.value })}
-                    placeholder="سيتم التسمية تلقائياً لو سبته فاضي..."
+                    onPaste={(e) => handleSmartPasteIntoRow(row, e)}
+                    placeholder="العنوان — أو الصق سطر جاهز (01:43:27 - 02:00:10 | العنوان)"
                     className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none"
                   />
                 </div>
@@ -1025,16 +1069,64 @@ export const DiscoverPage: React.FC<Props> = ({
         })}
       </div>
 
-      {/* Add Another Video / Clip Button */}
-      <button
-        type="button"
-        data-testid="add-another-row-btn"
-        onClick={addNewVideoRow}
-        className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/80 py-3.5 text-sm font-bold text-slate-600 transition hover:border-violet-400 hover:bg-violet-50/50 hover:text-violet-700"
-      >
-        <Plus className="h-4 w-4" />
-        إضافة فيديو أو مقطع آخر
-      </button>
+      {/* Add Another Video / Clip + Prominent Bulk Paste Buttons */}
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <button
+          type="button"
+          data-testid="add-another-row-btn"
+          onClick={addNewVideoRow}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/80 py-3.5 text-sm font-bold text-slate-600 transition hover:border-violet-400 hover:bg-violet-50/50 hover:text-violet-700"
+        >
+          <Plus className="h-4 w-4" />
+          إضافة فيديو أو مقطع آخر
+        </button>
+
+        <button
+          type="button"
+          data-testid="toggle-import-bulk-btn"
+          onClick={() => setImportOpen((v) => !v)}
+          className={`flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed py-3.5 text-sm font-bold transition ${
+            importOpen
+              ? "border-violet-500 bg-violet-50 text-violet-700"
+              : "border-violet-200 bg-violet-50/40 text-violet-700 hover:border-violet-400 hover:bg-violet-50"
+          }`}
+        >
+          <Sparkles className="h-4 w-4" />
+          لصق توقيتات وعناوين جاهزة (ChatGPT / Gemini)
+        </button>
+      </div>
+
+      {importOpen && (
+        <div className="space-y-2.5 rounded-2xl border border-violet-200 bg-white p-4 text-right shadow-sm">
+          <p className="text-xs font-semibold text-slate-600">
+            الصق سطر واحد أو قائمة سطور بالشكل التالي، وسيتم تصنيف البداية والنهاية والعنوان تلقائياً:
+          </p>
+          <textarea
+            rows={4}
+            dir="auto"
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+            placeholder={"مثال:\n01:43:27 - 02:00:10 | هل أمر النبي بشرب بول الإبل؟ متصلة بالألمانية تسأل والشيخ يرد\n10:15 - 24:30 | أقوى مكالمة"}
+            className="w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setImportOpen(false)}
+              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              إلغاء
+            </button>
+            <button
+              type="button"
+              onClick={handleImportBulkText}
+              className="rounded-xl bg-violet-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-violet-700"
+            >
+              تحويل لبطاقات
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Clean Bottom Action Bar (Quality + Silence Cut + Single Primary Start CTA) */}
       <section className="grid gap-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-3">
@@ -1080,48 +1172,6 @@ export const DiscoverPage: React.FC<Props> = ({
           </button>
         </div>
       </section>
-
-      {/* Quiet Secondary Option: Paste ready timestamps from ChatGPT / Gemini */}
-      <div className="text-center">
-        <button
-          type="button"
-          data-testid="toggle-import-bulk-btn"
-          onClick={() => setImportOpen((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-violet-700"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          عندك قائمة توقيتات جاهزة من ChatGPT أو Gemini؟ الصقها هنا لتحويلها لبطاقات تلقائياً
-        </button>
-
-        {importOpen && (
-          <div className="mt-3 space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 text-right shadow-sm">
-            <textarea
-              rows={4}
-              dir="auto"
-              value={importText}
-              onChange={(e) => setImportText(e.target.value)}
-              placeholder={"مثال:\n10:15 - 24:30 | أقوى مكالمة\n35:00 - 48:10 | رد مفاجئ"}
-              className="w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-900 focus:border-violet-500 focus:bg-white focus:outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setImportOpen(false)}
-                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={handleImportBulkText}
-                className="rounded-xl bg-slate-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-              >
-                تحويل لبطاقات
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
     </div>
   );
 };

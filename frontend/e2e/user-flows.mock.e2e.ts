@@ -294,3 +294,19 @@ test("MOCKED tab switch: switching to templates or queue and returning preserves
   await expect(page.getByTestId("row-from-0")).toHaveValue("01:15");
   await expect(page.getByTestId("row-to-0")).toHaveValue("05:30");
 });
+
+test("MOCKED smart paste: pasting timestamp + title line into title input auto-fills range and title", async ({ page }) => {
+  await mockApplication(page);
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  const sample = "01:43:27 - 02:00:10 | هل أمر النبي بشرب بول الإبل؟ متصلة بالألمانية تسأل والشيخ يرد";
+  await page.getByTestId("row-title-0").evaluate((el, text) => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, sample);
+
+  await expect(page.getByTestId("row-from-0")).toHaveValue("01:43:27");
+  await expect(page.getByTestId("row-to-0")).toHaveValue("02:00:10");
+  await expect(page.getByTestId("row-title-0")).toHaveValue("هل أمر النبي بشرب بول الإبل؟ متصلة بالألمانية تسأل والشيخ يرد");
+});
