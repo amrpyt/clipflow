@@ -12,6 +12,9 @@ test("local editor restores and saves its draft, rejects malformed imports", asy
   await name.fill("مسودة تجربة المتصفح");
   await page.getByRole("button", { name: "الكليبس" }).click();
   await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await expect(name).toHaveValue("مسودة تجربة المتصفح");
+  await page.reload();
+  await page.getByRole("button", { name: "شكل الفيديو" }).click();
   await expect(page.getByText("توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟")).toBeVisible();
   await page.getByRole("button", { name: "استعادة" }).click();
   await expect(name).toHaveValue("مسودة تجربة المتصفح");

@@ -51,7 +51,8 @@ type Tab = "discover" | "templates" | "queue";
 
 export default function App() {
   const [sources, setSources] = useState<FrameSource[]>([]);
-  const [sourceId, setSourceId] = useState("");
+  const [studio, setStudio] = useState<{ sourceId: string; key: number } | null>(null);
+  const editorDirty = useRef(false);
   const [tab, setTab] = useState<Tab>("discover");
   const [compositions, setCompositions] = useState<CompositionDocument[]>([]);
   const [bindings, setBindings] = useState<ChannelBinding[]>([]);
@@ -350,7 +351,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => {
-                  if (item.id === "templates" && tab !== "templates") setSourceId("");
+                  if (item.id === "templates") setStudio(current => current ?? { sourceId: "", key: 0 });
                   setTab(item.id);
                 }}
                 className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium transition ${
@@ -573,7 +574,8 @@ export default function App() {
             onRefreshBindings={() => api.listBindings().then(setBindings).catch(() => {})}
             onSources={setSources}
             onEditFrame={(id) => {
-              setSourceId(id);
+              if (editorDirty.current && !window.confirm("في تعديلات مش محفوظة. نحتفظ بمسودة ونفتح المقطع؟")) return;
+              setStudio(current => ({ sourceId: id, key: (current?.key ?? 0) + 1 }));
               setTab("templates");
             }}
             onJobsQueued={() => {
@@ -583,8 +585,12 @@ export default function App() {
             }}
           />
         </div>
-        {tab === "templates" && (
-          <TemplateStudioPage sources={sources} sourceId={sourceId} compositions={compositions} assets={assets} onNotify={notify} onRefresh={loadAll} />
+        {studio && (
+          <div hidden={tab !== "templates"}>
+            <TemplateStudioPage key={studio.key} active={tab === "templates"} dirtyRef={editorDirty}
+              sources={sources} sourceId={studio.sourceId} compositions={compositions}
+              assets={assets} onNotify={notify} onRefresh={loadAll} />
+          </div>
         )}
         {tab === "queue" && (
           <QueuePage

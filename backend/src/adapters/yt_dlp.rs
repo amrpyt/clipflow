@@ -90,6 +90,8 @@ impl MediaSourcePort for YtDlpAdapter {
         let url = url.trim().to_string();
         let cookies = cookies_file.map(str::to_string);
 
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _guard = CancelOnDrop(Some(cancel.clone()));
         tokio::task::spawn_blocking(move || {
             let eff_cookies = effective_cookies(cookies.as_deref());
             // Attempt sequence: (cookies_opt, player_client_opt)
@@ -125,9 +127,13 @@ impl MediaSourcePort for YtDlpAdapter {
                     cmd.args(["--cookies", c]);
                 }
                 cmd.arg(&url);
-                let out = cmd
-                    .bounded_output(90)
-                    .map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
+                let out = process::output(
+                    &mut cmd,
+                    Duration::from_secs(90),
+                    Some(&cancel),
+                    64 * 1024 * 1024,
+                )
+                .map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
                 if (out.status.success() || out.stdout.contains(&b'{'))
                     && let Ok(meta) = parse_yt_metadata(&url, &out.stdout)
                 {
@@ -231,26 +237,33 @@ impl MediaSourcePort for YtDlpAdapter {
     async fn extract_frame_png(&self, source_url_or_path: &str, at_sec: f64) -> AppResult<Vec<u8>> {
         let ffmpeg = self.ffmpeg()?.to_path_buf();
         let src = source_url_or_path.to_string();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _guard = CancelOnDrop(Some(cancel.clone()));
         tokio::task::spawn_blocking(move || {
-            let out = bg_command(&ffmpeg)
-                .args([
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-ss",
-                    &format!("{at_sec:.6}"),
-                    "-i",
-                    &src,
-                    "-frames:v",
-                    "1",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "png",
-                    "-",
-                ])
-                .bounded_output(60)
-                .map_err(|e| DomainError::Tool(format!("ffmpeg frame extract failed: {e}")))?;
+            let mut cmd = bg_command(&ffmpeg);
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                &format!("{at_sec:.6}"),
+                "-i",
+                &src,
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "-",
+            ]);
+            let out = process::output(
+                &mut cmd,
+                Duration::from_secs(60),
+                Some(&cancel),
+                64 * 1024 * 1024,
+            )
+            .map_err(|e| DomainError::Tool(format!("ffmpeg frame extract failed: {e}")))?;
             if !out.status.success() || out.stdout.is_empty() {
                 let err = String::from_utf8_lossy(&out.stderr);
                 return Err(DomainError::Tool(format!(
@@ -1178,9 +1191,11 @@ mod hls_mux_tests {
 
 #[test]
 fn preview_stream_prefers_clear_bounded_mp4() {
-    let formats = [144, 360, 720, 1080].map(|h| serde_json::json!({
-        "height":h,"ext":"mp4","protocol":"https","vcodec":"avc1","url":h.to_string()
-    }));
+    let formats = [144, 360, 720, 1080].map(|h| {
+        serde_json::json!({
+            "height":h,"ext":"mp4","protocol":"https","vcodec":"avc1","url":h.to_string()
+        })
+    });
     assert_eq!(
         pick_preview_stream_url(&serde_json::json!({"formats":formats})).as_deref(),
         Some("720")

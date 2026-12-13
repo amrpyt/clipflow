@@ -31,6 +31,9 @@ test("unsaved editor draft survives tab navigation; isolated local job renders, 
   await name.fill("مسودة اختبار التصفح الآمن");
   await page.getByRole("button", { name: "الكليبس" }).click();
   await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");
+  await page.reload();
+  await page.getByRole("button", { name: "شكل الفيديو" }).click();
   await expect(page.getByText("توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟")).toBeVisible();
   await page.getByRole("button", { name: "استعادة" }).click();
   await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");

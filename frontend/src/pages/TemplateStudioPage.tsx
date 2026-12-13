@@ -27,6 +27,8 @@ function midpoint(source?: FrameSource) {
 }
 
 interface Props {
+  active: boolean;
+  dirtyRef: React.MutableRefObject<boolean>;
   sources: FrameSource[];
   sourceId: string;
   compositions: CompositionDocument[];
@@ -37,6 +39,8 @@ interface Props {
 
 export const TemplateStudioPage: React.FC<Props> = ({
   compositions,
+  active,
+  dirtyRef,
   sources,
   sourceId,
   assets,
@@ -124,8 +128,11 @@ export const TemplateStudioPage: React.FC<Props> = ({
     };
   }, []);
 
+  useEffect(() => { dirtyRef.current = state.dirty; }, [dirtyRef, state.dirty]);
+
   // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+S — using e.code so they work on Arabic keyboard layouts too!)
   useEffect(() => {
+    if (!active) return;
     function onKeyDown(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") {
         e.preventDefault();
@@ -184,7 +191,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [state.doc.layers, state.selectedLayerId]);
+  }, [active, state.doc, state.selectedLayerId]);
 
   const selectedLayer =
     state.doc.layers.find((l) => l.id === state.selectedLayerId) ?? null;
@@ -260,7 +267,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
   const [picked, setPicked] = useState(initialSource?.id ?? sources[0]?.id ?? "");
   const selectedSource = sources.find(s => s.id === picked);
   const [manualUrl, setManualUrl] = useState("");
-  const sourceUrl = selectedSource?.url ?? manualUrl.trim();
+  const sourceUrl = picked ? selectedSource?.url ?? "" : manualUrl.trim();
   const [time, setTime] = useState(() => midpoint(selectedSource));
   const second = Number(time);
   const validTime = time.trim() !== "" && Number.isFinite(second) &&
@@ -283,6 +290,16 @@ export const TemplateStudioPage: React.FC<Props> = ({
     setError(null);
     invalidatePreview();
   }
+
+  useEffect(() => {
+    resetFrame();
+    if (picked && !selectedSource) {
+      setPicked("");
+      setManualUrl("");
+      setTime("0");
+      setError("المقطع السابق اتشال أو توقيته اتغيّر. اختار مصدر المعاينة من جديد.");
+    }
+  }, [picked, selectedSource?.url, selectedSource?.start, selectedSource?.end]);
 
   async function requestStill(raw: boolean) {
     if (sourceUrl && !validTime) {
@@ -347,10 +364,22 @@ export const TemplateStudioPage: React.FC<Props> = ({
     URL.revokeObjectURL(url);
   }
 
+  function canReplaceNewDraft() {
+    if (state.doc.templateId && state.dirty) saveEditorDraft(state.doc);
+    const unsaved = (!state.doc.templateId && state.dirty) || loadEditorDraft("");
+    if (!unsaved) return true;
+    if (!window.confirm("هتفقد مسودة القالب الجديد. لو محتاجها ارجع واحفظها الأول. نكمل؟")) return false;
+    pendingDraftRef.current = null;
+    clearEditorDraft("new");
+    setRestorableDraft(null);
+    return true;
+  }
+
   async function handleImportJson(file: File) {
     if (savingRef.current) return;
     try {
       const parsed = validateImportedComposition(JSON.parse(await file.text()));
+      if (!canReplaceNewDraft()) return;
       invalidatePreview();
       rememberEditorSelection("");
       dispatch({ type: "LOAD_DOC", doc: { ...parsed, templateId: "", revisionId: "" }, dirty: true });
@@ -389,7 +418,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
         }}
         onNewComposition={() => {
           if (savingRef.current) return;
-          if (state.dirty && !window.confirm("نحتفظ بمسودة ونبدأ قالب جديد؟")) return;
+          if (!canReplaceNewDraft()) return;
           if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
           didInitRef.current = true;
           rememberEditorSelection("");
@@ -409,7 +438,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
           });
         }}
         onDuplicateComposition={() => {
-          if (savingRef.current) return;
+          if (savingRef.current || !canReplaceNewDraft()) return;
           if (pendingDraftRef.current) saveEditorDraft(pendingDraftRef.current);
           didInitRef.current = true;
           rememberEditorSelection("");

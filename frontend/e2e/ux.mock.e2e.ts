@@ -137,3 +137,30 @@ test("batch cards collapse without losing values and use selected template",asyn
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("opacity-input")).toBeVisible();
 });
+
+test("return preserves manual source and keyboard saves latest edit",async ({page})=>{
+  const backend=await mockApplication(page);
+  await page.goto("/");
+  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByLabel("رابط فيديو المعاينة").fill(url);
+  await page.getByLabel("وقت اللقطة بالثواني").fill("3.125");
+  await page.getByRole("button",{name:/المهام والنشر/}).click();
+  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  expect(await page.getByLabel("رابط فيديو المعاينة").inputValue()).toBe(url);
+  await expect(page.getByLabel("وقت اللقطة بالثواني")).toHaveValue("3.125");
+  await page.getByTestId("template-name-input").fill("آخر اسم");
+  await page.keyboard.press("Control+s");
+  await expect.poll(()=>backend.compositions[0]?.name,{timeout:2000}).toBe("آخر اسم");
+});
+
+test("unsaved new template cannot silently be replaced",async ({page})=>{
+  await mockApplication(page);
+  await page.goto("/");
+  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("template-name-input").fill("مسودة مهمة");
+  let message="";
+  page.once("dialog", async dialog=>{ message=dialog.message(); await dialog.dismiss(); });
+  await page.getByTestId("quick-new-template-btn").click();
+  expect(message).toContain("فقد");
+  await expect(page.getByTestId("template-name-input")).toHaveValue("مسودة مهمة");
+});
