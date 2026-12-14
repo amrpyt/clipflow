@@ -22,6 +22,7 @@ interface Props {
   config: HookIntroConfig;
   videoTitle: string;
   videoUrl?: string;
+  localFilePath?: string;
   clipStartSec: number;
   clipEndSec: number;
   segments: TranscriptSegment[];
@@ -35,8 +36,9 @@ export function createDefaultHookIntro(): HookIntroConfig {
     moments: [],
     badgeText: "تشاهدون في هذه الحلقة 🔥",
     badgePosition: "topRight",
-    visualFilter: "cinematicContrast",
-    transition: "whiteFlash",
+    visualFilter: "monochrome",
+    transition: "glitch",
+    openingImpact: true,
     silence: { ...SILENCE_PRESET_CONFIGS.off },
   };
 }
@@ -50,6 +52,7 @@ export const HookIntroPanel: React.FC<Props> = ({
   config,
   videoTitle,
   videoUrl,
+  localFilePath,
   clipStartSec,
   clipEndSec,
   segments,
@@ -60,6 +63,8 @@ export const HookIntroPanel: React.FC<Props> = ({
   const [parsing, setParsing] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [previewMomentIndex, setPreviewMomentIndex] = useState<number | null>(null);
+  const [fullPreview, setFullPreview] = useState<string | null>(null);
+  const [rendered, setRendered] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<"native" | "youtube">("native");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -84,9 +89,20 @@ export const HookIntroPanel: React.FC<Props> = ({
       ? "fast"
       : "auto";
   const previewMoment = previewMomentIndex === null ? null : config.moments[previewMomentIndex] ?? null;
-  const nativePreviewSrc = previewMoment && videoUrl
-    ? buildHookClipPreviewApiUrl(videoUrl, previewMoment.startSec, previewMoment.endSec)
+  const source = localFilePath ? `local:${localFilePath}` : videoUrl;
+  const first = config.moments[0];
+  const fullSrc = first && source
+    ? buildHookClipPreviewApiUrl(source, first.startSec, first.endSec, { config, mainStart: rangeStart, fullHook: true })
     : null;
+  const tooLong = config.moments.length > 32 ||
+    config.moments.reduce((sum, m) => sum + m.endSec - m.startSec, 0) > 300;
+  const editedSrc = previewMoment && source
+    ? buildHookClipPreviewApiUrl(source, previewMoment.startSec, previewMoment.endSec, { config, mainStart: rangeStart })
+    : null;
+  const rawPreviewSrc = previewMoment && source
+    ? buildHookClipPreviewApiUrl(source, previewMoment.startSec, previewMoment.endSec)
+    : null;
+  const nativePreviewSrc = rendered ?? rawPreviewSrc;
   const youtubePreviewSrc = previewMoment && videoUrl
     ? buildYouTubeHookPreviewUrl(videoUrl, previewMoment.startSec, previewMoment.endSec)
     : null;
@@ -94,7 +110,9 @@ export const HookIntroPanel: React.FC<Props> = ({
     ? buildYouTubeWatchAtUrl(videoUrl, previewMoment.startSec)
     : null;
 
-  function openPreview(idx: number) {
+  function openPreview(idx: number, src: string | null = null) {
+    setFullPreview(null);
+    setRendered(src);
     setPreviewMomentIndex(idx);
     setPreviewMode("native");
     setPreviewLoading(true);
@@ -301,6 +319,41 @@ export const HookIntroPanel: React.FC<Props> = ({
             </div>
           </div>
 
+          {fullSrc && (
+            <section className="space-y-2 rounded-xl border border-accent-200 bg-white p-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" data-testid="full-hook-preview"
+                  className="inline-flex items-center gap-2 rounded-lg bg-accent-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-60"
+                  disabled={tooLong}
+                  onClick={() => {
+                    setPreviewMomentIndex(null);
+                    setPreviewError(null);
+                    setPreviewLoading(fullPreview !== fullSrc);
+                    setFullPreview(fullPreview === fullSrc ? null : fullSrc);
+                  }}>
+                  <Play className="h-4 w-4" />
+                  {fullPreview === fullSrc ? "إغلاق المعاينة" : "معاينة الهوك كاملًا بالصوت"}
+                </button>
+                <span className="text-xs text-text-secondary" role="status">
+                  {tooLong ? "حد المعاينة ٣٢ لقطة وخمس دقائق إجمالًا"
+                    : fullPreview === fullSrc && previewLoading ? "جاري تجهيز الهوك فقط…"
+                    : "كل اللقطات بترتيبها الزمني ثم أول ثانيتين من المقطع بدون القالب"}
+                </span>
+              </div>
+              {fullPreview === fullSrc && !tooLong && (
+                <video key={fullSrc} src={fullSrc} autoPlay controls playsInline
+                  aria-label="معاينة الهوك كاملًا بالصوت"
+                  className="max-h-96 w-full rounded-lg bg-slate-950"
+                  onLoadedData={() => setPreviewLoading(false)}
+                  onError={() => {
+                    setPreviewLoading(false);
+                    setFullPreview(null);
+                    onNotify("تعذّر تجهيز الهوك كاملًا. تحقق من المصدر وأوقات اللقطات ثم أعد المحاولة.");
+                  }} />
+              )}
+            </section>
+          )}
+
           {/* Active Hook Moments List */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -352,7 +405,7 @@ export const HookIntroPanel: React.FC<Props> = ({
                         <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600">
                           {durSec.toFixed(1)} ث
                         </span>
-                        {videoUrl && parseYouTubeVideoId(videoUrl) && (
+                        {(localFilePath || (videoUrl && parseYouTubeVideoId(videoUrl))) && (
                           <button
                             type="button"
                             data-testid={`hook-preview-${idx}`}
@@ -483,18 +536,20 @@ export const HookIntroPanel: React.FC<Props> = ({
                       type="button"
                       data-testid="hook-preview-mode-native"
                       onClick={() => {
+                        setRendered(null);
                         setPreviewMode("native");
-                        setPreviewLoading(true);
+                        setPreviewLoading(previewMode !== "native" || !!rendered);
                         setPreviewError(null);
                       }}
                       className={`rounded-md px-2 py-1 transition ${
-                        previewMode === "native" ? "bg-accent-600 text-white" : "text-slate-600 hover:text-slate-900"
+                        previewMode === "native" && !rendered ? "bg-accent-600 text-white" : "text-slate-600 hover:text-slate-900"
                       }`}
                     >
-                      فيديو مباشر (بالصوت)
+                      الأصل بالصوت
                     </button>
                     <button
                       type="button"
+                      hidden={!youtubePreviewSrc}
                       data-testid="hook-preview-mode-youtube"
                       onClick={() => {
                         setPreviewMode("youtube");
@@ -530,6 +585,20 @@ export const HookIntroPanel: React.FC<Props> = ({
                 </div>
               </div>
 
+              {editedSrc && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button type="button" disabled={previewMode === "native" && rendered === editedSrc && !previewError}
+                    onClick={() => openPreview(previewMomentIndex!, editedSrc)}
+                    className="rounded-lg bg-accent-600 px-3 py-2 font-bold text-white disabled:opacity-60">
+                    معاينة التعديلات بالصوت
+                  </button>
+                  <span role="status">
+                    {rendered && rendered !== editedSrc && previewMode === "native"
+                      ? "تغيّرت الإعدادات. اضغط لتحديث المعاينة."
+                      : "لقطة واحدة حتى ٣٠ ثانية ثم بداية المقطع بدون القالب"}
+                  </span>
+                </div>
+              )}
               <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-950">
                 {previewMode === "native" && nativePreviewSrc ? (
                   <>
@@ -547,7 +616,7 @@ export const HookIntroPanel: React.FC<Props> = ({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => openPreview(previewMomentIndex!)}
+                            onClick={() => openPreview(previewMomentIndex!, rendered)}
                             className="rounded-lg bg-accent-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-accent-700"
                           >
                             إعادة المحاولة
@@ -570,6 +639,7 @@ export const HookIntroPanel: React.FC<Props> = ({
                       data-testid="hook-preview-video"
                       src={nativePreviewSrc}
                       controls
+                      loop={!!rendered}
                       autoPlay
                       playsInline
                       onLoadedData={() => {
@@ -578,7 +648,7 @@ export const HookIntroPanel: React.FC<Props> = ({
                       }}
                       onError={() => {
                         setPreviewLoading(false);
-                        setPreviewError("تعذر تجهيز المعاينة المباشرة — جرّب إعادة المحاولة أو افتحها على يوتيوب.");
+                        setPreviewError("تعذر تجهيز المعاينة. تحقق من المصدر وأعد المحاولة.");
                       }}
                       className="h-full w-full object-contain"
                     />
@@ -637,6 +707,7 @@ export const HookIntroPanel: React.FC<Props> = ({
                 onChange={(e) => onChange({ ...config, visualFilter: e.target.value as HookVisualFilter })}
                 className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
               >
+                <option value="monochrome">أبيض وأسود مع عنوان أصفر</option>
                 <option value="cinematicContrast">سينمائي حاد</option>
                 <option value="dramaticNoir">درامي غامق</option>
                 <option value="warmHighlight">دافئ ذهبي</option>
@@ -651,12 +722,20 @@ export const HookIntroPanel: React.FC<Props> = ({
                 onChange={(e) => onChange({ ...config, transition: e.target.value as HookTransition })}
                 className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
               >
+                <option value="glitch">جليتش سريع بين اللقطات وعند النهاية</option>
+                <option value="lightPulse">ومضة ضوئية بين اللقطات وعند النهاية</option>
+                <option value="smoothLeft">انزلاق ناعم لليسار</option>
                 <option value="whiteFlash">فلاش أبيض ⚡</option>
                 <option value="fastDipToBlack">ومضة سوداء سريعة</option>
                 <option value="crossfade">تلاشي ناعم</option>
               </select>
             </label>
 
+            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
+              <input type="checkbox" checked={config.openingImpact ?? false}
+                onChange={(e) => onChange({ ...config, openingImpact: e.target.checked })} />
+              {" "}ضربة صوتية في بداية الهوك
+            </label>
             <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
               قص السكتات داخل الهوك
               <select

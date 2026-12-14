@@ -100,6 +100,9 @@ interface ClipRow {
   analyzing?: boolean;
   meta?: VideoMetadata | null;
   segments?: TranscriptSegment[];
+  transcriptError?: string | null;
+  transcriptOpen?: boolean;
+  fetchingTranscript?: boolean;
   timelineOpen?: boolean;
 }
 
@@ -281,7 +284,7 @@ export const DiscoverPage: React.FC<Props> = ({
       // A pending analysis belongs to the previous URL/source. Reset its disabled
       // state immediately, even if that HTTP response never returns.
       ...(sourceChanged ? {
-        analyzing: false, meta: null, segments: undefined, timelineOpen: false,
+        analyzing: false, meta: null, segments: undefined, transcriptError: null, transcriptOpen: false, fetchingTranscript: false, timelineOpen: false,
         fromText: "", toText: "",
       } : {}),
       ...patch,
@@ -385,9 +388,11 @@ export const DiscoverPage: React.FC<Props> = ({
     updateRow(row.id, { analyzing: true });
     try {
       const res = await api.analyzeVideo(requestUrl).catch(error => {
+        const msg = error instanceof Error ? error.message : "تعذر جلب بيانات الفيديو";
+        if (localizeError(msg).isBotCheck) throw error;
         const videoId = parseYouTubeVideoId(requestUrl);
         if (!videoId) throw error;
-        return {metadata:{url:requestUrl, videoId, durationSec:0, title:"YouTube", channel:"", thumbnailUrl:null, streamUrl:null}, transcript:[]};
+        return {metadata:{url:requestUrl, videoId, durationSec:0, title:"YouTube", channel:"", thumbnailUrl:null, streamUrl:null}, transcript:[], transcriptError: msg};
       });
       if (analysisRequestsRef.current.get(row.id) !== request) return;
       const defaultEnd = res.metadata.durationSec > 0
@@ -399,6 +404,7 @@ export const DiscoverPage: React.FC<Props> = ({
               analyzing: false,
               meta: res.metadata,
               segments: res.transcript,
+              transcriptError: res.transcriptError ?? null,
               timelineOpen: true,
               fromText: current.fromText || fmtClipTime(0),
               toText: current.toText || (defaultEnd ? fmtClipTime(defaultEnd) : ""),
@@ -413,6 +419,30 @@ export const DiscoverPage: React.FC<Props> = ({
       if (analysisRequestsRef.current.get(row.id) === request) {
         analysisRequestsRef.current.delete(row.id);
       }
+    }
+  }
+
+  async function handleRetryTranscript(row: ClipRow) {
+    const requestUrl = row.url.trim();
+    if (!requestUrl) return;
+    updateRow(row.id, { fetchingTranscript: true, transcriptError: null });
+    try {
+      const res = await api.fetchTranscript(requestUrl);
+      const segs = res.segments ?? [];
+      updateRow(row.id, {
+        fetchingTranscript: false,
+        segments: segs,
+        transcriptError: segs.length > 0 ? null : "لا يوجد ترانسكريبت متاح لهذا الفيديو على يوتيوب بعد.",
+        transcriptOpen: segs.length > 0,
+      });
+      if (segs.length > 0) {
+        onNotify(`تم جلب الترانسكريبت بنجاح (${segs.length} جملة) ✓`);
+      }
+    } catch (err) {
+      updateRow(row.id, {
+        fetchingTranscript: false,
+        transcriptError: err instanceof Error ? localizeError(err.message).friendly : "تعذر جلب الترانسكريبت من يوتيوب",
+      });
     }
   }
 
@@ -1059,6 +1089,67 @@ export const DiscoverPage: React.FC<Props> = ({
                     />
                   )}
 
+                  {/* Transcript Status & Scrollable Viewer / Retry */}
+                  {(row.segments?.length ?? 0) > 0 ? (
+                    <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-emerald-800">
+                          ✓ تم جلب الترانسكريبت ({row.segments!.length} جملة)
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`toggle-transcript-${idx}`}
+                          onClick={() => updateRow(row.id, { transcriptOpen: !row.transcriptOpen })}
+                          className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50"
+                        >
+                          {row.transcriptOpen ? "إخفاء النص" : "عرض نص الترانسكريبت"}
+                        </button>
+                      </div>
+                      {row.transcriptOpen && (
+                        <div className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-emerald-100 bg-white p-2 text-xs">
+                          {row.segments!.slice(0, 300).map((seg, si) => (
+                            <button
+                              key={si}
+                              type="button"
+                              onClick={() => updateRow(row.id, { mode: "range", fromText: fmtClipTime(seg.startSec) })}
+                              title="اضغط لتحديد هذا التوقيت كبداية للمقطع"
+                              className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 text-right hover:bg-violet-50"
+                            >
+                              <span dir="ltr" className="shrink-0 font-mono text-[10px] font-bold text-violet-600">
+                                {fmtTime(seg.startSec)}
+                              </span>
+                              <span className="text-slate-700">{seg.text}</span>
+                            </button>
+                          ))}
+                          {row.segments!.length > 300 && (
+                            <p className="pt-1 text-center text-[10px] text-slate-400">
+                              يظهر أول 300 جملة في المعاينة (النسخ وChatGPT وSRT يشملون الترانسكريبت بالكامل).
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
+                      <span>
+                        {row.meta?.isLive || (row.meta?.durationSec ?? 0) <= 1
+                          ? "هذا البث ما زال مباشراً أو لم تكتمل معالجته على يوتيوب بعد — لذلك المدة والترانسكريبت غير جاهزين حالياً."
+                          : row.transcriptError
+                            ? localizeError(row.transcriptError).friendly
+                            : "لا يوجد ترانسكريبت متاح لهذا الفيديو من يوتيوب حالياً."}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={row.fetchingTranscript}
+                        onClick={() => handleRetryTranscript(row)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        {row.fetchingTranscript && <Loader2 className="h-3 w-3 animate-spin" />}
+                        إعادة محاولة جلب الترانسكريبت
+                      </button>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-2">
                     <AiLaunchButtons
                       compact
@@ -1120,6 +1211,7 @@ export const DiscoverPage: React.FC<Props> = ({
                 config={row.hookIntro}
                 videoTitle={row.title || row.meta?.title || row.localFileName || `مقطع #${idx + 1}`}
                 videoUrl={row.sourceKind === "youtube" ? row.url : undefined}
+                localFilePath={row.sourceKind === "local" ? row.localFilePath : undefined}
                 clipStartSec={row.mode === "range" ? (parsedFrom ?? 0) : 0}
                 clipEndSec={parsedTo ?? row.meta?.durationSec ?? 0}
                 segments={row.segments ?? []}

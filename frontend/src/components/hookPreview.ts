@@ -1,3 +1,5 @@
+import type { HookIntroConfig } from "../types";
+
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 
 export function parseYouTubeVideoId(rawUrl: string): string | null {
@@ -65,9 +67,10 @@ export function buildHookClipPreviewApiUrl(
   videoUrl: string,
   startSec: number,
   endSec: number,
+  edit?: { config: HookIntroConfig; mainStart: number; fullHook?: boolean },
 ): string | null {
-  const id = parseYouTubeVideoId(videoUrl);
-  if (!id || !Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) {
+  const supported = videoUrl.startsWith("local:") ? videoUrl.length > 6 : parseYouTubeVideoId(videoUrl);
+  if (!supported || !Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) {
     return null;
   }
   const query = new URLSearchParams({
@@ -75,5 +78,12 @@ export function buildHookClipPreviewApiUrl(
     startSec: startSec.toFixed(2),
     endSec: Math.min(endSec, startSec + 30).toFixed(2),
   });
+  if (edit) {
+    const moments = edit.fullHook
+      ? edit.config.moments.map(({ startSec, endSec }) => ({ startSec, endSec }))
+      : [];
+    query.set("effects", JSON.stringify({ ...edit.config, moments }));
+    query.set("mainStart", String(edit.mainStart));
+  }
   return `/api/videos/hook-preview?${query.toString()}`;
 }

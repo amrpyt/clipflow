@@ -331,9 +331,44 @@ pub fn render_hook_intro_and_prepend(
         return Ok(());
     }
 
+    let mut moments: Vec<_> = source_moments
+        .into_iter()
+        .map(|(s, e)| (raw_source, s, e))
+        .collect();
+    moments.sort_by(|a, b| a.1.total_cmp(&b.1));
+    render_hook_sections(ffmpeg, ffprobe, &moments, main_video, cfg, cancel, false)
+}
+
+/// Preview sections have independent source clocks. Seek each one without decoding gaps.
+pub fn render_hook_sections(
+    ffmpeg: &Path,
+    ffprobe: &Path,
+    sections: &[(&Path, f64, f64)],
+    main_video: &Path,
+    cfg: &HookIntroConfig,
+    cancel: &AtomicBool,
+    independent: bool,
+) -> AppResult<()> {
+    if sections.is_empty() {
+        return Err(DomainError::InvalidInput("empty hook preview".into()));
+    }
+    let mut pulse_times = Vec::new();
     let mut valid_moments = Vec::new();
-    let source_has_audio = cfg.silence.enabled && probe_has_audio(ffprobe, raw_source);
-    for (start, end) in source_moments {
+    let source_has_audio = cfg.silence.enabled && probe_has_audio(ffprobe, sections[0].0);
+    for (index, &(raw_source, start, end)) in sections.iter().enumerate() {
+        let input = if independent { index } else { 0 };
+        if matches!(
+            cfg.transition,
+            HookTransition::LightPulse | HookTransition::Glitch
+        ) && !valid_moments.is_empty()
+        {
+            pulse_times.push(
+                valid_moments
+                    .iter()
+                    .map(|(s, e, _): &(f64, f64, usize)| e - s)
+                    .sum::<f64>(),
+            );
+        }
         if cancel.load(Ordering::Relaxed) {
             return Err(DomainError::Tool("Cancelled by user".into()));
         }
@@ -348,18 +383,21 @@ pub fn render_hook_intro_and_prepend(
             let minimum_kept = (duration * 0.5).clamp(0.2, 0.8);
             if kept_duration < minimum_kept {
                 // Never erase a whole hook because its audio is quiet or the detector over-matched.
-                valid_moments.push((start, end));
+                valid_moments.push((start, end, input));
             } else {
                 valid_moments.extend(
-                    kept.into_iter()
-                        .map(|(kept_start, kept_end)| (start + kept_start, start + kept_end)),
+                    kept.into_iter().map(|(kept_start, kept_end)| {
+                        (start + kept_start, start + kept_end, input)
+                    }),
                 );
             }
         } else {
-            valid_moments.push((start, end));
+            valid_moments.push((start, end, input));
         }
     }
-    valid_moments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if !independent {
+        valid_moments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
     if valid_moments.is_empty() {
         return Ok(());
     }
@@ -376,17 +414,22 @@ pub fn render_hook_intro_and_prepend(
 
     let hook_mp4 = tmp_dir.join("hook_intro.mp4");
     let ass_path = tmp_dir.join("hook_badge.ass");
-    let total_hook_dur: f64 = valid_moments.iter().map(|(s, e)| e - s).sum();
+    let total_hook_dur: f64 = valid_moments.iter().map(|(s, e, _)| e - s).sum();
 
     let mut filters = Vec::new();
     let mut concat_inputs = String::new();
-    for (i, (s, e)) in valid_moments.iter().enumerate() {
+    // Seek once so previewing a late moment does not decode the entire recording.
+    let seek = valid_moments[0].0;
+    let main_input = if independent { sections.len() } else { 1 };
+    for (i, &(s, e, input)) in valid_moments.iter().enumerate() {
+        let seek = if independent { sections[input].1 } else { seek };
+        let (s, e) = (s - seek, e - seek);
         filters.push(format!(
-            "[0:v]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS,fps={fps},scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black[hv{i}]"
+            "[{input}:v]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS,fps={fps},scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black[hv{i}]"
         ));
         if has_audio {
             filters.push(format!(
-                "[0:a]atrim=start={s:.3}:end={e:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[ha{i}]"
+                "[{input}:a]atrim=start={s:.3}:end={e:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[ha{i}]"
             ));
             concat_inputs.push_str(&format!("[hv{i}][ha{i}]"));
         } else {
@@ -407,43 +450,93 @@ pub fn render_hook_intro_and_prepend(
         v_cur = "[h_v1]".to_string();
     }
 
+    if cfg.transition == HookTransition::Glitch {
+        // Tear horizontal bands for a few frames at each editorial cut, never at silence trims.
+        pulse_times.push(total_hook_dur - 0.075);
+        let windows = pulse_times
+            .drain(..)
+            .map(|t| format!("between(t,{:.3},{:.3})", t - 0.085, t + 0.065))
+            .collect::<Vec<_>>()
+            .join("+");
+        let shift = "W*0.055*sin(13*floor(Y*18/H)+7*N)*gt(sin(29*floor(Y*18/H)+N),0.32)";
+        filters.push(format!("{v_cur}geq=lum='lum(clip(X+{shift},0,W-1),Y)+12*eq(mod(Y,4),0)':cb='cb(clip(X+{shift},0,W-1),Y)':cr='cr(clip(X+{shift},0,W-1),Y)':enable='{windows}'[glitch]"));
+        v_cur = "[glitch]".into();
+    }
+    for (i, time) in pulse_times.iter().enumerate() {
+        filters.push(format!(
+            "{v_cur}eq=brightness='0.46*max(0,1-abs(t-{time:.3})/0.13)':eval=frame[pulse{i}]"
+        ));
+        v_cur = format!("[pulse{i}]");
+    }
     if !cfg.badge_text.trim().is_empty() {
-        let ass_content =
+        let mut ass_content =
             build_hook_badge_ass(&cfg.badge_text, cfg.badge_position, cw, ch, total_hook_dur);
+        if cfg.visual_filter == crate::domain::hook_intro::HookVisualFilter::Monochrome {
+            ass_content = ass_content.replace(
+                "&H00FFFFFF,&H000000FF,&H207C3AED",
+                "&H0030E8FF,&H000000FF,&H20000000",
+            );
+        }
         std::fs::write(&ass_path, ass_content)?;
         let esc = escape_ass_path(&ass_path);
         filters.push(format!("{v_cur}ass='{esc}'[h_v2]"));
         v_cur = "[h_v2]".to_string();
     }
 
-    // Apply end-of-hook transition (White Flash / Dip to Black / Crossfade fade-out)
-    let trans_start = (total_hook_dur - 0.25).max(0.0);
-    match cfg.transition {
-        HookTransition::WhiteFlash => {
-            filters.push(format!(
-                "{v_cur}fade=t=out:st={trans_start:.3}:d=0.25:color=white[h_vout]"
-            ));
-        }
-        HookTransition::FastDipToBlack | HookTransition::Crossfade => {
-            filters.push(format!(
-                "{v_cur}fade=t=out:st={trans_start:.3}:d=0.25:color=black[h_vout]"
-            ));
-        }
+    // Hold the opening frame during the blend to preserve all speech and stream-copy the main clip.
+    let (transition, duration) = match cfg.transition {
+        HookTransition::WhiteFlash => ("fadewhite", 0.25),
+        HookTransition::FastDipToBlack => ("fadeblack", 0.25),
+        HookTransition::Crossfade => ("fade", 0.32),
+        HookTransition::SmoothLeft => ("smoothleft", 0.32),
+        HookTransition::Glitch => ("fade", 0.085),
+        HookTransition::LightPulse => ("fadewhite", 0.18),
+    };
+    let offset = (total_hook_dur - duration).max(0.0);
+    filters.push(format!("{v_cur}fps={fps},setsar=1,format=yuv444p[left]"));
+    filters.push(format!("[{main_input}:v]trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1,fps={fps},scale={cw}:{ch},setsar=1,format=yuv444p[right]"));
+    filters.push(format!("[left][right]xfade=transition={transition}:duration={duration}:offset={offset:.3},trim=duration={total_hook_dur:.3},format=yuv420p[h_final]"));
+
+    let mut audio = "[h_a0]";
+    if has_audio && cfg.opening_impact {
+        filters.push("aevalsrc='(0.27*sin(2*PI*(68*t+6*(1-exp(-30*t))))+0.11*sin(2*PI*146*t))*exp(-13*t)+0.085*sin(2*PI*(410*t+43*(1-exp(-34*t))))*exp(-24*t)':s=48000:d=0.55[hit]".into());
+        filters.push("anoisesrc=color=white:amplitude=0.31:duration=0.24:sample_rate=48000:seed=73,highpass=f=900,lowpass=f=6800,afade=t=in:d=0.004,afade=t=out:st=0.012:d=0.22:curve=qua,volume=volume=0.15:enable=between(t\\,0.043\\,0.071)[air]".into());
+        filters.push("[h_a0][hit][air]amix=inputs=3:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[mix]".into());
+        audio = "[mix]";
     }
-    filters.push("[h_vout]format=yuv420p[h_final]".into());
 
     let script_path = tmp_dir.join("hook.ffscript");
     std::fs::write(&script_path, filters.join(";\n"))?;
 
     let mut cmd = bg_command(ffmpeg);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(raw_source)
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if independent {
+        for &(path, start, end) in sections {
+            cmd.args([
+                "-threads",
+                "1",
+                "-ss",
+                &format!("{start:.6}"),
+                "-t",
+                &format!("{:.6}", end - start),
+                "-i",
+            ])
+            .arg(path);
+        }
+    } else {
+        cmd.arg("-ss")
+            .arg(format!("{seek:.6}"))
+            .arg("-i")
+            .arg(sections[0].0);
+    }
+    cmd.arg("-i")
+        .arg(main_video)
         .arg("-filter_complex_script")
         .arg(&script_path)
         .args(["-map", "[h_final]"]);
     if has_audio {
         cmd.args([
-            "-map", "[h_a0]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-map", audio, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
         ]);
     }
     cmd.args([
@@ -570,6 +663,76 @@ pub fn render_hook_intro_and_prepend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires FFmpeg and FFprobe"]
+    fn renders_hook_effects() {
+        use crate::domain::hook_intro::{HookMoment, HookVisualFilter};
+        let ffmpeg = std::path::Path::new("ffmpeg");
+        let probe = std::path::Path::new("ffprobe");
+        let temp = tempfile::tempdir().unwrap();
+        let raw = temp.path().join("source.mp4");
+        let main = temp.path().join("main.mp4");
+        assert!(
+            bg_command(ffmpeg)
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=320x180:r=30:d=2",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=d=2:r=48000",
+                    "-ac",
+                    "2",
+                    "-c:v",
+                    "libx264"
+                ])
+                .arg(&raw)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for transition in [
+            HookTransition::Glitch,
+            HookTransition::LightPulse,
+            HookTransition::SmoothLeft,
+            HookTransition::Crossfade,
+            HookTransition::WhiteFlash,
+            HookTransition::FastDipToBlack,
+        ] {
+            std::fs::copy(&raw, &main).unwrap();
+            let cfg = HookIntroConfig {
+                enabled: true,
+                opening_impact: true,
+                transition,
+                visual_filter: HookVisualFilter::Monochrome,
+                moments: [0.1, 1.1]
+                    .map(|start_sec| HookMoment {
+                        start_sec,
+                        end_sec: start_sec + 0.8,
+                        label: String::new(),
+                    })
+                    .to_vec(),
+                ..Default::default()
+            };
+            render_hook_intro_and_prepend(
+                ffmpeg,
+                probe,
+                &raw,
+                0.0,
+                &main,
+                &cfg,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!((probe_duration_sec(probe, &main) - 3.6).abs() < 0.2);
+            assert!(probe_has_audio(probe, &main));
+        }
+    }
 
     fn test_silence_config() -> SilenceConfig {
         SilenceConfig {

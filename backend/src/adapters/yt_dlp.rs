@@ -110,12 +110,7 @@ impl MediaSourcePort for YtDlpAdapter {
             let mut last_err = String::new();
             for (c_opt, client_opt) in attempts {
                 let mut cmd = bg_command(&bin);
-                cmd.args([
-                    "-J",
-                    "--no-playlist",
-                    "--no-warnings",
-                    "--ignore-no-formats-error",
-                ]);
+                cmd.args(["-J", "--no-playlist", "--no-warnings"]);
                 apply_js_runtime(&mut cmd);
                 if let Some(client) = client_opt {
                     cmd.args([
@@ -134,12 +129,14 @@ impl MediaSourcePort for YtDlpAdapter {
                     64 * 1024 * 1024,
                 )
                 .map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 if (out.status.success() || out.stdout.contains(&b'{'))
                     && let Ok(meta) = parse_yt_metadata(&url, &out.stdout)
+                    && (meta.duration_sec > 0.0 || meta.is_live)
                 {
                     return Ok(meta);
                 }
-                last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                last_err = stderr;
                 if !is_bot_or_format_error(&last_err) {
                     break;
                 }
@@ -186,7 +183,7 @@ impl MediaSourcePort for YtDlpAdapter {
                     "--write-subs",
                     "--write-auto-subs",
                     "--sub-langs",
-                    "ar,ar-orig,en,en-orig",
+                    "ar.*,ar,en.*,en",
                     "--sub-format",
                     "json3/vtt/best",
                     "-o",

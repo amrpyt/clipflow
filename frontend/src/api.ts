@@ -99,7 +99,7 @@ export const api = {
       method: "POST", body: JSON.stringify({url}),
     }),
   analyzeVideo: (url: string) =>
-    request<{ metadata: VideoMetadata; transcript: TranscriptSegment[] }>("/api/videos/analyze", {
+    request<{ metadata: VideoMetadata; transcript: TranscriptSegment[]; transcriptError?: string | null }>("/api/videos/analyze", {
       method: "POST",
       body: JSON.stringify({ url }),
     }),

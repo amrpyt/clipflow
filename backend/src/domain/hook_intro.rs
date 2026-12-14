@@ -44,6 +44,7 @@ impl CornerPosition {
 pub enum HookVisualFilter {
     #[default]
     CinematicContrast,
+    Monochrome,
     DramaticNoir,
     WarmHighlight,
     None,
@@ -56,6 +57,7 @@ impl HookVisualFilter {
             Self::CinematicContrast => {
                 Some("eq=contrast=1.18:saturation=1.22:brightness=-0.03,vignette=PI/5")
             }
+            Self::Monochrome => Some("hue=s=0,eq=contrast=1.13:brightness=-0.015"),
             Self::DramaticNoir => {
                 Some("hue=s=0.35,eq=contrast=1.28:brightness=-0.04,vignette=PI/4")
             }
@@ -74,6 +76,9 @@ pub enum HookTransition {
     WhiteFlash,
     FastDipToBlack,
     Crossfade,
+    Glitch,
+    LightPulse,
+    SmoothLeft,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,6 +96,8 @@ pub struct HookIntroConfig {
     pub visual_filter: HookVisualFilter,
     #[serde(default)]
     pub transition: HookTransition,
+    #[serde(default)]
+    pub opening_impact: bool,
     #[serde(default = "default_hook_silence")]
     pub silence: SilenceConfig,
 }
@@ -115,6 +122,7 @@ impl Default for HookIntroConfig {
             badge_position: CornerPosition::TopRight,
             visual_filter: HookVisualFilter::CinematicContrast,
             transition: HookTransition::WhiteFlash,
+            opening_impact: false,
             silence: default_hook_silence(),
         }
     }

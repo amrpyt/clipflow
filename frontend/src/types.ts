@@ -208,8 +208,8 @@ export interface HookMoment {
 }
 
 export type CornerPosition = "topRight" | "topLeft" | "bottomRight" | "bottomLeft";
-export type HookVisualFilter = "cinematicContrast" | "dramaticNoir" | "warmHighlight" | "none";
-export type HookTransition = "whiteFlash" | "fastDipToBlack" | "crossfade";
+export type HookVisualFilter = "cinematicContrast" | "monochrome" | "dramaticNoir" | "warmHighlight" | "none";
+export type HookTransition = "whiteFlash" | "fastDipToBlack" | "crossfade" | "glitch" | "lightPulse" | "smoothLeft";
 
 export interface HookIntroConfig {
   enabled: boolean;
@@ -218,6 +218,7 @@ export interface HookIntroConfig {
   badgePosition: CornerPosition;
   visualFilter: HookVisualFilter;
   transition: HookTransition;
+  openingImpact?: boolean;
   silence: SilenceConfig;
 }
 

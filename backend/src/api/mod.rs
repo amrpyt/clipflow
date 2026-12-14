@@ -468,12 +468,37 @@ async fn analyze_video(
     validate_preview_url(&body.url)?;
     let meta = st.pipeline.media.fetch_metadata(&body.url, cookies).await?;
     // Avoid repeated subtitle requests when only partial metadata is available.
-    let transcript = if meta.duration_sec > 0.0 && !meta.is_live {
-        st.pipeline.media.fetch_transcript(&body.url, cookies).await.unwrap_or_default()
+    let (transcript, transcript_error) = if meta.is_live {
+        (
+            Vec::new(),
+            Some(
+                "الفيديو لايف شغّال حالياً — يوتيوب يتيح الترانسكريبت بعد انتهاء البث ومعالجته."
+                    .into(),
+            ),
+        )
+    } else if meta.duration_sec > 0.0 {
+        match st.pipeline.media.fetch_transcript(&body.url, cookies).await {
+            Ok(segs) if !segs.is_empty() => (segs, None),
+            Ok(_) => (
+                Vec::new(),
+                Some("لا يوجد ترانسكريبت متاح لهذا الفيديو على يوتيوب بعد.".into()),
+            ),
+            Err(err) => {
+                tracing::warn!("Transcript fetch failed during analyze_video: {err}");
+                (Vec::new(), Some(err.to_string()))
+            }
+        }
     } else {
-        Vec::new()
+        (
+            Vec::new(),
+            Some("تعذر قراءة مدة الفيديو الكاملة — جرب إعادة محاولة جلب الترانسكريبت.".into()),
+        )
     };
-    Ok(Json(json!({ "metadata": meta, "transcript": transcript })))
+    Ok(Json(json!({
+        "metadata": meta,
+        "transcript": transcript,
+        "transcriptError": transcript_error
+    })))
 }
 
 async fn fetch_transcript(
@@ -595,17 +620,28 @@ async fn suggest_hooks(Json(body): Json<SuggestHooksBody>) -> Json<Value> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HookPreviewQuery {
+    effects: Option<String>,
+    main_start: Option<f64>,
     url: String,
     start_sec: f64,
     end_sec: f64,
 }
 
-/// Fast native range-only MP4 preview for a single hook moment (max 30s, never downloads full video).
+/// Preview an isolated moment or a complete hook with a short main-video lead-in.
 async fn preview_hook_clip(
     State(st): State<AppState>,
     Query(q): Query<HookPreviewQuery>,
 ) -> Result<Response, DomainError> {
-    validate_preview_url(&q.url)?;
+    let local = q.url.strip_prefix("local:").map(PathBuf::from);
+    if let Some(path) = &local {
+        if !preview_files().lock().unwrap().contains(path) {
+            return Err(DomainError::InvalidInput(
+                "select the local video first".into(),
+            ));
+        }
+    } else {
+        validate_preview_url(&q.url)?;
+    }
     if !q.start_sec.is_finite()
         || !q.end_sec.is_finite()
         || q.start_sec < 0.0
@@ -615,8 +651,35 @@ async fn preview_hook_clip(
             "invalid hook preview range".into(),
         ));
     }
-    let duration = (q.end_sec - q.start_sec).min(30.0);
-    let end_sec = q.start_sec + duration;
+    let effects = q
+        .effects
+        .as_deref()
+        .map(serde_json::from_str::<crate::domain::hook_intro::HookIntroConfig>)
+        .transpose()
+        .map_err(|_| DomainError::InvalidInput("invalid hook effects".into()))?;
+    let main_start = q.main_start.unwrap_or(q.start_sec);
+    if !main_start.is_finite() || main_start < 0.0 {
+        return Err(DomainError::InvalidInput("invalid clip start".into()));
+    }
+    let mut ranges: Vec<_> = effects
+        .iter()
+        .flat_map(|cfg| &cfg.moments)
+        .map(|m| (m.start_sec, m.end_sec))
+        .collect();
+    if ranges.len() > 32
+        || ranges
+            .iter()
+            .any(|&(s, e)| !s.is_finite() || !e.is_finite() || s < 0.0 || e - s <= 0.4)
+        || ranges.iter().map(|(s, e)| e - s).sum::<f64>() > 300.0
+    {
+        return Err(DomainError::InvalidInput(
+            "invalid hook preview moments".into(),
+        ));
+    }
+    if ranges.is_empty() {
+        ranges.push((q.start_sec, q.end_sec.min(q.start_sec + 30.0)));
+    }
+    ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
     let cookies_file = st
         .pipeline
         .store
@@ -626,26 +689,58 @@ async fn preview_hook_clip(
 
     let work = crate::adapters::workspace::managed_tempdir(".tmp-hook-prev-")?;
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let acq = st
-        .pipeline
-        .media
-        .download_section(
-            crate::ports::media_source::SectionDownloadRequest {
-                url: q.url.trim().to_string(),
-                start_sec: q.start_sec,
-                end_sec,
-                quality: QualityPreset::Mp4480,
-                output_dir: work.path().to_path_buf(),
-                cookies_file,
-            },
-            cancel,
-            Box::new(|_, _| {}),
-        )
-        .await?;
-
-    let rel_start = ((acq.requested_start_us - acq.media_origin_us).max(0) as f64) / 1_000_000.0;
     let out_mp4 = work.path().join("preview.mp4");
-    let raw_path = acq.file_path.clone();
+    let section =
+        async |start: f64, end: f64, dir: PathBuf| -> Result<(PathBuf, f64), DomainError> {
+            if let Some(path) = &local {
+                return Ok((path.clone(), start));
+            }
+            std::fs::create_dir_all(&dir)?;
+            let media = st
+                .pipeline
+                .media
+                .download_section(
+                    crate::ports::media_source::SectionDownloadRequest {
+                        url: q.url.trim().to_string(),
+                        start_sec: start,
+                        end_sec: end,
+                        quality: QualityPreset::Mp4480,
+                        output_dir: dir,
+                        cookies_file: cookies_file.clone(),
+                    },
+                    cancel.clone(),
+                    Box::new(|_, _| {}),
+                )
+                .await?;
+            Ok((
+                media.file_path,
+                (media.requested_start_us - media.media_origin_us).max(0) as f64 / 1e6,
+            ))
+        };
+    let mut sections = Vec::new();
+    for (i, &(s, e)) in ranges.iter().enumerate() {
+        let (path, start) = section(s, e, work.path().join(format!("moment-{i}"))).await?;
+        sections.push((path, start, start + (e - s)));
+    }
+    let (main_path, seek, length) = if effects.is_none() {
+        (
+            sections[0].0.clone(),
+            sections[0].1,
+            ranges[0].1 - ranges[0].0,
+        )
+    } else if let Some(i) = ranges
+        .iter()
+        .position(|&(s, e)| s <= main_start && e >= main_start + 2.0)
+    {
+        (
+            sections[i].0.clone(),
+            sections[i].1 + (main_start - ranges[i].0),
+            2.0,
+        )
+    } else {
+        let (path, start) = section(main_start, main_start + 2.0, work.path().join("main")).await?;
+        (path, start, 2.0)
+    };
     let out_clone = out_mp4.clone();
     let ffmpeg = crate::adapters::tool_locator::find_tool("ffmpeg")
         .ok_or_else(|| DomainError::Tool("ffmpeg not found".into()))?;
@@ -659,13 +754,15 @@ async fn preview_hook_clip(
                 "-loglevel",
                 "error",
                 "-ss",
-                &format!("{rel_start:.3}"),
+                &format!("{seek:.3}"),
                 "-i",
             ])
-            .arg(&raw_path)
+            .arg(&main_path)
             .args([
                 "-t",
-                &format!("{duration:.3}"),
+                &format!("{length:.3}"),
+                "-vf",
+                "scale=-2:min(480\\,ih)",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -689,6 +786,18 @@ async fn preview_hook_clip(
             return Err(DomainError::Tool(format!(
                 "hook preview encode failed: {err}"
             )));
+        }
+        if let Some(mut cfg) = effects {
+            let ffprobe = crate::adapters::tool_locator::find_tool("ffprobe")
+                .ok_or_else(|| DomainError::Tool("ffprobe not found".into()))?;
+            cfg.enabled = true;
+            let inputs: Vec<_> = sections
+                .iter()
+                .map(|(path, s, e)| (path.as_path(), *s, *e))
+                .collect();
+            crate::adapters::hook_compiler::render_hook_sections(
+                &ffmpeg, &ffprobe, &inputs, &out_clone, &cfg, &cancel, true,
+            )?;
         }
         Ok::<(), DomainError>(())
     })
@@ -1176,14 +1285,6 @@ async fn pick_local_video(State(st): State<AppState>) -> Result<Json<Value>, Dom
     let Some(path) = picked else {
         return Ok(Json(json!({ "cancelled": true })));
     };
-    inspect_local_path(&st, path).await
-}
-
-async fn inspect_local_video(
-    State(st): State<AppState>,
-    Json(body): Json<InspectLocalBody>,
-) -> Result<Json<Value>, DomainError> {
-    let path = PathBuf::from(body.file_path.trim());
     let mut result = inspect_local_path(&st, path.clone()).await?;
     if result.0["durationSec"].as_f64().unwrap_or_default() > 0.0
         && mime_guess::from_path(&path).first_or_octet_stream().type_() == "video"
@@ -1220,6 +1321,21 @@ async fn local_preview(
         .map(Body::new))
 }
 
+async fn inspect_local_video(
+    State(st): State<AppState>,
+    Json(body): Json<InspectLocalBody>,
+) -> Result<Json<Value>, DomainError> {
+    let path = PathBuf::from(body.file_path.trim());
+    inspect_local_path(&st, path).await
+}
+
+// Only videos already inspected through the local file workflow may be previewed.
+fn preview_files() -> &'static std::sync::Mutex<std::collections::VecDeque<PathBuf>> {
+    static FILES: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<PathBuf>>> =
+        std::sync::OnceLock::new();
+    FILES.get_or_init(Default::default)
+}
+
 async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>, DomainError> {
     if !path.is_file() {
         return Err(DomainError::NotFound(format!(
@@ -1233,6 +1349,12 @@ async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>,
         .unwrap_or("video.mp4")
         .to_string();
     let duration_sec = st.pipeline.media.probe_duration(&path).await.unwrap_or(0.0);
+    if duration_sec > 0.0 {
+        let mut files = preview_files().lock().unwrap();
+        files.retain(|file| file != &path);
+        files.push_front(path.clone());
+        files.truncate(128);
+    }
     let peaks = st
         .pipeline
         .compositor
