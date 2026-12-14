@@ -9,3 +9,8 @@ Pre-release UX build verified. Isolated local smoke passed with caption white pi
 Release v2.4.0 — backend/Cargo.toml, Cargo.lock and version-aware security test. Verified locked Windows build, 99 Rust tests (two threads), 36 unit tests, 23 mocked browser flows and isolated local render. Manual unsigned distribution with SHA-256. No publishing to YouTube.
 Complete — v2.4.0 published as the latest public GitHub release from 7ccd72d. Both asset digests verified. The public Windows download matched the tested binary byte-for-byte by SHA-256. Merged branch deleted and temporary QA outputs removed. Prior untracked hardening materials preserved.
 Remaining — none for this release. Future verification command — gh release view v2.4.0 -R amrpyt/clipflow
+
+Signed updates — goal: one manual bootstrap release and one-command future publication. Keep private key outside Git, protected by the publisher Windows account. Preserve independent GitHub digest and signature verification, health check, rollback and portable data.
+Changes — backend updater test. Remaining — pin public key, secure signing script, release build, validate signature and publish v2.4.1.
+Next command — cargo test --locked published_binary_matches_pinned_key
+Windows publisher key created under current-user DPAPI outside the repository. Public key pinned in backend/release-public-key.hex. Added scripts/release.mjs, README and version 2.4.1. Mocked Chrome suite 23 passed. Next command — node scripts/release.mjs 2.4.1 staging/v241-notes.md

@@ -1,5 +1,4 @@
 fn main() {
-    println!("cargo:rerun-if-env-changed=CLIPFLOW_RELEASE_PUBLIC_KEY_HEX");
     println!("cargo:rerun-if-changed=../frontend/dist");
     println!("cargo:rerun-if-changed=assets/clipflow.ico");
     #[cfg(windows)]

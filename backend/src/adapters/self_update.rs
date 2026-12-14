@@ -72,8 +72,7 @@ fn verify_release_signature(
 }
 
 fn trusted_release_key() -> AppResult<[u8; 32]> {
-    let key = option_env!("CLIPFLOW_RELEASE_PUBLIC_KEY_HEX").ok_or_else(||
-        DomainError::InvalidInput("Automatic installation disabled: no trusted release signing key configured at build time".into()))?;
+    let key = include_str!("../../release-public-key.hex").trim();
     crate::adapters::release_integrity::parse_sha256_digest(&format!("sha256:{key}"))
         .map_err(|_| DomainError::InvalidInput("invalid configured release signing key".into()))
 }
@@ -728,6 +727,25 @@ mod tests {
     use futures_util::{StreamExt, stream};
     use sha2::Digest;
     use std::{io, sync::Arc};
+
+    #[test]
+    fn published_binary_matches_pinned_key() {
+        let key = trusted_release_key().unwrap();
+        let Some(dir) = std::env::var_os("CLIPFLOW_VERIFY_RELEASE_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let bytes = std::fs::read(dir.join("ClipFlow.exe")).unwrap();
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let sig = std::fs::read(dir.join("ClipFlow.exe.sig")).unwrap();
+        let url = format!(
+            "https://github.com/amrpyt/clipflow/releases/download/v{APP_VERSION}/ClipFlow.exe"
+        );
+        verify_release_signature(&key, APP_VERSION, &url, &digest, &sig).unwrap();
+        let mut changed = digest;
+        changed[0] ^= 1;
+        assert!(verify_release_signature(&key, APP_VERSION, &url, &changed, &sig).is_err());
+    }
 
     #[test]
     fn publisher_signature_binds_version_url_digest_and_key() {

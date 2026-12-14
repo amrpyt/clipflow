@@ -37,3 +37,19 @@ cd ../backend
 # $env:CLIPFLOW_GOOGLE_CLIENT_SECRET = "..."
 cargo build --release
 ```
+
+## Signed Windows updates
+
+Install v2.4.1 manually once if you use v2.4.0 or earlier. Close ClipFlow after jobs finish and replace ClipFlow.exe from the official GitHub release. Later releases can be installed from the update button. The app verifies the GitHub digest and the publisher signature before installation. This signature is specific to ClipFlow updates and is independent of Windows Authenticode.
+
+### Publisher only
+
+From a clean, trusted main branch on the publisher Windows account with GitHub CLI access, Node, Bun, Rust, Chrome and the test tools in `staging/tools`, run the following command with the next version number.
+
+```powershell
+node scripts/release.mjs 2.4.2
+```
+
+The command builds, signs, tests, pushes main and the tag, then publishes and checks the GitHub assets. Supply a Markdown notes file as the second argument to replace generated notes. If publication fails after a tag is pushed, inspect the GitHub draft and use the exact verified files in `staging/release-vX.Y.Z`. Never replace an already published version.
+
+The public key lives in `backend/release-public-key.hex`. The private key is protected with Windows DPAPI for the current user outside the repository. Keep the original Windows profile and machine backed up. Losing access to this key requires another manual installation to establish a new key. Never send or commit the private key.
