@@ -168,3 +168,20 @@ pub fn bg_command(program: &std::path::Path) -> std::process::Command {
     }
     cmd
 }
+
+/// Strip Windows extended verbatim prefixes (`\\?\D:\...` -> `D:\...`,
+/// `\\?\UNC\server\share\...` -> `\\server\share\...`) before passing paths to FFmpeg/ffprobe
+/// or writing them into FFmpeg concat/filter manifests.
+pub fn ffmpeg_friendly_path(path: &std::path::Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}

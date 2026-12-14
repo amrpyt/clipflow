@@ -187,7 +187,8 @@ pub fn parse_fps_fraction(raw: &str) -> Option<RationalFps> {
 
 /// Build an FFmpeg `concat` demuxer manifest using `inpoint`/`outpoint` for O(1) constant-RAM audio cutting.
 pub fn build_concat_audio_manifest(input_video: &Path, segs: &[KeptSegment]) -> String {
-    let escaped = input_video
+    let normalized = crate::adapters::tool_locator::ffmpeg_friendly_path(input_video);
+    let escaped = normalized
         .to_string_lossy()
         .replace('\\', "/")
         .replace('\'', "'\\''");
@@ -558,38 +559,14 @@ impl VideoCompositorPort for FfmpegCompositor {
                 .unwrap_or(0.0);
 
             // Extract uncompressed PCM WAV before audio concat ONLY when the video has audio.
-            let audio_manifest = if has_audio && !doc.audio_policy.mute
+            let audio_manifest = if has_audio
+                && !doc.audio_policy.mute
                 && let Some(segs) = effective_kept.as_deref()
                 && !segs.is_empty()
             {
                 let max_end_sec = segs.iter().map(|s| s.end_sec).fold(0.0f64, f64::max);
                 let wav_path = work.path().join("audio.wav");
-                let mut wav_cmd = bg_command(&ffmpeg);
-                wav_cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"]).arg(&req.input_video);
-                if max_end_sec > 0.5 {
-                    wav_cmd.args(["-t", &format!("{:.3}", max_end_sec + 1.0)]);
-                }
-                wav_cmd.args([
-                        "-vn",
-                        "-af",
-                        "aresample=async=1:first_pts=0",
-                        "-ac",
-                        "2",
-                        "-ar",
-                        "48000",
-                        "-c:a",
-                        "pcm_s16le",
-                    ])
-                    .arg(&wav_path);
-                let wav_ok = process::output(&mut wav_cmd, Duration::from_secs(3600), Some(&cancel), 1024 * 1024)
-                    .map(|s| s.status.success()).unwrap_or(false);
-                if cancel.load(Ordering::Relaxed) {
-                    let _ = std::fs::remove_file(&wav_path);
-                    return Err(DomainError::Tool("Cancelled by user".into()));
-                }
-                if !wav_ok || !wav_path.is_file() {
-                    return Err(DomainError::Tool("PCM extraction failed; refusing inaccurate compressed audio cuts".into()));
-                }
+                extract_pcm_wav(&ffmpeg, &req.input_video, &wav_path, max_end_sec, &cancel)?;
                 let p = work.path().join("audio.txt");
                 std::fs::write(&p, build_concat_audio_manifest(&wav_path, segs))?;
                 Some(p)
@@ -728,5 +705,156 @@ impl VideoCompositorPort for FfmpegCompositor {
         })
         .await
         .map_err(|e| DomainError::Tool(format!("waveform task join error: {e}")))?
+    }
+}
+
+/// Extract uncompressed 48kHz stereo PCM WAV for frame-accurate silence cuts.
+///
+/// Hardened against the common real-world Windows/YouTube failure modes:
+/// - Strips Windows `\\?\` verbatim prefixes via `ffmpeg_friendly_path`
+/// - Tolerates minor corrupted AAC packets (`-err_detect ignore_err`)
+/// - Explicitly selects `-map 0:a:0` and enables `-rf64 auto` for >4GB long streams
+/// - Retries without `first_pts=0` if an unusual stream rejects it
+/// - Surfaces the actual FFmpeg stderr/OS error instead of hiding it
+pub(crate) fn extract_pcm_wav(
+    ffmpeg: &Path,
+    input_video: &Path,
+    wav_path: &Path,
+    max_end_sec: f64,
+    cancel: &AtomicBool,
+) -> AppResult<()> {
+    let input_arg = crate::adapters::tool_locator::ffmpeg_friendly_path(input_video);
+    let output_arg = crate::adapters::tool_locator::ffmpeg_friendly_path(wav_path);
+    let filters = ["aresample=async=1:first_pts=0", "aresample=async=1"];
+    let mut last_diag = String::new();
+
+    for af in filters {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(wav_path);
+            return Err(DomainError::Tool("Cancelled by user".into()));
+        }
+        let mut wav_cmd = bg_command(ffmpeg);
+        wav_cmd
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-err_detect",
+                "ignore_err",
+                "-i",
+            ])
+            .arg(&input_arg);
+        if max_end_sec > 0.5 {
+            wav_cmd.args(["-t", &format!("{:.3}", max_end_sec + 1.0)]);
+        }
+        wav_cmd
+            .args([
+                "-vn",
+                "-map",
+                "0:a:0",
+                "-af",
+                af,
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "-c:a",
+                "pcm_s16le",
+                "-rf64",
+                "auto",
+            ])
+            .arg(&output_arg);
+
+        match process::output(
+            &mut wav_cmd,
+            Duration::from_secs(3600),
+            Some(cancel),
+            1024 * 1024,
+        ) {
+            Ok(out) if out.status.success() => {
+                let len = std::fs::metadata(wav_path).map(|m| m.len()).unwrap_or(0);
+                if len > 44 {
+                    return Ok(());
+                }
+                last_diag = format!("output WAV was empty ({len} bytes)");
+            }
+            Ok(out) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(wav_path);
+                    return Err(DomainError::Tool("Cancelled by user".into()));
+                }
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let code = out
+                    .status
+                    .code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "terminated".into());
+                last_diag = if stderr.is_empty() {
+                    format!("ffmpeg exited with status {code}")
+                } else {
+                    format!("ffmpeg status {code}: {stderr}")
+                };
+            }
+            Err(err) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(wav_path);
+                    return Err(DomainError::Tool("Cancelled by user".into()));
+                }
+                last_diag = format!("process error: {err}");
+            }
+        }
+        let _ = std::fs::remove_file(wav_path);
+        tracing::warn!("PCM WAV extraction attempt ({af}) failed: {last_diag}");
+    }
+
+    Err(DomainError::Tool(format!(
+        "PCM extraction failed ({last_diag}); refusing inaccurate compressed audio cuts"
+    )))
+}
+
+#[cfg(test)]
+mod pcm_extraction_tests {
+    use super::*;
+
+    #[test]
+    fn concat_audio_manifest_strips_windows_verbatim_prefix() {
+        let manifest = build_concat_audio_manifest(
+            Path::new(r"\\?\C:\Users\Amr\Downloads\ClipFlow\audio.wav"),
+            &[KeptSegment {
+                start_sec: 1.0,
+                end_sec: 3.5,
+            }],
+        );
+        assert!(
+            manifest.contains("file 'C:/Users/Amr/Downloads/ClipFlow/audio.wav'"),
+            "unexpected manifest: {manifest}"
+        );
+        assert!(
+            !manifest.contains("//?/"),
+            "verbatim prefix leaked into concat manifest: {manifest}"
+        );
+    }
+
+    #[test]
+    fn extract_pcm_wav_surfaces_real_diagnostic_on_missing_input() {
+        let Some(ffmpeg) = crate::adapters::tool_locator::find_tool("ffmpeg") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let err = extract_pcm_wav(
+            &ffmpeg,
+            &dir.path().join("does-not-exist.mp4"),
+            &dir.path().join("audio.wav"),
+            5.0,
+            &cancel,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("PCM extraction failed (") && err.contains("ffmpeg"),
+            "expected real ffmpeg diagnostic in error, got: {err}"
+        );
     }
 }

@@ -797,23 +797,7 @@ async fn try_parallel_hls_download(
     }
 }
 
-/// Strip Windows extended verbatim prefixes (`\\?\D:\...` -> `D:\...`,
-/// `\\?\UNC\server\share\...` -> `\\server\share\...`) before passing paths to FFmpeg.
-/// FFmpeg's HLS demuxer splits input URLs on `?` in `ff_make_absolute_url`, which turns
-/// `\\?\D:\...\video.m3u8` + `seg_00000.ts` into `\\seg_00000.ts` and breaks every HLS mux.
-pub(crate) fn ffmpeg_friendly_path(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{unc}"));
-    }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return PathBuf::from(rest);
-        }
-    }
-    path.to_path_buf()
-}
+use crate::adapters::tool_locator::ffmpeg_friendly_path;
 
 /// Build the local HLS remux command. FFmpeg already uses the source PTS in
 /// MPEG-TS/fMP4 segments to align separate audio and video renditions. Applying
