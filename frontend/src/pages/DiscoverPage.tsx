@@ -26,7 +26,8 @@ import {
 } from "../components/AutoPublishPanel";
 import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { HookIntroPanel, createDefaultHookIntro } from "../components/HookIntroPanel";
-import { Timeline, peaksFromTranscript } from "../editor/Timeline";
+import { MediaTimeline } from "../editor/MediaTimeline";
+import { parseYouTubeVideoId } from "../components/hookPreview";
 import { SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
 import {
   fmtTime,
@@ -83,6 +84,7 @@ interface ClipRow {
   localFileName: string;
   localDurationSec: number;
   localPeaks: number[];
+  localPreviewId?: string;
   pickingLocal?: boolean;
   folded?: boolean;
   mode: "range" | "full";
@@ -160,7 +162,7 @@ export const DiscoverPage: React.FC<Props> = ({
       if (row.sourceKind !== "youtube" || !row.url.trim()) return [];
       const start = row.mode === "full" ? 0 : parseTimeInput(row.fromText);
       const end = row.mode === "full" ? row.meta?.durationSec : parseTimeInput(row.toText);
-      if (start == null || start < 0 || end === null || (end !== undefined && !validateClipRange(start, end, row.meta?.durationSec ?? null))) return [];
+      if (start == null || start < 0 || end === null || (end !== undefined && !validateClipRange(start, end, row.meta?.durationSec || null))) return [];
       return [{ id: row.id, title: row.title || row.meta?.title || "مقطع " + (i + 1),
         url: row.url.trim(), start, end, templateId: row.templateId }];
     }));
@@ -249,6 +251,7 @@ export const DiscoverPage: React.FC<Props> = ({
         localFileName: base.localFileName,
         localDurationSec: base.localDurationSec,
         localPeaks: base.localPeaks,
+        localPreviewId: base.localPreviewId,
         templateSource: base.templateSource,
         mode: "range",
         fromText: item.fromText,
@@ -308,6 +311,7 @@ export const DiscoverPage: React.FC<Props> = ({
         localFileName: source.localFileName,
         localDurationSec: source.localDurationSec,
         localPeaks: source.localPeaks,
+        localPreviewId: source.localPreviewId,
         timelineOpen: source.sourceKind === "local" && source.localDurationSec > 0,
         meta: source.meta ?? null,
         segments: source.segments,
@@ -319,7 +323,7 @@ export const DiscoverPage: React.FC<Props> = ({
     onNotify("تم فتح خانة جديدة بنفس الفيديو — اكتب التوقيت الجديد بس!");
   }
 
-  async function handlePickLocalFile(rowId: string) {
+  async function handlePickLocalFile(rowId: string, previous?: ClipRow) {
     setError(null);
     updateRow(rowId, { pickingLocal: true });
     try {
@@ -329,6 +333,9 @@ export const DiscoverPage: React.FC<Props> = ({
         return;
       }
       const dur = info.durationSec ?? 0;
+      const start = parseTimeInput(previous?.fromText ?? "");
+      const end = parseTimeInput(previous?.toText ?? "");
+      const keep = previous?.mode === "range" && start != null && end != null && validateClipRange(start, end, dur);
       updateRow(rowId, {
         pickingLocal: false,
         sourceKind: "local",
@@ -336,9 +343,10 @@ export const DiscoverPage: React.FC<Props> = ({
         localFileName: info.fileName ?? "video.mp4",
         localDurationSec: dur,
         localPeaks: info.peaks ?? [],
-        mode: "full",
-        fromText: fmtClipTime(0),
-        toText: dur > 0 ? fmtClipTime(dur) : "",
+        localPreviewId: info.previewId,
+        mode: keep ? "range" : "full",
+        fromText: keep ? previous.fromText : fmtClipTime(0),
+        toText: keep ? previous.toText : dur > 0 ? fmtClipTime(dur) : "",
         timelineOpen: dur > 0,
       });
       onNotify(`تم اختيار "${info.fileName}" واستخراج التايم لاين الصوتي!`);
@@ -376,10 +384,14 @@ export const DiscoverPage: React.FC<Props> = ({
     setError(null);
     updateRow(row.id, { analyzing: true });
     try {
-      const res = await api.analyzeVideo(requestUrl);
+      const res = await api.analyzeVideo(requestUrl).catch(error => {
+        const videoId = parseYouTubeVideoId(requestUrl);
+        if (!videoId) throw error;
+        return {metadata:{url:requestUrl, videoId, durationSec:0, title:"YouTube", channel:"", thumbnailUrl:null, streamUrl:null}, transcript:[]};
+      });
       if (analysisRequestsRef.current.get(row.id) !== request) return;
       const defaultEnd = res.metadata.durationSec > 0
-        ? Math.min(res.metadata.durationSec, 120) : 60;
+        ? Math.min(res.metadata.durationSec, 120) : 0;
       setRows((prev) => prev.map((current) =>
         current.id === row.id && isCurrentAnalysis(requestUrl, current.url, current.sourceKind)
           ? {
@@ -389,7 +401,7 @@ export const DiscoverPage: React.FC<Props> = ({
               segments: res.transcript,
               timelineOpen: true,
               fromText: current.fromText || fmtClipTime(0),
-              toText: current.toText || fmtClipTime(defaultEnd),
+              toText: current.toText || (defaultEnd ? fmtClipTime(defaultEnd) : ""),
             }
           : current,
       ));
@@ -525,7 +537,7 @@ export const DiscoverPage: React.FC<Props> = ({
           );
           return;
         } else if (s === null || e === null
-          || !validateClipRange(s, e, isLocal ? r.localDurationSec : r.meta?.durationSec ?? null)) {
+          || !validateClipRange(s, e, isLocal ? r.localDurationSec : r.meta?.durationSec || null)) {
           setError(`راجع التوقيت في «مقطع #${i + 1}» — اكتب البداية والنهاية بشكل صحيح (مثال: 01:00 إلى 05:30).`);
           return;
         } else {
@@ -978,11 +990,13 @@ export const DiscoverPage: React.FC<Props> = ({
               {/* Real FFmpeg Audio Waveform Timeline for Local Video */}
               {row.sourceKind === "local" && row.timelineOpen && row.localDurationSec > 0 && (
                 <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5">
-                  <Timeline
+                  <MediaTimeline
                     durationSec={row.localDurationSec}
                     startSec={parsedFrom ?? 0}
                     endSec={parsedTo ?? row.localDurationSec}
-                    peaks={row.localPeaks.length > 0 ? row.localPeaks : [0.25, 0.5, 0.3, 0.6]}
+                    key={row.localFilePath}
+                    previewId={row.localPreviewId}
+                    peaks={row.localPeaks}
                     onChangeRange={(s, e) =>
                       updateRow(row.id, {
                         mode: "range",
@@ -1009,7 +1023,7 @@ export const DiscoverPage: React.FC<Props> = ({
                       <div className="min-w-0">
                         <p className="truncate text-xs font-bold text-slate-900">{row.meta.title}</p>
                         <p className="text-[11px] text-slate-500">
-                          {row.meta.channel} • المدة {fmtTime(row.meta.durationSec)}
+                          {row.meta.channel} • المدة {row.meta.durationSec ? fmtClipTime(row.meta.durationSec) : "—"}
                         </p>
                       </div>
                     </div>
@@ -1022,12 +1036,19 @@ export const DiscoverPage: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  {row.meta.durationSec > 0 && (
-                    <Timeline
+                  {row.meta && (
+                    <MediaTimeline
                       durationSec={row.meta.durationSec}
                       startSec={parsedFrom ?? 0}
                       endSec={parsedTo ?? Math.min(row.meta.durationSec, 120)}
-                      peaks={peaksFromTranscript(row.segments ?? [], row.meta.durationSec, 120)}
+                      key={row.url}
+                      url={row.url.trim()}
+                      live={row.meta.isLive}
+                      onPick={() => handlePickLocalFile(row.id, row)}
+                      onDuration={(durationSec, isLive) => updateRow(row.id, {
+                        meta: {...row.meta!, durationSec, isLive},
+                        toText: row.toText || fmtClipTime(Math.min(durationSec, (parsedFrom ?? 0)+120)),
+                      })}
                       onChangeRange={(s, e) =>
                         updateRow(row.id, {
                           mode: "range",
@@ -1085,7 +1106,7 @@ export const DiscoverPage: React.FC<Props> = ({
                     {row.hookIntro.enabled && " · مقدمة"}
                     {row.autoPublish.enabled && " · نشر تلقائي"}
                   </span>
-                  {row.mode === "range" && (parsedFrom == null || parsedTo == null || !validateClipRange(parsedFrom, parsedTo, row.meta?.durationSec ?? null)) ?
+                  {row.mode === "range" && (parsedFrom == null || parsedTo == null || !validateClipRange(parsedFrom, parsedTo, row.meta?.durationSec || null)) ?
                     <span className="text-rose-700">حدّد بداية ونهاية صحيحة للمعاينة</span> :
                     <button type="button" data-testid={`edit-frame-${idx}`} onClick={() => onEditFrame(row.id)}
                       className="rounded-lg border border-violet-200 bg-white px-3 py-2 font-bold text-violet-800 hover:bg-violet-100">

@@ -967,7 +967,7 @@ fn parse_yt_metadata(url: &str, bytes: &[u8]) -> AppResult<VideoMetadata> {
         .or_else(|| v["uploader"].as_str())
         .unwrap_or("")
         .to_string();
-    let duration_sec = v["duration"].as_f64().unwrap_or(0.0).max(1.0);
+    let duration_sec = v["duration"].as_f64().unwrap_or_default().max(0.0);
     let thumbnail_url = v["thumbnail"].as_str().map(str::to_string);
     let stream_url = pick_preview_stream_url(&v);
     Ok(VideoMetadata {
@@ -976,9 +976,56 @@ fn parse_yt_metadata(url: &str, bytes: &[u8]) -> AppResult<VideoMetadata> {
         title,
         channel,
         duration_sec,
+        is_live: v["is_live"] == true || v["live_status"] == "is_live",
         thumbnail_url,
         stream_url,
     })
+}
+
+pub async fn timeline_audio(url: String, cookies: String) -> AppResult<tempfile::NamedTempFile> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(Some(cancel.clone()));
+    tokio::task::spawn_blocking(move || {
+        let bin =
+            find_tool("yt-dlp").ok_or_else(|| DomainError::Tool("yt-dlp unavailable".into()))?;
+        let mut cmd = bg_command(&bin);
+        cmd.args([
+            "--ignore-config",
+            "--no-playlist",
+            "--no-progress",
+            "--no-cache-dir",
+            "--socket-timeout",
+            "15",
+            "--retries",
+            "1",
+            "--max-filesize",
+            "192M",
+            "--match-filter",
+            "!is_live",
+            "-f",
+            "worstaudio",
+            "-o",
+            "-",
+        ]);
+        apply_js_runtime(&mut cmd);
+        if let Some(c) = effective_cookies(Some(&cookies)) {
+            cmd.args(["--cookies", &c]);
+        }
+        cmd.arg("--").arg(url);
+        let out = process::capture(
+            &mut cmd,
+            Duration::from_secs(300),
+            Some(&cancel),
+            192 * 1024 * 1024,
+            None,
+        )?;
+        if !out.status.success() || out.stdout.as_file().metadata()?.len() == 0 {
+            return Err(DomainError::Tool("Timeline audio unavailable".into()));
+        }
+        Ok(out.stdout)
+    })
+    .await
+    .map_err(|_| DomainError::Tool("Audio task failed".into()))?
 }
 
 fn pick_preview_stream_url(v: &serde_json::Value) -> Option<String> {
@@ -1199,5 +1246,18 @@ fn preview_stream_prefers_clear_bounded_mp4() {
     assert_eq!(
         pick_preview_stream_url(&serde_json::json!({"formats":formats})).as_deref(),
         Some("720")
+    );
+}
+
+#[test]
+fn timeline_metadata_never_fabricates_one_second() {
+    let parse = |s: &str| {
+        parse_yt_metadata("https://www.youtube.com/watch?v=WWhZHBF8hJw", s.as_bytes()).unwrap()
+    };
+    assert_eq!(parse(r#"{"duration":0.75}"#).duration_sec, 0.75);
+    assert_eq!(parse(r#"{"duration":null}"#).duration_sec, 0.0);
+    assert_eq!(
+        parse(r#"{"live_status":"was_live","duration":11759}"#).duration_sec,
+        11759.0
     );
 }

@@ -54,6 +54,7 @@ export interface BootstrapState {
 }
 
 export interface LocalVideoInfo {
+  previewId?: string;
   cancelled: boolean;
   filePath?: string;
   fileName?: string;
@@ -93,6 +94,10 @@ export const api = {
       { method: "POST" },
     ),
 
+  waveform: (url: string) =>
+    request<{durationSec: number; peaks: number[]}>("/api/videos/waveform", {
+      method: "POST", body: JSON.stringify({url}),
+    }),
   analyzeVideo: (url: string) =>
     request<{ metadata: VideoMetadata; transcript: TranscriptSegment[] }>("/api/videos/analyze", {
       method: "POST",

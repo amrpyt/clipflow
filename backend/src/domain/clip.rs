@@ -70,6 +70,8 @@ pub struct VideoMetadata {
     pub title: String,
     pub channel: String,
     pub duration_sec: f64,
+    #[serde(default)]
+    pub is_live: bool,
     pub thumbnail_url: Option<String>,
     pub stream_url: Option<String>,
 }

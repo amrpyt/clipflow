@@ -1,5 +1,5 @@
 import React, { useMemo, useRef } from "react";
-import { fmtClipTime, fmtTime, type TranscriptSegment } from "../types";
+import { fmtClipTime, fmtTime } from "../types";
 import { clamp } from "./geometry";
 
 export interface SilenceSpan {
@@ -7,32 +7,13 @@ export interface SilenceSpan {
   endSec: number;
 }
 
-/** Build approximate speech-activity peaks from transcript segments when raw audio isn't downloaded yet. */
-export function peaksFromTranscript(
-  segments: TranscriptSegment[],
-  durationSec: number,
-  bins = 120,
-): number[] {
-  const dur = Math.max(1, durationSec);
-  const out = new Array<number>(bins).fill(0.12);
-  for (const seg of segments) {
-    const a = Math.floor((clamp(seg.startSec / dur, 0, 1)) * (bins - 1));
-    const b = Math.ceil((clamp(seg.endSec / dur, 0, 1)) * (bins - 1));
-    const energy = clamp(0.45 + (seg.text.trim().length / 70) * 0.55, 0.35, 1.0);
-    for (let i = a; i <= b && i < bins; i++) {
-      // Deterministic subtle variation so waveform reads naturally
-      const jitter = 0.85 + ((i * 37) % 15) / 100;
-      out[i] = Math.max(out[i], clamp(energy * jitter, 0.15, 1.0));
-    }
-  }
-  return out;
-}
-
 interface Props {
   durationSec: number;
   startSec: number;
   endSec: number;
   peaks: number[];
+  position: number;
+  onSeek: (sec: number) => void;
   silenceSpans?: SilenceSpan[];
   onChangeRange: (startSec: number, endSec: number) => void;
 }
@@ -41,7 +22,7 @@ export const Timeline: React.FC<Props> = ({
   durationSec,
   startSec,
   endSec,
-  peaks,
+  peaks, position, onSeek,
   silenceSpans = [],
   onChangeRange,
 }) => {
@@ -49,7 +30,7 @@ export const Timeline: React.FC<Props> = ({
   const dragKindRef = useRef<"start" | "end" | null>(null);
   const justDraggedRef = useRef(false);
 
-  const safeDur = Math.max(1, durationSec);
+  const safeDur = Math.max(0.001, durationSec);
   // Backend accepts subsecond clips. Never inflate the user's 0..0.75s cut
   // into a 1s selection just because the graphical handles step by seconds.
   const minCutSec = 0.001;
@@ -67,7 +48,7 @@ export const Timeline: React.FC<Props> = ({
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return 0;
     const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
-    return Math.round(ratio * safeDur);
+    return Math.round(ratio * safeDur * 1000) / 1000;
   }
 
   function handlePointerDown(e: React.PointerEvent, kind: "start" | "end") {
@@ -122,28 +103,23 @@ export const Timeline: React.FC<Props> = ({
       {/* Waveform + Trim Track (always LTR chronological) */}
       <div
         ref={trackRef}
+        data-testid="waveform-track"
         onClick={(e) => {
           if (justDraggedRef.current) return;
           const sec = clientXToSec(e.clientX);
-          const distStart = Math.abs(sec - clampedStart);
-          const distEnd = Math.abs(sec - clampedEnd);
-          if (distStart <= distEnd) {
-            onChangeRange(Math.min(sec, clampedEnd - minCutSec), clampedEnd);
-          } else {
-            onChangeRange(clampedStart, Math.max(sec, clampedStart + minCutSec));
-          }
+          onSeek(sec);
         }}
         className="relative h-20 w-full cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-white px-1 py-2 select-none"
       >
         {/* Waveform bars */}
-        <div className="flex h-full w-full items-center gap-[1.5px]">
+        <div className="flex h-full w-full items-center gap-[1px]">
           {peaks.map((p, idx) => {
             const pct = (idx / Math.max(1, peaks.length)) * 100;
             const inRange = pct >= startPct && pct <= endPct;
-            const hPct = Math.max(12, Math.round(clamp(p, 0, 1) * 100));
+            const hPct = Math.max(0, Math.round(clamp(p, 0, 1) * 100));
             return (
               <div
-                key={idx}
+                key={idx} data-testid="waveform-bar"
                 style={{ height: `${hPct}%` }}
                 className={`flex-1 rounded-full transition-colors ${
                   inRange ? "bg-indigo-500" : "bg-slate-200"
@@ -153,6 +129,7 @@ export const Timeline: React.FC<Props> = ({
           })}
         </div>
 
+        <div data-testid="playhead" data-second={position} className="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-rose-500" style={{left:clamp(position / safeDur * 100,0,100)+"%"}} />
         {/* Silence overlay spans */}
         {silenceSpans.map((sp, i) => {
           const left = clamp((sp.startSec / safeDur) * 100, 0, 100);
@@ -182,18 +159,19 @@ export const Timeline: React.FC<Props> = ({
           aria-valuemax={safeDur}
           aria-valuenow={clampedStart}
           data-testid="timeline-handle-start"
-          style={{ left: `clamp(0px, calc(${startPct}% - 7px), calc(100% - 14px))` }}
+          style={{ left: `clamp(0px, calc(${startPct}% - 14px), calc(100% - 30px))` }}
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => handlePointerDown(e, "start")}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onKeyDown={(e) => {
-            const step = e.shiftKey ? 10 : 1;
+            if (e.key.startsWith("Arrow")) e.preventDefault();
+            const step = e.altKey ? 0.1 : e.shiftKey ? 10 : 1;
             if (e.key === "ArrowLeft") onChangeRange(Math.max(0, clampedStart - step), clampedEnd);
             if (e.key === "ArrowRight") onChangeRange(Math.min(clampedEnd - minCutSec, clampedStart + step), clampedEnd);
           }}
-          className="absolute top-0 bottom-0 z-20 flex w-3.5 cursor-ew-resize items-center justify-center rounded-l-md bg-indigo-600 shadow"
+          className="absolute top-0 bottom-0 z-20 flex w-3.5 touch-none cursor-ew-resize items-center justify-center rounded-l-md bg-indigo-600 shadow"
         >
           <span className="h-6 w-0.5 rounded-full bg-white" />
         </div>
@@ -207,18 +185,19 @@ export const Timeline: React.FC<Props> = ({
           aria-valuemax={safeDur}
           aria-valuenow={clampedEnd}
           data-testid="timeline-handle-end"
-          style={{ left: `clamp(0px, calc(${endPct}% - 7px), calc(100% - 14px))` }}
+          style={{ left: `clamp(16px, calc(${endPct}% + 2px), calc(100% - 14px))` }}
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => handlePointerDown(e, "end")}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           onKeyDown={(e) => {
-            const step = e.shiftKey ? 10 : 1;
+            if (e.key.startsWith("Arrow")) e.preventDefault();
+            const step = e.altKey ? 0.1 : e.shiftKey ? 10 : 1;
             if (e.key === "ArrowLeft") onChangeRange(clampedStart, Math.max(clampedStart + minCutSec, clampedEnd - step));
             if (e.key === "ArrowRight") onChangeRange(clampedStart, Math.min(safeDur, clampedEnd + step));
           }}
-          className="absolute top-0 bottom-0 z-20 flex w-3.5 cursor-ew-resize items-center justify-center rounded-r-md bg-indigo-600 shadow"
+          className="absolute top-0 bottom-0 z-20 flex w-3.5 touch-none cursor-ew-resize items-center justify-center rounded-r-md bg-indigo-600 shadow"
         >
           <span className="h-6 w-0.5 rounded-full bg-white" />
         </div>
@@ -227,7 +206,7 @@ export const Timeline: React.FC<Props> = ({
       {/* Time ruler ticks */}
       <div className="flex justify-between font-mono text-[10px] text-slate-400">
         {ticks.map((t, i) => (
-          <span key={i}>{fmtTime(t)}</span>
+          <span key={i}>{safeDur < 6 ? fmtClipTime(t) : fmtTime(t)}</span>
         ))}
       </div>
     </div>

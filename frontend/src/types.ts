@@ -31,6 +31,7 @@ export interface TranscriptSegment {
 }
 
 export interface VideoMetadata {
+  isLive?: boolean;
   url: string;
   videoId: string;
   title: string;

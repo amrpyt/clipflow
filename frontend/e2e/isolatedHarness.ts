@@ -28,6 +28,7 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
     window.EventSource = MockEventSource as unknown as typeof EventSource;
   });
 
+  await page.route("https://www.youtube-nocookie.com/**", route => route.abort());
   await page.route("**/api/**", async (route) => {
     const { pathname } = new URL(route.request().url());
     const method = route.request().method();
@@ -64,6 +65,7 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
       return json(created);
     }
     if (pathname === "/api/jobs") return json(queued);
+    if (pathname === "/api/videos/waveform") return route.fulfill({json:{durationSec:12.5,peaks:[0,1]}});
     if (pathname === "/api/videos/analyze" && method === "POST") {
       const { url } = route.request().postDataJSON();
       if (options.onAnalyze) return options.onAnalyze(route, url);

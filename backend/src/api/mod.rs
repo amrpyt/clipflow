@@ -92,6 +92,8 @@ pub fn router(state: AppState) -> Router {
         .route("/settings", get(get_settings).put(save_settings))
         .route("/settings/cookies", post(upload_cookies))
         .route("/settings/cookies/auto-import", post(auto_import_cookies))
+        .route("/videos/waveform", post(video_waveform))
+        .route("/local/preview/{id}", get(local_preview))
         .route("/videos/analyze", post(analyze_video))
         .route("/videos/transcript", post(fetch_transcript))
         .route("/videos/prompt/clips", post(build_clip_prompt))
@@ -438,6 +440,24 @@ struct UrlBody {
     url: String,
 }
 
+async fn video_waveform(
+    State(st): State<AppState>,
+    Json(body): Json<UrlBody>,
+) -> Result<Json<Value>, DomainError> {
+    validate_preview_url(&body.url)?;
+    static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = LIMIT.acquire().await.unwrap();
+    let cookies = st.pipeline.store.get_settings()?.cookies_file;
+    let audio = crate::adapters::yt_dlp::timeline_audio(body.url, cookies).await?;
+    let duration = st.pipeline.media.probe_duration(audio.path()).await?;
+    let peaks = st
+        .pipeline
+        .compositor
+        .extract_waveform_peaks(audio.path(), 240)
+        .await?;
+    Ok(Json(json!({"durationSec":duration,"peaks":peaks})))
+}
+
 async fn analyze_video(
     State(st): State<AppState>,
     Json(body): Json<UrlBody>,
@@ -445,12 +465,14 @@ async fn analyze_video(
     let settings = st.pipeline.store.get_settings()?;
     let cookies =
         (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
-    let (meta_res, transcript_res) = tokio::join!(
-        st.pipeline.media.fetch_metadata(&body.url, cookies),
-        st.pipeline.media.fetch_transcript(&body.url, cookies),
-    );
-    let meta = meta_res?;
-    let transcript = transcript_res.unwrap_or_default();
+    validate_preview_url(&body.url)?;
+    let meta = st.pipeline.media.fetch_metadata(&body.url, cookies).await?;
+    // Avoid repeated subtitle requests when only partial metadata is available.
+    let transcript = if meta.duration_sec > 0.0 && !meta.is_live {
+        st.pipeline.media.fetch_transcript(&body.url, cookies).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(Json(json!({ "metadata": meta, "transcript": transcript })))
 }
 
@@ -1162,7 +1184,40 @@ async fn inspect_local_video(
     Json(body): Json<InspectLocalBody>,
 ) -> Result<Json<Value>, DomainError> {
     let path = PathBuf::from(body.file_path.trim());
-    inspect_local_path(&st, path).await
+    let mut result = inspect_local_path(&st, path.clone()).await?;
+    if result.0["durationSec"].as_f64().unwrap_or_default() > 0.0
+        && mime_guess::from_path(&path).first_or_octet_stream().type_() == "video"
+    {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut files = playback_files().lock().unwrap();
+        files.push_front((id.clone(), path));
+        files.truncate(128);
+        result.0["previewId"] = json!(id);
+    }
+    Ok(result)
+}
+
+type PlaybackFiles = std::sync::Mutex<std::collections::VecDeque<(String, PathBuf)>>;
+fn playback_files() -> &'static PlaybackFiles {
+    static FILES: std::sync::OnceLock<PlaybackFiles> = std::sync::OnceLock::new();
+    FILES.get_or_init(Default::default)
+}
+
+async fn local_preview(
+    Path(id): Path<String>,
+    req: axum::extract::Request,
+) -> Result<Response, DomainError> {
+    let path = playback_files()
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(key, _)| key == &id)
+        .map(|(_, path)| path.clone())
+        .ok_or_else(|| DomainError::NotFound("preview".into()))?;
+    Ok(tower_http::services::ServeFile::new(path)
+        .try_call(req)
+        .await?
+        .map(Body::new))
 }
 
 async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>, DomainError> {
@@ -1183,7 +1238,7 @@ async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>,
         .compositor
         .extract_waveform_peaks(&path, 140)
         .await
-        .unwrap_or_else(|_| vec![0.2; 140]);
+        .unwrap_or_default();
     Ok(Json(json!({
         "cancelled": false,
         "filePath": path.to_string_lossy(),
