@@ -68,6 +68,7 @@ export const HookIntroPanel: React.FC<Props> = ({
   const [previewMode, setPreviewMode] = useState<"native" | "youtube">("native");
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const transcriptCacheRef = useRef<{ url: string; promise: Promise<TranscriptSegment[]> } | null>(null);
   const pasteTokenRef = useRef(0);
   const configRef = useRef(config);
@@ -113,6 +114,7 @@ export const HookIntroPanel: React.FC<Props> = ({
     setPreviewMode("native");
     setPreviewLoading(true);
     setPreviewError(null);
+    setPreviewAttempt((n) => n + 1);
   }
 
   function updateMoment(index: number, patch: Partial<HookIntroConfig["moments"][number]>) {
@@ -142,7 +144,11 @@ export const HookIntroPanel: React.FC<Props> = ({
       const promise = api.fetchTranscript(url).then((res) => res.segments ?? []);
       transcriptCacheRef.current = { url, promise };
       try {
-        return await promise;
+        const segs = await promise;
+        if (segs.length === 0 && transcriptCacheRef.current?.promise === promise) {
+          transcriptCacheRef.current = null;
+        }
+        return segs;
       } catch (err) {
         if (transcriptCacheRef.current?.promise === promise) transcriptCacheRef.current = null;
         throw err;
@@ -631,7 +637,7 @@ export const HookIntroPanel: React.FC<Props> = ({
                       </div>
                     )}
                     <video
-                      key={nativePreviewSrc}
+                      key={`${nativePreviewSrc}#${previewAttempt}`}
                       data-testid="hook-preview-video"
                       src={nativePreviewSrc}
                       controls

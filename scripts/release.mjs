@@ -24,21 +24,23 @@ const sha = path => createHash("sha256").update(readFileSync(path)).digest("hex"
 assert.equal(git("branch", "--show-current"), "main");
 assert.equal(git("remote", "get-url", "--push", "origin"), "https://github.com/" + repo + ".git");
 assert.equal(git("status", "--porcelain", "--untracked-files=no"), "", "Commit tracked changes first");
-assert.equal(git("ls-files", "--others", "--exclude-standard", "backend", "frontend", "scripts"), "", "Untracked source files");
+assert.equal(git("ls-files", "--others", "--exclude-standard", "backend", "frontend", "scripts", "installer"), "", "Untracked source files");
 run("git", ["fetch", "origin", "--tags"]);
 run("git", ["merge-base", "--is-ancestor", "origin/main", "HEAD"]);
 assert.equal(git("tag", "--list", tag), "", "Tag already exists");
 const latest = query("gh", "release", "view", "-R", repo, "--json", "tagName", "--jq", ".tagName").replace(/^v/, "");
 assert(valid.test(latest) && version.localeCompare(latest, "en", { numeric: true }) > 0, "Choose a newer version");
 
-const files = ["backend/Cargo.toml", "backend/Cargo.lock"];
+const files = ["backend/Cargo.toml", "backend/Cargo.lock", "installer/ClipFlow.iss"];
 const old = readFileSync(files[0], "utf8").match(/^version = "([^"]+)"/m)[1];
 assert(valid.test(old) && version.localeCompare(old, "en", { numeric: true }) >= 0);
 if (old !== version) {
   for (const file of files) {
     const text = readFileSync(file, "utf8");
-    const updated = text.replace(/(name = "clipflow"\r?\nversion = ")[^"]+"/, '$1' + version + '"');
-    assert.notEqual(text, updated);
+    const updated = file.endsWith(".iss")
+      ? text.replace(/(#define AppVersion ")[^"]+"/, '$1' + version + '"')
+      : text.replace(/(name = "clipflow"\r?\nversion = ")[^"]+"/, '$1' + version + '"');
+    assert.notEqual(text, updated, "Failed to update version in " + file);
     writeFileSync(file, updated);
   }
 }
@@ -84,23 +86,25 @@ run("bun", ["run", "test:e2e", "local-smoke"], "frontend", {
 });
 
 assert.equal(sha(exe), digest);
+const isccCandidates = [
+  process.env.ISCC_PATH || "",
+  join(process.env.LOCALAPPDATA || "", "Programs", "Inno Setup 6", "ISCC.exe"),
+  "C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe",
+  "C:\\Program Files\\Inno Setup 6\\ISCC.exe",
+].filter(Boolean);
+const iscc = isccCandidates.find(p => existsSync(p));
+assert(iscc, "Inno Setup 6 (ISCC.exe) is required to build ClipFlow-Setup.exe");
+run(iscc, ["/Q", "/DAppVersion=" + version, "/DSourceExe=" + exe, "/DOutputDir=" + out, resolve("installer", "ClipFlow.iss")]);
+const setupExe = join(out, "ClipFlow-Setup-" + tag + ".exe");
+assert(existsSync(setupExe), "Expected installer output " + setupExe);
+const setupDigest = sha(setupExe);
+writeFileSync(setupExe + ".sha256", setupDigest + "  ClipFlow-Setup-" + tag + ".exe\n");
+
 assert.equal(git("diff", "--name-only", "HEAD", "--", ".", ...files.map(f => ":(exclude)" + f)), "");
 if (old !== version) run("git", ["commit", "-m", "Release ClipFlow " + version, "--", ...files]);
 run("git", ["tag", "-a", tag, "-m", "ClipFlow " + version]);
 run("git", ["push", "--atomic", "origin", "main", "refs/tags/" + tag]);
-const assets = [exe, exe + ".sig", exe + ".sha256"];
-const isccCandidates = [
-  join(process.env.LOCALAPPDATA || "", "Programs", "Inno Setup 6", "ISCC.exe"),
-  "C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe",
-  "C:\\Program Files\\Inno Setup 6\\ISCC.exe",
-];
-const iscc = isccCandidates.find(p => existsSync(p));
-if (iscc) {
-  run(iscc, ["/Q", "/DAppVersion=" + version, "/DSourceExe=" + exe, "/DOutputDir=" + out, resolve("installer", "ClipFlow.iss")]);
-  const setupExe = join(out, "ClipFlow-Setup-" + tag + ".exe");
-  assert(existsSync(setupExe), "Expected installer output " + setupExe);
-  assets.push(setupExe);
-}
+const assets = [exe, exe + ".sig", exe + ".sha256", setupExe, setupExe + ".sha256"];
 run("gh", ["release", "create", tag, "-R", repo, "--verify-tag", "--latest", "--title", "ClipFlow " + tag,
   ...(notes ? ["--notes", notes] : ["--generate-notes"]), ...assets]);
 const release = JSON.parse(query("gh", "api", "repos/" + repo + "/releases/latest"));

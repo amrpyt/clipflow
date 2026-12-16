@@ -11,7 +11,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const MAX_STDERR: u64 = 8 * 1024 * 1024;
+const MAX_STDERR: u64 = 64 * 1024 * 1024;
 const MAX_PROCESSES: usize = 8;
 static ACTIVE: Mutex<usize> = Mutex::new(0);
 struct Permit;

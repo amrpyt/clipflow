@@ -260,10 +260,7 @@ pub fn format_ass_subtitle(
         let body = wrapped
             .into_iter()
             .map(|line| {
-                let escaped = line
-                    .replace('\\', "\\\\")
-                    .replace('{', "(")
-                    .replace('}', ")");
+                let escaped = line.replace('\\', " ").replace('{', "(").replace('}', ")");
                 if style.rtl {
                     format!("\u{202B}{escaped}\u{202C}")
                 } else {

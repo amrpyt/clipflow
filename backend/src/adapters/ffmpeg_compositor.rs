@@ -32,6 +32,7 @@ impl FfmpegCompositor {
             let enc_slot = Arc::clone(&encoder);
             std::thread::spawn(move || {
                 let detected = probe_best_encoder(&ff);
+                tracing::info!("Detected GPU/CPU encoder: {}", detected.label());
                 if let Ok(mut guard) = enc_slot.write()
                     && guard.is_none()
                 {
@@ -70,31 +71,47 @@ impl FfmpegCompositor {
     }
 }
 
-/// Probe which H.264 hardware encoder actually works on this machine's GPU/drivers.
+/// Probe which H.264 hardware encoder actually works on this machine's GPU/drivers
+/// using the exact runtime flags, so outdated drivers fall back cleanly at probe time.
 fn probe_best_encoder(ffmpeg: &Path) -> HwEncoder {
     for enc in [HwEncoder::Nvenc, HwEncoder::Qsv, HwEncoder::Amf] {
-        let ok = bg_command(ffmpeg)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=256x256:d=0.1:r=30",
-                "-c:v",
-                enc.ffmpeg_codec(),
-                "-f",
-                "null",
-                "-",
-            ])
-            .bounded_output(60)
-            .is_ok_and(|o| o.status.success());
-        if ok {
+        let mut cmd = bg_command(ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=640x360:d=0.1:r=30",
+            "-vf",
+            "format=yuv420p",
+        ]);
+        apply_encoder_args(&mut cmd, enc);
+        cmd.args(["-f", "null", "-"]);
+        if cmd.bounded_output(10).is_ok_and(|o| o.status.success()) {
             return enc;
         }
     }
     HwEncoder::CpuX264
+}
+
+fn apply_encoder_args(cmd: &mut std::process::Command, encoder: HwEncoder) {
+    cmd.args(["-c:v", encoder.ffmpeg_codec()]);
+    match encoder {
+        HwEncoder::Nvenc => {
+            cmd.args(["-preset", "p4", "-cq", "22", "-b:v", "0"]);
+        }
+        HwEncoder::Qsv => {
+            cmd.args(["-global_quality", "23", "-preset", "veryfast"]);
+        }
+        HwEncoder::Amf => {
+            cmd.args(["-quality", "speed", "-qp_i", "22", "-qp_p", "22"]);
+        }
+        HwEncoder::CpuX264 => {
+            cmd.args(["-preset", "veryfast", "-crf", "21"]);
+        }
+    }
 }
 
 /// Generate a crisp anti-aliased rounded-rectangle grayscale mask PNG (`255` inside, `0` outside).
@@ -205,21 +222,30 @@ pub fn build_concat_audio_manifest(input_video: &Path, segs: &[KeptSegment]) -> 
 }
 
 fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<RationalFps> {
-    let out = bg_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=r_frame_rate",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(input)
-        .bounded_output(60)
-        .ok()?;
-    parse_fps_fraction(&String::from_utf8_lossy(&out.stdout))
+    let clean_input = crate::adapters::tool_locator::ffmpeg_friendly_path(input);
+    // Prefer `avg_frame_rate` so VFR phone/OBS clips with timebase r_frame_rate=1000/1 aren't inflated to 120fps.
+    for entry in ["stream=avg_frame_rate", "stream=r_frame_rate"] {
+        let Ok(out) = bg_command(ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                entry,
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+            ])
+            .arg(&clean_input)
+            .bounded_output(30)
+        else {
+            continue;
+        };
+        if let Some(fps) = parse_fps_fraction(&String::from_utf8_lossy(&out.stdout)) {
+            return Some(fps);
+        }
+    }
+    None
 }
 
 pub(super) struct TempFilesGuard(pub Vec<PathBuf>);
@@ -245,6 +271,11 @@ fn run_ffmpeg_encode(
     on_progress: &(dyn Fn(f32, String) + Send + Sync),
 ) -> Result<(), (bool, String)> {
     let mut cmd = bg_command(ffmpeg);
+    if let Some(work_dir) = script_path.parent() {
+        cmd.current_dir(crate::adapters::tool_locator::ffmpeg_friendly_path(
+            work_dir,
+        ));
+    }
     cmd.args([
         "-y",
         "-hide_banner",
@@ -278,38 +309,7 @@ fn run_ffmpeg_encode(
         cmd.args(["-map", a_lbl]);
     }
 
-    match encoder {
-        HwEncoder::Nvenc => {
-            cmd.args([
-                "-c:v",
-                "h264_nvenc",
-                "-preset",
-                "p4",
-                "-cq",
-                "22",
-                "-b:v",
-                "0",
-            ]);
-        }
-        HwEncoder::Qsv => {
-            cmd.args([
-                "-c:v",
-                "h264_qsv",
-                "-global_quality",
-                "23",
-                "-preset",
-                "veryfast",
-            ]);
-        }
-        HwEncoder::Amf => {
-            cmd.args([
-                "-c:v", "h264_amf", "-quality", "speed", "-qp_i", "22", "-qp_p", "22",
-            ]);
-        }
-        HwEncoder::CpuX264 => {
-            cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]);
-        }
-    }
+    apply_encoder_args(&mut cmd, encoder);
     if built.audio_out_label.is_some() {
         cmd.args(["-c:a", "aac", "-b:a", "192k"]);
     }
@@ -369,7 +369,12 @@ fn run_ffmpeg_encode(
 #[async_trait]
 impl VideoCompositorPort for FfmpegCompositor {
     fn detected_encoder(&self) -> HwEncoder {
-        self.resolve_encoder()
+        // Never block `/api/health` or startup on a synchronous GPU probe.
+        self.encoder
+            .read()
+            .ok()
+            .and_then(|g| *g)
+            .unwrap_or(HwEncoder::CpuX264)
     }
 
     async fn render_preview_frame(
@@ -413,10 +418,17 @@ impl VideoCompositorPort for FfmpegCompositor {
             std::fs::write(&script_path, &built.script)?;
 
             let mut cmd = bg_command(&ffmpeg);
-            cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
-                .arg(&frame_path);
+            cmd.current_dir(crate::adapters::tool_locator::ffmpeg_friendly_path(
+                work.path(),
+            ));
+            cmd.args(["-hide_banner", "-loglevel", "error", "-i"]).arg(
+                crate::adapters::tool_locator::ffmpeg_friendly_path(&frame_path),
+            );
             for inp in &built.extra_inputs {
-                cmd.arg("-i").arg(&inp.path);
+                cmd.arg("-i")
+                    .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+                        &inp.path,
+                    ));
             }
             crate::adapters::tool_locator::apply_filter_complex_script(&mut cmd, &script_path);
             cmd.args([
@@ -654,7 +666,7 @@ impl VideoCompositorPort for FfmpegCompositor {
         tokio::task::spawn_blocking(move || {
             let mut cmd = bg_command(&ffmpeg);
             cmd.args(["-v", "error", "-i"])
-                .arg(&media)
+                .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(&media))
                 .args(["-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-"]);
             let out = process::capture(
                 &mut cmd,
@@ -716,7 +728,12 @@ pub(crate) fn extract_pcm_wav(
 ) -> AppResult<()> {
     let input_arg = crate::adapters::tool_locator::ffmpeg_friendly_path(input_video);
     let output_arg = crate::adapters::tool_locator::ffmpeg_friendly_path(wav_path);
-    let filters = ["aresample=async=1:first_pts=0", "aresample=async=1"];
+    // Normalize PTS to 0 before async resampling so HLS clips with non-zero container start_time
+    // never pad minutes of digital silence before real speech.
+    let filters = [
+        "asetpts=PTS-STARTPTS,aresample=async=1",
+        "aresample=async=1",
+    ];
     let mut last_diag = String::new();
 
     for af in filters {

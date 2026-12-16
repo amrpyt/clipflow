@@ -238,14 +238,27 @@ async fn serve_embedded_ui(uri: Uri) -> Response {
         let mime = mime_guess::from_path(target).first_or_octet_stream();
         let hv = HeaderValue::from_str(mime.as_ref())
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+        if target == "index.html" {
+            return (
+                [
+                    (header::CONTENT_TYPE, hv),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                ],
+                file.data.into_owned(),
+            )
+                .into_response();
+        }
         return ([(header::CONTENT_TYPE, hv)], file.data.into_owned()).into_response();
     }
     if let Some(index) = EmbeddedUi::get("index.html") {
         return (
-            [(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            )],
+            [
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                ),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            ],
             index.data.into_owned(),
         )
             .into_response();

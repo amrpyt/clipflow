@@ -14,13 +14,23 @@ use crate::api::AppState;
 use crate::domain::auth::{AppSettings, PublicAppSettings};
 use crate::domain::error::DomainError;
 pub(super) async fn health(State(st): State<AppState>) -> Json<Value> {
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            crate::adapters::tool_locator::ffmpeg_friendly_path(&p)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    let enc = st.pipeline.compositor.detected_encoder();
     Json(json!({
         "ok": true,
         "app": "clipflow",
         "pid": std::process::id(),
         "version": APP_VERSION,
-        "encoder": st.pipeline.compositor.detected_encoder(),
-        "encoderLabel": st.pipeline.compositor.detected_encoder().label(),
+        "exe": exe,
+        "encoder": enc,
+        "encoderLabel": enc.label(),
         "tools": ToolPaths::discover().status(),
         "bootstrap": st.bootstrapper.snapshot(),
     }))
@@ -235,22 +245,23 @@ pub(super) async fn pick_local_folder() -> Result<Json<Value>, DomainError> {
 }
 
 pub(super) fn reveal_in_os(path: &std::path::Path) {
+    let clean = crate::adapters::tool_locator::ffmpeg_friendly_path(path);
     #[cfg(windows)]
     {
         let mut cmd = std::process::Command::new("explorer.exe");
-        if path.is_file() {
-            cmd.arg(format!("/select,{}", path.to_string_lossy()));
+        if clean.is_file() {
+            cmd.arg(format!("/select,{}", clean.to_string_lossy()));
         } else {
-            cmd.arg(path);
+            cmd.arg(&clean);
         }
         let _ = cmd.spawn();
     }
     #[cfg(not(windows))]
     {
-        let target = if path.is_file() {
-            path.parent().unwrap_or(path)
+        let target = if clean.is_file() {
+            clean.parent().unwrap_or(&clean)
         } else {
-            path
+            &clean
         };
         let _ = open::that(target);
     }

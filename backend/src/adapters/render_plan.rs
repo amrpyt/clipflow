@@ -69,16 +69,17 @@ pub fn compile_render_plan(
         && !segs.is_empty()
     {
         // Integer frame-index selection after `fps=` guarantees ZERO dropped frames and 0.000ms cumulative A/V drift
-        // even across 1,000+ silence cuts (unlike floating-point `between(t, ...)` which drops frames on .4f rounding!).
-        let expr = segs
+        // even across 1,000+ silence cuts. Use a balanced binary sum tree so FFmpeg's recursive
+        // `libavutil/eval.c` parser never stack-overflows on 60-minute videos with 1,000+ cuts.
+        let terms: Vec<String> = segs
             .iter()
             .filter_map(|s| {
                 let start_f = (s.start_sec.max(0.0) * fps).round() as u64;
                 let end_f = (s.end_sec.max(0.0) * fps).round() as u64;
                 (end_f > start_f).then(|| format!("between(n,{start_f},{})", end_f - 1))
             })
-            .collect::<Vec<_>>()
-            .join("+");
+            .collect();
+        let expr = balanced_sum_expr(&terms);
         filters.push(format!(
             "[0:v]fps={fps_expr},select='{expr}',setpts=N/(({fps_expr})*TB)[v_cut]"
         ));
@@ -126,7 +127,12 @@ pub fn compile_render_plan(
                 Some("[a_out]".to_string())
             }
         } else {
-            filters.push(format!("{a_in}{}[a_out]", a_filters.join(",")));
+            let prefix = if a_in == "[0:a]" {
+                ""
+            } else {
+                "asetpts=PTS-STARTPTS,"
+            };
+            filters.push(format!("{a_in}{prefix}{}[a_out]", a_filters.join(",")));
             Some("[a_out]".to_string())
         }
     } else {
@@ -383,13 +389,15 @@ pub fn compile_render_plan(
             doc.captions.cues.clone()
         };
         if !cues.is_empty() {
-            let ass_path = temp_dir.join(format!("clipflow-cap-{}.ass", uuid::Uuid::new_v4()));
+            let file_name = format!("clipflow-cap-{}.ass", uuid::Uuid::new_v4());
+            let ass_path = temp_dir.join(&file_name);
             let ass_text = format_ass_subtitle(&cues, &doc.captions, cw, ch);
             temp_files.push(ass_path.clone());
             std::fs::write(&ass_path, ass_text)?;
-            let escaped = escape_ffmpeg_filter_path(&ass_path);
+            // Callers run FFmpeg with `current_dir(temp_dir)` so bare ASCII filenames never trip
+            // Windows `\\?\` prefixes, drive colons, apostrophes, or Arabic Windows usernames in libass.
             let next = "[comp_cap]".to_string();
-            filters.push(format!("{cur}ass='{escaped}'{next}"));
+            filters.push(format!("{cur}ass='{file_name}'{next}"));
             cur = next;
         }
     }
@@ -406,15 +414,20 @@ pub fn compile_render_plan(
     })
 }
 
-fn escape_ffmpeg_filter_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .replace(':', "\\:")
-        .replace('\'', "\\'")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
-        .replace(',', "\\,")
-        .replace(';', "\\;")
+fn balanced_sum_expr(terms: &[String]) -> String {
+    if terms.len() <= 16 {
+        return if terms.is_empty() {
+            "0".to_string()
+        } else {
+            terms.join("+")
+        };
+    }
+    let mid = terms.len() / 2;
+    format!(
+        "({}+{})",
+        balanced_sum_expr(&terms[..mid]),
+        balanced_sum_expr(&terms[mid..])
+    )
 }
 
 fn sanitize_hex(raw: &str) -> String {

@@ -26,7 +26,6 @@ use crate::adapters::tools_bootstrap::ToolsBootstrapper;
 use crate::adapters::youtube_api::YoutubeApiAdapter;
 use crate::adapters::yt_dlp::YtDlpAdapter;
 use crate::api::AppState;
-use crate::ports::compositor::VideoCompositorPort;
 use crate::services::worker_pool::PipelineService;
 
 fn data_root() -> PathBuf {
@@ -67,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if should_take_over_running_instance(&url).await {
                 terminate_other_instances(&url).await;
                 let mut bound = None;
-                for _ in 0..15 {
+                for _ in 0..60 {
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     if let Ok(l) = tokio::net::TcpListener::bind(&addr).await {
                         bound = Some(l);
@@ -94,6 +93,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let _data_lock = lock_data_root(&root)?;
+    // Reclaim any leftover `.old` update backup left behind by AV locks after a healthy non-watchdog boot.
+    if std::env::var_os("CLIPFLOW_UPDATE_WATCHDOG").is_none()
+        && let Ok(cur_exe) = std::env::current_exe()
+    {
+        let mut stale_old = cur_exe.into_os_string();
+        stale_old.push(".old");
+        let stale_path = PathBuf::from(stale_old);
+        if stale_path.is_file() {
+            let _ = std::fs::remove_file(&stale_path);
+        }
+    }
     // The exclusive data-root lock makes previous process-owned scratch safe
     // to reclaim. Never scan or delete the user's ambient TEMP directory.
     let _scratch = crate::adapters::workspace::ProcessScratch::start_under_locked_data_root(&root)?;
@@ -133,10 +143,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "ClipFlow v{} starting on {url}",
         crate::adapters::self_update::APP_VERSION
     );
-    tracing::info!(
-        "Detected GPU/CPU encoder: {}",
-        compositor.detected_encoder().label()
-    );
 
     let pipeline = PipelineService::try_new_with_workspace_root(
         store,
@@ -173,9 +179,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Check if the instance currently listening on `url` is an older ClipFlow instance (never attack unrelated apps).
+/// Check if the instance currently listening on `url` is an older ClipFlow instance
+/// (or a same-version copy running from a different executable path, e.g. portable vs installed).
 async fn should_take_over_running_instance(url: &str) -> bool {
     let client = match reqwest::Client::builder()
+        .no_proxy()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {
@@ -197,7 +205,24 @@ async fn should_take_over_running_instance(url: &str) -> bool {
         return false;
     }
     let running_ver = body.get("version").and_then(|v| v.as_str()).unwrap_or("");
-    should_replace_running_version(running_ver)
+    if should_replace_running_version(running_ver) {
+        return true;
+    }
+    // If the exact same version is already running from a DIFFERENT exe path (e.g. user ran Setup
+    // while an old portable copy from Downloads was still running in background), hand off cleanly.
+    if let (Some(running_sv), Some(current_sv), Some(running_exe), Ok(current_exe)) = (
+        crate::adapters::self_update::parse_semver_strict(running_ver),
+        crate::adapters::self_update::parse_semver_strict(
+            crate::adapters::self_update::APP_VERSION,
+        ),
+        body.get("exe").and_then(|v| v.as_str()),
+        std::env::current_exe(),
+    ) && running_sv == current_sv
+    {
+        let cur_clean = crate::adapters::tool_locator::ffmpeg_friendly_path(&current_exe);
+        return !running_exe.eq_ignore_ascii_case(&cur_clean.to_string_lossy());
+    }
+    false
 }
 
 /// Refuse to replace a newer, equal or unparseable running version.
@@ -217,6 +242,7 @@ pub(crate) fn should_replace_running_version(running: &str) -> bool {
 /// process named ClipFlow.exe, which could belong to another installation/job.
 async fn terminate_other_instances(url: &str) {
     if let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
         .timeout(std::time::Duration::from_secs(2))
         .build()
     {

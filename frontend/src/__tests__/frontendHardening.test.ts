@@ -230,3 +230,28 @@ test("localizeError does not misclassify FFmpeg Option not found as missing file
   expect(res.friendly).toContain("FFmpeg");
   expect(res.friendly).not.toContain("العثور على الملف");
 });
+
+test("localizeError classifies DNS/network, transcript, GitHub 403, permission, disk, and Arabic errors accurately", () => {
+  const dns = localizeError(
+    "external tool error: ERROR: [youtube] bJl5L8LqPlc: Unable to download API page: Failed to resolve 'www.youtube.com' ([Errno 11001] getaddrinfo failed)",
+  );
+  expect(dns.friendly).toContain("الإنترنت");
+  expect(dns.isBotCheck).toBe(false);
+
+  const noSub = localizeError("not found: No Arabic or English transcript/auto-captions found for this video yet.");
+  expect(noSub.friendly).toContain("ترانسكريبت");
+  expect(noSub.friendly).not.toContain("الملف");
+
+  const gh403 = localizeError("external tool error: GitHub API HTTP 403 Forbidden (rate limit exceeded)");
+  expect(gh403.isBotCheck).toBe(false);
+  expect(gh403.friendly).toContain("Rate Limit");
+
+  const perm = localizeError("storage error: Access is denied. (os error 5)");
+  expect(perm.friendly).toContain("صلاحية");
+
+  const disk = localizeError("io error: There is not enough space on the disk. (os error 112)");
+  expect(disk.friendly).toContain("مساحة");
+
+  const arabicPrefixed = localizeError("storage error: لا توجد صلاحية كتابة في مجلد البرنامج");
+  expect(arabicPrefixed.friendly).toBe("لا توجد صلاحية كتابة في مجلد البرنامج");
+});

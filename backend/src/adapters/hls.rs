@@ -64,7 +64,8 @@ pub struct ParsedVodPlaylist {
     pub segments: Vec<HlsSegment>,
 }
 
-/// Bound playlist metadata independently from the on-disk segment budget.
+/// Bound playlist metadata independently from the on-disk segment budget, retrying transient
+/// DNS/TLS/5xx blips up to 3 times before failing.
 pub async fn fetch_playlist(
     http: &reqwest::Client,
     url: &str,
@@ -72,37 +73,81 @@ pub async fn fetch_playlist(
 ) -> AppResult<(String, String)> {
     const LIMIT: usize = 8 * 1024 * 1024;
     let abort = AtomicBool::new(false);
-    let mut response = tokio::select! {
-        biased;
-        _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
-        response = http.get(url).send() => response.map_err(|e| DomainError::Tool(format!("playlist fetch failed: {e}")))?,
-    };
-    if !response.status().is_success()
-        || response.content_length().is_some_and(|n| n > LIMIT as u64)
-    {
-        return Err(DomainError::Tool(
-            "Playlist HTTP error or size limit exceeded".into(),
-        ));
-    }
-    let final_url = response.url().to_string();
-    let mut body = Vec::new();
-    loop {
-        let chunk = tokio::select! {
+    let mut last_err = String::new();
+    for attempt in 1..=3u32 {
+        let resp_res = tokio::select! {
             biased;
             _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
-            chunk = response.chunk() => chunk.map_err(|e| DomainError::Tool(format!("playlist body error: {e}")))?,
+            response = http.get(url).send() => response,
         };
-        let Some(chunk) = chunk else {
-            break;
+        let mut response = match resp_res {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r)
+                if (r.status().as_u16() == 429 || r.status().is_server_error()) && attempt < 3 =>
+            {
+                last_err = format!("Playlist HTTP {}", r.status());
+                tokio::select! {
+                    _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt))) => continue,
+                }
+            }
+            Ok(_) => {
+                return Err(DomainError::Tool(
+                    "Playlist HTTP error or size limit exceeded".into(),
+                ));
+            }
+            Err(e) if attempt < 3 => {
+                last_err = format!("playlist fetch failed: {e}");
+                tokio::select! {
+                    _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt))) => continue,
+                }
+            }
+            Err(e) => return Err(DomainError::Tool(format!("playlist fetch failed: {e}"))),
         };
-        if chunk.len() > LIMIT - body.len() {
-            return Err(DomainError::Tool("Playlist size limit exceeded".into()));
+        if response.content_length().is_some_and(|n| n > LIMIT as u64) {
+            return Err(DomainError::Tool(
+                "Playlist HTTP error or size limit exceeded".into(),
+            ));
         }
-        body.extend_from_slice(&chunk);
+        let final_url = response.url().to_string();
+        let mut body = Vec::new();
+        let mut read_failed = None;
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+                chunk = response.chunk() => chunk,
+            };
+            match chunk {
+                Ok(Some(bytes)) => {
+                    if bytes.len() > LIMIT - body.len() {
+                        return Err(DomainError::Tool("Playlist size limit exceeded".into()));
+                    }
+                    body.extend_from_slice(&bytes);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    read_failed = Some(format!("playlist body error: {e}"));
+                    break;
+                }
+            }
+        }
+        if let Some(err) = read_failed {
+            last_err = err;
+            if attempt < 3 {
+                tokio::select! {
+                    _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt))) => continue,
+                }
+            }
+            return Err(DomainError::Tool(last_err));
+        }
+        let text = String::from_utf8(body)
+            .map_err(|_| DomainError::Tool("Invalid UTF-8 playlist".into()))?;
+        return Ok((final_url, text));
     }
-    let text =
-        String::from_utf8(body).map_err(|_| DomainError::Tool("Invalid UTF-8 playlist".into()))?;
-    Ok((final_url, text))
+    Err(DomainError::Tool(last_err))
 }
 
 /// Parse a clear VOD HLS media playlist (supports both MPEG-TS and fMP4 `#EXT-X-MAP:URI="..."`).
@@ -429,36 +474,68 @@ async fn regression_hls_body_limit_rejects_unknown_length_stream() {
     server.abort();
 }
 
-/// Download an optional `#EXT-X-MAP` initialization segment to `dest`.
+/// Download an optional `#EXT-X-MAP` initialization segment to `dest`, retrying transient errors.
 pub async fn download_init_map(url: &str, dest: &Path, cancel: &AtomicBool) -> AppResult<PathBuf> {
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .timeout(std::time::Duration::from_secs(20))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(45))
         .build()
         .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
     let abort = AtomicBool::new(false);
-    let resp = tokio::select! {
-        biased;
-        _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
-        resp = http.get(url).send() => resp.map_err(|e| DomainError::Tool(format!("init map fetch failed: {e}")))?,
-    };
-    if !resp.status().is_success() {
-        return Err(DomainError::Tool(format!(
-            "init map HTTP {}",
-            resp.status()
-        )));
+    let mut last_err = String::new();
+    for attempt in 1..=3u32 {
+        let resp_res = tokio::select! {
+            biased;
+            _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+            resp = http.get(url).send() => resp,
+        };
+        let resp = match resp_res {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r)
+                if (r.status().as_u16() == 429 || r.status().is_server_error()) && attempt < 3 =>
+            {
+                last_err = format!("init map HTTP {}", r.status());
+                tokio::select! {
+                    _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt))) => continue,
+                }
+            }
+            Ok(r) => return Err(DomainError::Tool(format!("init map HTTP {}", r.status()))),
+            Err(e) if attempt < 3 => {
+                last_err = format!("init map fetch failed: {e}");
+                tokio::select! {
+                    _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt))) => continue,
+                }
+            }
+            Err(e) => return Err(DomainError::Tool(format!("init map fetch failed: {e}"))),
+        };
+        let part = dest.with_extension("part");
+        let _cleanup = PartCleanup(&part, true);
+        match write_media_body(resp, &part, MAX_INIT_BYTES, cancel, &abort, None).await {
+            Ok(_) => {
+                std::fs::rename(&part, dest)?;
+                return Ok(dest.to_path_buf());
+            }
+            Err(SegmentBodyError::Network(e)) if attempt < 3 => {
+                last_err = format!("init map body error: {e}");
+                tokio::select! {
+                    _ = wait_for_stop(cancel, &abort) => return Err(DomainError::Tool("Cancelled by user".into())),
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt))) => continue,
+                }
+            }
+            Err(SegmentBodyError::Network(e)) => {
+                return Err(DomainError::Tool(format!("init map body error: {e}")));
+            }
+            Err(SegmentBodyError::Invalid(e)) => return Err(e),
+            Err(SegmentBodyError::Stopped) => {
+                return Err(DomainError::Tool("Cancelled by user".into()));
+            }
+        }
     }
-    let part = dest.with_extension("part");
-    let _cleanup = PartCleanup(&part, true);
-    write_media_body(resp, &part, MAX_INIT_BYTES, cancel, &abort, None)
-        .await
-        .map_err(|e| match e {
-            SegmentBodyError::Network(e) => DomainError::Tool(format!("init map body error: {e}")),
-            SegmentBodyError::Invalid(e) => e,
-            SegmentBodyError::Stopped => DomainError::Tool("Cancelled by user".into()),
-        })?;
-    std::fs::rename(&part, dest)?;
-    Ok(dest.to_path_buf())
+    Err(DomainError::Tool(last_err))
 }
 
 /// Write a local `.m3u8` playlist referencing downloaded segments (and optional `init.seg`) for FFmpeg `-c copy`.
@@ -629,8 +706,9 @@ async fn download_segments_inner(
 
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .connect_timeout(std::time::Duration::from_secs(12))
-        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(25))
+        .timeout(std::time::Duration::from_secs(180))
         .tcp_nodelay(true)
         .build()
         .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
@@ -751,11 +829,14 @@ async fn download_segments_inner(
                         }
                     }
 
-                    if attempt >= 4 {
+                    if attempt >= 6 {
                         abort_flag.store(true, Ordering::Relaxed);
                         return Err(DomainError::Tool(format!("HLS segment {idx} failed after retries")));
                     }
-                    let backoff = retry_after_ms.unwrap_or(300 * u64::from(attempt));
+                    let exp_ms = 500u64
+                        .saturating_mul(1u64 << (attempt - 1).min(4))
+                        .min(8_000);
+                    let backoff = retry_after_ms.unwrap_or(exp_ms);
                     if backoff > 0 {
                         tokio::select! {
                             _ = wait_for_stop(&cancel, &abort_flag) => return Ok(()),

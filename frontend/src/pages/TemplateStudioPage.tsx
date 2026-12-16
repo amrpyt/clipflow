@@ -20,6 +20,7 @@ import { clamp } from "../editor/geometry";
 import { validateImportedComposition } from "../editor/validateComposition";
 import { MAX_CAPTION_CUES, validCaptionCue } from "../editor/captionCues";
 import { downloadTextFile } from "./discoverModel";
+import { localizeError } from "../utils/errorLocalization";
 import type { CompositionDocument, FrameSource, MediaAsset } from "../types";
 
 function midpoint(source?: FrameSource) {
@@ -235,7 +236,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
       onNotify(`تم حفظ القالب "${saved.name}" بنجاح!`);
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "فشل حفظ القالب");
+      setError(localizeError(err instanceof Error ? err.message : "فشل حفظ القالب").friendly);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -246,6 +247,8 @@ export const TemplateStudioPage: React.FC<Props> = ({
     if (savingRef.current) return;
     if (!state.doc.templateId) return;
     if (!window.confirm(`هل أنت متأكد من حذف القالب "${state.doc.name}"؟`)) return;
+    savingRef.current = true;
+    setSaving(true);
     setError(null);
     try {
       await api.deleteComposition(state.doc.templateId);
@@ -260,7 +263,10 @@ export const TemplateStudioPage: React.FC<Props> = ({
       });
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "فشل حذف القالب");
+      setError(localizeError(err instanceof Error ? err.message : "فشل حذف القالب").friendly);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   }
 
@@ -328,8 +334,17 @@ export const TemplateStudioPage: React.FC<Props> = ({
         setPreviewUrl(url);
         setShowAuthoritative(true);
       }
-    } catch {
-      if (!ctrl.signal.aborted) setError("تعذر تحميل اللقطة. راجع رابط الفيديو والتوقيت وحاول تاني.");
+    } catch (err) {
+      if (!ctrl.signal.aborted) {
+        const raw = err instanceof Error ? err.message : "";
+        const loc = raw ? localizeError(raw) : null;
+        const isGeneric = !loc || loc.friendly.startsWith("حصلت مشكلة أثناء المعالجة");
+        setError(
+          isGeneric
+            ? "تعذر تحميل اللقطة. راجع رابط الفيديو والتوقيت وحاول تاني."
+            : `تعذر تحميل اللقطة: ${loc.friendly}`,
+        );
+      }
     } finally {
       if (ref.current === ctrl) loading(false);
     }

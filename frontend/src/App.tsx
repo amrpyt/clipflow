@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronDown,
   Download,
+  ExternalLink,
   Layers,
   Loader2,
   Palette,
@@ -12,15 +14,17 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  X,
   Youtube,
   Zap,
 } from "lucide-react";
 import { api, type BootstrapState, type UpdateInfo } from "./api";
 import { BrandLogo } from "./components/BrandLogo";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsFeedback } from "./components/SettingsModal";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { QueuePage } from "./pages/QueuePage";
 import { TemplateStudioPage } from "./pages/TemplateStudioPage";
+import { localizeError } from "./utils/errorLocalization";
 import { formatQueueProgress, isActiveJobStage } from "./utils/jobProgress";
 import type {
   AppSettings,
@@ -73,10 +77,20 @@ export default function App() {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
   const [connecting, setConnecting] = useState(false);
-  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [settingsMsg, setSettingsMsg] = useState<SettingsFeedback | null>(null);
+  const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: "success" | "error" } | null>(null);
+  const toastTimerRef = useRef<number | undefined>(undefined);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
+  const [bootstrapPollEpoch, setBootstrapPollEpoch] = useState(0);
+  const [retryingBootstrap, setRetryingBootstrap] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateBanner, setUpdateBanner] = useState<{
+    tone: "info" | "error";
+    text: string;
+    technical?: string | null;
+    canReload?: boolean;
+  } | null>(null);
   const [appVersion, setAppVersion] = useState<string>("");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
@@ -87,6 +101,7 @@ export default function App() {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
@@ -132,12 +147,12 @@ export default function App() {
       );
       if (!ok) return;
     }
-    notify("تم إغلاق ClipFlow — يمكنك إغلاق النافذة الآن.");
     try {
       await api.shutdownApp();
+      notify("تم إغلاق ClipFlow — يمكنك إغلاق النافذة الآن.");
       setTimeout(() => window.close(), 350);
-    } catch {
-      // ignore
+    } catch (err) {
+      notify(localizeError(err instanceof Error ? err.message : "تعذر إغلاق البرنامج الآن").friendly, "error");
     }
   }
 
@@ -147,14 +162,18 @@ export default function App() {
       const info = await api.checkUpdate();
       setUpdateInfo(info);
       if (manual) {
+        setUpdateBanner(null);
         notify(
           info.updateAvailable
             ? `تحديث جديد متاح: v${info.latestVersion}!`
             : `أنت على أحدث إصدار (v${info.currentVersion}) ✓`,
         );
       }
-    } catch {
-      if (manual) notify("تعذر الاتصال بـ GitHub لفحص التحديثات");
+    } catch (err) {
+      if (manual) {
+        const loc = localizeError(err instanceof Error ? err.message : "تعذر الاتصال بـ GitHub لفحص التحديثات");
+        notify(loc.friendly, "error");
+      }
     } finally {
       setCheckingUpdate(false);
     }
@@ -162,33 +181,75 @@ export default function App() {
 
   async function handleApplyUpdate() {
     setUpdatingApp(true);
-    notify("جاري تحميل التحديث وإعادة تشغيل ClipFlow تلقائياً...");
+    setUpdateBanner({
+      tone: "info",
+      text: "جاري تحميل التحديث والتحقق من التوقيع الرقمي وإعادة التشغيل تلقائياً...",
+    });
+    const prevVersion = appVersion;
     try {
       const res = await api.applyUpdate();
+      if (!res.restarting) {
+        setUpdatingApp(false);
+        setUpdateBanner(null);
+        notify(`أنت بالفعل على أحدث إصدار (v${res.latestVersion}) ✓`);
+        return;
+      }
       const targetVer = res.latestVersion;
-      // Poll /api/health until the restarted binary comes back online (up to 30s)
-      const deadline = Date.now() + 30_000;
+      setUpdateBanner({
+        tone: "info",
+        text: `تم التحقق من التحديث v${targetVer} — جاري إعادة تشغيل ClipFlow...`,
+      });
+      // Poll /api/health up to 65s (matches watchdog restart + Windows Defender scan window).
+      const deadline = Date.now() + 65_000;
+      let sawDisconnect = false;
+      let oldVersionHits = 0;
       await new Promise((r) => setTimeout(r, 1200));
       while (Date.now() < deadline && !unmountedRef.current) {
         try {
-          const h = await api.health();
-          if (h?.ok && (!targetVer || h.version === targetVer)) {
-            window.location.reload();
-            return;
+          const h = await fetch("/api/health", {
+            signal: AbortSignal.timeout(2000),
+            cache: "no-store",
+          }).then((r) => (r.ok ? r.json() : null));
+          if (h?.ok) {
+            if (!targetVer || h.version === targetVer) {
+              window.location.reload();
+              return;
+            }
+            if (sawDisconnect && prevVersion && h.version === prevVersion) {
+              oldVersionHits += 1;
+              if (oldVersionHits >= 3) {
+                setUpdatingApp(false);
+                setUpdateBanner({
+                  tone: "error",
+                  text: `تراجع التحديث التلقائي تلقائياً للنسخة السابقة (v${prevVersion}) لحماية البرنامج — تقدر تحمّل النسخة الجديدة من GitHub مباشرة.`,
+                });
+                return;
+              }
+            }
           }
         } catch {
-          // Server is restarting; keep polling
+          sawDisconnect = true;
         }
-        await new Promise((r) => setTimeout(r, 700));
+        await new Promise((r) => setTimeout(r, 800));
       }
-      window.location.reload();
+      setUpdatingApp(false);
+      setUpdateBanner({
+        tone: "error",
+        text: "انتهت مهلة انتظار إعادة التشغيل التلقائي — اضغط «إعادة تحميل الصفحة» أو افتح ClipFlow مرة أخرى.",
+        canReload: true,
+      });
     } catch (err) {
       setUpdatingApp(false);
-      notify(err instanceof Error ? err.message : "فشل التحديث التلقائي");
+      const loc = localizeError(err instanceof Error ? err.message : "فشل التحديث التلقائي");
+      setUpdateBanner({
+        tone: "error",
+        text: loc.friendly,
+        technical: loc.technical,
+      });
     }
   }
 
-  // Poll first-run auto-bootstrapper only if tools are not ready yet (resilient to transient errors)
+  // Poll first-run auto-bootstrapper while downloading or before first error; stop polling on failure until Retry.
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
@@ -197,12 +258,12 @@ export default function App() {
         const st = await api.getBootstrap();
         if (!active) return;
         setBootstrap(st);
-        if (!st.ready) {
+        if (!st.ready && (st.downloading || !st.error)) {
           timer = window.setTimeout(poll, 800);
         }
       } catch {
         if (active) {
-          timer = window.setTimeout(poll, 2000);
+          timer = window.setTimeout(poll, 2500);
         }
       }
     }
@@ -211,11 +272,15 @@ export default function App() {
       active = false;
       if (timer) window.clearTimeout(timer);
     };
-  }, []);
+  }, [bootstrapPollEpoch]);
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+  const notify = useCallback((msg: string, tone: "success" | "error" = "success") => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    setToast({ text: msg, tone });
+    toastTimerRef.current = window.setTimeout(
+      () => setToast((cur) => (cur?.text === msg ? null : cur)),
+      tone === "error" ? 5500 : 3200,
+    );
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -269,23 +334,39 @@ export default function App() {
     setConnecting(true);
     try {
       const { url } = await api.getYoutubeAuthUrl();
-      window.open(url, "_blank", "width=560,height=700");
+      const popup = window.open(url, "_blank", "width=560,height=700");
+      if (!popup) {
+        notify("المتصفح منع فتح نافذة Google — اسمح بالنوافذ المنبثقة وحاول تاني.", "error");
+        return;
+      }
       const deadline = Date.now() + 90_000;
       const beforeSig = accounts.map((a) => `${a.id}:${a.channelTitle}`).join("|");
+      let linked = false;
       while (Date.now() < deadline && !unmountedRef.current) {
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, 1500));
         if (unmountedRef.current) return;
         const fresh = await api.listAccounts().catch(() => null);
-        if (!fresh) continue;
-        const freshSig = fresh.map((a) => `${a.id}:${a.channelTitle}`).join("|");
-        if (fresh.length > accounts.length || freshSig !== beforeSig) {
+        if (fresh) {
+          const freshSig = fresh.map((a) => `${a.id}:${a.channelTitle}`).join("|");
+          if (fresh.length > accounts.length || freshSig !== beforeSig) {
+            setAccounts(fresh);
+            notify("تم ربط قناة يوتيوب بنجاح!");
+            linked = true;
+            break;
+          }
+        }
+        if (popup.closed) break;
+      }
+      if (!linked && !unmountedRef.current) {
+        const fresh = await api.listAccounts().catch(() => null);
+        const freshSig = fresh?.map((a) => `${a.id}:${a.channelTitle}`).join("|") ?? "";
+        if (fresh && (fresh.length > accounts.length || freshSig !== beforeSig)) {
           setAccounts(fresh);
           notify("تم ربط قناة يوتيوب بنجاح!");
-          break;
         }
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : "تعذر بدء ربط قناة يوتيوب");
+      notify(localizeError(err instanceof Error ? err.message : "تعذر بدء ربط قناة يوتيوب").friendly, "error");
     } finally {
       if (!unmountedRef.current) setConnecting(false);
     }
@@ -447,9 +528,16 @@ export default function App() {
                             type="button"
                             title="فصل القناة"
                             onClick={async () => {
-                              await api.deleteAccount(acc.id);
-                              setAccounts((prev) => prev.filter((a) => a.id !== acc.id));
-                              notify(`تم فصل قناة "${acc.channelTitle}"`);
+                              try {
+                                await api.deleteAccount(acc.id);
+                                setAccounts((prev) => prev.filter((a) => a.id !== acc.id));
+                                notify(`تم فصل قناة "${acc.channelTitle}"`);
+                              } catch (err) {
+                                notify(
+                                  localizeError(err instanceof Error ? err.message : "تعذر فصل القناة").friendly,
+                                  "error",
+                                );
+                              }
                             }}
                             className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                           >
@@ -488,9 +576,17 @@ export default function App() {
               type="button"
               onClick={() => {
                 setSettingsMsg(null);
+                setSettingsLoadError(null);
                 setSettingsOpen(true);
                 if (!settings) {
-                  api.getSettings().then(setSettings).catch(() => {});
+                  api
+                    .getSettings()
+                    .then(setSettings)
+                    .catch((err) =>
+                      setSettingsLoadError(
+                        localizeError(err instanceof Error ? err.message : "تعذر تحميل الإعدادات").friendly,
+                      ),
+                    );
                 }
               }}
               aria-label="الإعدادات"
@@ -514,42 +610,162 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6">
-        {bootstrap && !bootstrap.ready && (
-          <div className="mb-5 rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    جاري تجهيز محرك الفيديو تلقائياً (لأول مرة فقط)
-                  </h3>
-                  <p className="text-xs text-slate-600">{bootstrap.step}</p>
-                </div>
+        {updateBanner && (
+          <div
+            className={`mb-5 rounded-2xl border p-4 text-xs shadow-sm ${
+              updateBanner.tone === "error"
+                ? "border-rose-200 bg-rose-50 text-rose-800"
+                : "border-violet-200 bg-violet-50 text-violet-900"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold">
+                {updateBanner.tone === "info" ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 text-rose-600" />
+                )}
+                <span>{updateBanner.text}</span>
               </div>
-              <span dir="ltr" className="rounded-xl bg-indigo-50 px-3 py-1 font-mono text-sm font-bold text-indigo-700">
-                {Math.round(bootstrap.progress * 100)}%
-              </span>
-            </div>
-            <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-              <div
-                style={{ width: `${Math.max(4, Math.round(bootstrap.progress * 100))}%` }}
-                className="h-full rounded-full bg-indigo-600 transition-all duration-300"
-              />
-            </div>
-            {bootstrap.error && (
-              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                <span>{bootstrap.error}</span>
-                <button
-                  type="button"
-                  onClick={() => api.startBootstrap().then(setBootstrap).catch(() => {})}
-                  className="rounded-lg bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-700"
-                >
-                  إعادة المحاولة
-                </button>
+              <div className="flex items-center gap-2">
+                {updateBanner.canReload && (
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="rounded-lg bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800"
+                  >
+                    إعادة تحميل الصفحة
+                  </button>
+                )}
+                {updateBanner.tone === "error" && updateInfo?.releaseUrl && (
+                  <a
+                    href={updateInfo.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    تحميل يدوي من GitHub
+                  </a>
+                )}
+                {!updatingApp && (
+                  <button
+                    type="button"
+                    onClick={() => setUpdateBanner(null)}
+                    aria-label="إغلاق"
+                    className="rounded-lg p-1 hover:bg-black/5"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
+            </div>
+            {updateBanner.technical && (
+              <details className="mt-2">
+                <summary className="cursor-pointer font-semibold opacity-80">التفاصيل التقنية</summary>
+                <pre dir="ltr" className="mt-1 overflow-x-auto rounded-lg bg-white/80 p-2 font-mono text-[11px] text-slate-700">
+                  {updateBanner.technical}
+                </pre>
+              </details>
             )}
           </div>
         )}
+        {bootstrap && !bootstrap.ready && (() => {
+          const isFailed = !bootstrap.downloading && !!bootstrap.error;
+          const locBootErr = bootstrap.error ? localizeError(bootstrap.error) : null;
+          return (
+            <div
+              className={`mb-5 rounded-2xl border bg-white p-5 shadow-sm ${
+                isFailed ? "border-rose-200" : "border-indigo-200"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  {bootstrap.downloading ? (
+                    <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+                  ) : (
+                    <AlertCircle className="h-5 w-5 text-rose-600" />
+                  )}
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {bootstrap.downloading
+                        ? "جاري تجهيز محرك الفيديو تلقائياً (لأول مرة فقط)"
+                        : "توقف تجهيز محرك الفيديو — اضغط «إعادة المحاولة»"}
+                    </h3>
+                    <p className="text-xs text-slate-600">{bootstrap.step}</p>
+                  </div>
+                </div>
+                <span
+                  dir="ltr"
+                  className={`rounded-xl px-3 py-1 font-mono text-sm font-bold ${
+                    isFailed ? "bg-rose-50 text-rose-700" : "bg-indigo-50 text-indigo-700"
+                  }`}
+                >
+                  {Math.round(bootstrap.progress * 100)}%
+                </span>
+              </div>
+              {bootstrap.missing.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-slate-500">الأدوات المطلوبة:</span>
+                  {bootstrap.missing.map((tool) => (
+                    <span
+                      key={tool}
+                      dir="ltr"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono font-semibold text-slate-700"
+                    >
+                      {tool}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  style={{ width: `${Math.max(4, Math.round(bootstrap.progress * 100))}%` }}
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    isFailed ? "bg-rose-500" : "bg-indigo-600"
+                  }`}
+                />
+              </div>
+              {!bootstrap.downloading && (
+                <div className="mt-3 space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{locBootErr?.friendly ?? "بعض الأدوات الأساسية لم تكتمل بعد — اضغط إعادة المحاولة."}</span>
+                    <button
+                      type="button"
+                      disabled={retryingBootstrap}
+                      onClick={async () => {
+                        setRetryingBootstrap(true);
+                        try {
+                          const next = await api.startBootstrap();
+                          setBootstrap(next);
+                          setBootstrapPollEpoch((n) => n + 1);
+                        } catch (err) {
+                          notify(
+                            localizeError(err instanceof Error ? err.message : "تعذر إعادة تحميل الأدوات").friendly,
+                            "error",
+                          );
+                        } finally {
+                          setRetryingBootstrap(false);
+                        }
+                      }}
+                      className="rounded-lg bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      {retryingBootstrap ? "جاري البدء..." : "إعادة المحاولة"}
+                    </button>
+                  </div>
+                  {locBootErr?.technical && (
+                    <details>
+                      <summary className="cursor-pointer font-semibold opacity-80">التفاصيل التقنية</summary>
+                      <pre dir="ltr" className="mt-1 overflow-x-auto rounded-lg bg-white/80 p-2 font-mono text-[11px] text-slate-700">
+                        {locBootErr.technical}
+                      </pre>
+                    </details>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
         <div className={tab === "discover" ? undefined : "hidden"} aria-hidden={tab !== "discover"}>
           <DiscoverPage
             compositions={compositions}
@@ -591,19 +807,39 @@ export default function App() {
       </main>
 
       {toast && (
-        <div className="fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-xs font-semibold text-white shadow-xl">
-          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-          <span>{toast}</span>
+        <div
+          className={`fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-semibold text-white shadow-xl ${
+            toast.tone === "error" ? "bg-rose-700" : "bg-slate-900"
+          }`}
+        >
+          {toast.tone === "error" ? (
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-200" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          )}
+          <span>{toast.text}</span>
         </div>
       )}
 
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        loadError={settingsLoadError}
         settingsMsg={settingsMsg}
         accounts={accounts}
         connecting={connecting}
         onClose={() => setSettingsOpen(false)}
+        onRetryLoad={() => {
+          setSettingsLoadError(null);
+          api
+            .getSettings()
+            .then(setSettings)
+            .catch((err) =>
+              setSettingsLoadError(
+                localizeError(err instanceof Error ? err.message : "تعذر تحميل الإعدادات").friendly,
+              ),
+            );
+        }}
         onSettingsChange={setSettings}
         onSettingsMsg={setSettingsMsg}
         onAccountRemoved={(id) => setAccounts((prev) => prev.filter((a) => a.id !== id))}

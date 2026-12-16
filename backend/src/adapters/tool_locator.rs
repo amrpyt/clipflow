@@ -68,8 +68,9 @@ impl ToolPaths {
         if self.auto_editor.is_none() {
             out.push("auto-editor");
         }
-        // yt-dlp 2026+ requires Deno (or Node) to solve YouTube JS n-challenges for 720p/1080p/4K.
-        if self.deno.is_none() && find_tool("node").is_none() {
+        // yt-dlp 2026+ requires Deno to solve YouTube JS n-challenges reliably across laptops
+        // (system Node on PATH may be too old, e.g. Node 14/16/18).
+        if self.deno.is_none() {
             out.push("deno");
         }
         out
@@ -190,12 +191,63 @@ pub fn ffmpeg_friendly_path(path: &std::path::Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// Attach a filtergraph script file to an FFmpeg command using the modern `-/filter_complex`
-/// syntax (required on FFmpeg 8.1+/master where `-filter_complex_script` was removed, and
-/// supported since FFmpeg 7.0), with Windows verbatim path sanitization.
+/// Parse the FFmpeg major version from `ffmpeg -version` output (returns `None` for git/master builds).
+pub fn parse_ffmpeg_major_version(version_output: &str) -> Option<u32> {
+    let first_line = version_output.lines().next()?;
+    let after = first_line.strip_prefix("ffmpeg version ")?;
+    let token = after.split_whitespace().next()?;
+    let trimmed = token.trim_start_matches(['n', 'v', 'N', 'V']);
+    let major_str: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if major_str.is_empty() {
+        None
+    } else {
+        major_str.parse::<u32>().ok()
+    }
+}
+
+/// Detect once per FFmpeg binary path whether it supports `-/filter_complex` (FFmpeg 7.0+ and
+/// master/8.1+, where `-filter_complex_script` was removed). Older FFmpeg 4/5/6 installs on
+/// system PATH fall back to `-filter_complex_script`.
+pub fn ffmpeg_supports_slash_filter_complex(ffmpeg: &std::path::Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(&supported) = guard.get(ffmpeg)
+    {
+        return supported;
+    }
+    let supported = bg_command(ffmpeg)
+        .arg("-version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            match parse_ffmpeg_major_version(&text) {
+                Some(major) => major >= 7,
+                // Git/master/nightly builds are always modern FFmpeg (7+/8+).
+                None => true,
+            }
+        })
+        .unwrap_or(true);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(ffmpeg.to_path_buf(), supported);
+    }
+    supported
+}
+
+/// Attach a filtergraph script file to an FFmpeg command, automatically selecting
+/// `-/filter_complex` on FFmpeg 7.0+/8.1+/master and `-filter_complex_script` on legacy 4/5/6,
+/// with Windows verbatim path sanitization.
 pub fn apply_filter_complex_script(cmd: &mut std::process::Command, script_path: &std::path::Path) {
-    cmd.arg("-/filter_complex")
-        .arg(ffmpeg_friendly_path(script_path));
+    let flag = if ffmpeg_supports_slash_filter_complex(std::path::Path::new(cmd.get_program())) {
+        "-/filter_complex"
+    } else {
+        "-filter_complex_script"
+    };
+    cmd.arg(flag).arg(ffmpeg_friendly_path(script_path));
 }
 
 pub fn probe_has_audio(ffprobe: &std::path::Path, media: &std::path::Path) -> Option<bool> {
@@ -236,4 +288,29 @@ pub fn probe_duration_sec(ffprobe: &std::path::Path, media: &std::path::Path) ->
         .parse::<f64>()
         .ok()
         .filter(|d| d.is_finite() && *d > 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ffmpeg_major_version;
+
+    #[test]
+    fn parses_ffmpeg_major_versions_for_filter_complex_compat() {
+        assert_eq!(
+            parse_ffmpeg_major_version("ffmpeg version 6.1.1-essentials_build-www.gyan.dev"),
+            Some(6)
+        );
+        assert_eq!(
+            parse_ffmpeg_major_version("ffmpeg version n8.1-latest-win64-gpl-8.1"),
+            Some(8)
+        );
+        assert_eq!(
+            parse_ffmpeg_major_version("ffmpeg version 7.0.2 Copyright (c) 2000-2024"),
+            Some(7)
+        );
+        assert_eq!(
+            parse_ffmpeg_major_version("ffmpeg version N-118200-g1234567890-20260401"),
+            None
+        );
+    }
 }

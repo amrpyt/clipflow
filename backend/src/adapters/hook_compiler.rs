@@ -160,7 +160,9 @@ fn detect_silence_spans(
     ])
     .arg(format!("{start_sec:.6}"))
     .arg("-i")
-    .arg(raw_source)
+    .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+        raw_source,
+    ))
     .arg("-t")
     .arg(format!("{duration_sec:.6}"))
     .args(["-map", "0:a:0", "-af"])
@@ -202,7 +204,26 @@ fn build_hook_badge_ass(
     let margin_v = ((ch as f32 * 0.045).round() as u32).max(30);
     let dur = total_dur_sec.max(1.0);
     let end_ts = fmt_ass_time(dur);
-    let safe_text = badge_text.trim().replace('\n', "\\N");
+    // Strip non-BMP symbols/emojis (which libass renders as tofu boxes on Windows) and escape ASS braces.
+    let cleaned_text: String = badge_text
+        .trim()
+        .chars()
+        .filter(|&c| (c as u32) <= 0xFFFF)
+        .collect();
+    let escaped_text = cleaned_text
+        .trim()
+        .replace('\\', " ")
+        .replace('{', "(")
+        .replace('}', ")")
+        .replace('\n', "\\N");
+    let has_arabic = escaped_text
+        .chars()
+        .any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF));
+    let safe_text = if has_arabic {
+        format!("\u{202B}{escaped_text}\u{202C}")
+    } else {
+        escaped_text
+    };
 
     // Smooth pulsing broadcast glow/flash animation every 0.65s (bright -> soft dim -> bright)
     let mut pulse_tags = String::from("\\fad(180,180)");
@@ -230,7 +251,7 @@ fn build_hook_badge_ass(
         ScaledBorderAndShadow: yes\n\n\
         [V4+ Styles]\n\
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-        Style: HookBadge,Noto Sans Arabic,{font_size},{primary_color},&H000000FF,{outline_color},&HC00F0A1E,1,0,0,0,100,100,0,0,3,12,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
+        Style: HookBadge,Segoe UI,{font_size},{primary_color},&H000000FF,{outline_color},&HC00F0A1E,1,0,0,0,100,100,0,0,3,12,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
         [Events]\n\
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
         Dialogue: 0,0:00:00.00,{end_ts},HookBadge,,0,0,0,,{{{pulse_tags}}}{safe_text}\n"
@@ -244,17 +265,6 @@ fn fmt_ass_time(sec: f64) -> String {
     let s = (cs % 6_000) / 100;
     let c = cs % 100;
     format!("{h}:{m:02}:{s:02}.{c:02}")
-}
-
-fn escape_ass_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .replace(':', "\\:")
-        .replace('\'', "\\'")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
-        .replace(',', "\\,")
-        .replace(';', "\\;")
 }
 
 /// Render the configured Hook Intro from `raw_source` (offset by `media_origin_sec`) and prepend it
@@ -442,8 +452,7 @@ pub fn render_hook_sections(
             monochrome,
         );
         std::fs::write(&ass_path, ass_content)?;
-        let esc = escape_ass_path(&ass_path);
-        filters.push(format!("{v_cur}ass='{esc}'[h_v2]"));
+        filters.push(format!("{v_cur}ass='hook_badge.ass'[h_v2]"));
         v_cur = "[h_v2]".to_string();
     }
 
@@ -473,6 +482,7 @@ pub fn render_hook_sections(
     std::fs::write(&script_path, filters.join(";\n"))?;
 
     let mut cmd = bg_command(ffmpeg);
+    cmd.current_dir(crate::adapters::tool_locator::ffmpeg_friendly_path(tmp_dir));
     cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
     if independent {
         for &(path, start, end) in sections {
@@ -485,13 +495,12 @@ pub fn render_hook_sections(
                 &format!("{:.6}", end - start),
                 "-i",
             ])
-            .arg(path);
+            .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(path));
         }
     } else {
-        cmd.arg("-ss")
-            .arg(format!("{seek:.6}"))
-            .arg("-i")
-            .arg(sections[0].0);
+        cmd.arg("-ss").arg(format!("{seek:.6}")).arg("-i").arg(
+            crate::adapters::tool_locator::ffmpeg_friendly_path(sections[0].0),
+        );
     }
     cmd.arg("-i")
         .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
@@ -514,7 +523,9 @@ pub fn render_hook_sections(
         "-movflags",
         "+faststart",
     ])
-    .arg(&hook_mp4);
+    .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+        &hook_mp4,
+    ));
 
     let out = process::output(
         &mut cmd,
@@ -538,9 +549,9 @@ pub fn render_hook_sections(
     let to_ts = |src: &Path, dst: &Path| -> AppResult<()> {
         let mut cmd = bg_command(ffmpeg);
         cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-            .arg(src)
+            .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(src))
             .args(["-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "mpegts"])
-            .arg(dst);
+            .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(dst));
         let o = process::output(
             &mut cmd,
             Duration::from_secs(3600),
@@ -560,11 +571,11 @@ pub fn render_hook_sections(
     to_ts(main_video, &main_ts)?;
 
     let list_path = tmp_dir.join("concat.txt");
-    let esc_hook = hook_ts
+    let esc_hook = crate::adapters::tool_locator::ffmpeg_friendly_path(&hook_ts)
         .to_string_lossy()
         .replace('\\', "/")
         .replace('\'', "'\\''");
-    let esc_main = main_ts
+    let esc_main = crate::adapters::tool_locator::ffmpeg_friendly_path(&main_ts)
         .to_string_lossy()
         .replace('\\', "/")
         .replace('\'', "'\\''");
@@ -587,12 +598,16 @@ pub fn render_hook_sections(
             "0",
             "-i",
         ])
-        .arg(&list_path)
+        .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+            &list_path,
+        ))
         .args(["-c", "copy"]);
     if has_audio {
         cat_cmd.args(["-bsf:a", "aac_adtstoasc"]);
     }
-    cat_cmd.args(["-movflags", "+faststart"]).arg(&stitched);
+    cat_cmd.args(["-movflags", "+faststart"]).arg(
+        crate::adapters::tool_locator::ffmpeg_friendly_path(&stitched),
+    );
     let cat_out = process::output(
         &mut cat_cmd,
         Duration::from_secs(3600),

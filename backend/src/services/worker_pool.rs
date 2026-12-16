@@ -899,25 +899,61 @@ impl PipelineService {
                 0.05,
                 "جاري الاتصال بيوتيوب وبدء التحميل...".into(),
             );
-            let svc = self.clone();
-            let jid = job_id.to_string();
-            self.media
-                .download_section(
-                    SectionDownloadRequest {
-                        url: job.url.clone(),
-                        start_sec: job.start_sec,
-                        end_sec: job.end_sec,
-                        quality: job.quality,
-                        output_dir: temp_dir,
-                        cookies_file: (!settings.cookies_file.trim().is_empty())
-                            .then(|| settings.cookies_file.clone()),
-                    },
-                    cancel.clone(),
-                    Box::new(move |pct, msg| {
-                        svc.update_progress(&jid, JobStage::Downloading, pct * 0.40, msg);
-                    }),
-                )
-                .await?
+            let mut attempt = 0u32;
+            loop {
+                check_cancel(&cancel)?;
+                let svc = self.clone();
+                let jid = job_id.to_string();
+                let res = self
+                    .media
+                    .download_section(
+                        SectionDownloadRequest {
+                            url: job.url.clone(),
+                            start_sec: job.start_sec,
+                            end_sec: job.end_sec,
+                            quality: job.quality,
+                            output_dir: temp_dir.clone(),
+                            cookies_file: (!settings.cookies_file.trim().is_empty())
+                                .then(|| settings.cookies_file.clone()),
+                        },
+                        cancel.clone(),
+                        Box::new(move |pct, msg| {
+                            svc.update_progress(&jid, JobStage::Downloading, pct * 0.40, msg);
+                        }),
+                    )
+                    .await;
+                match res {
+                    Ok(done) => break done,
+                    Err(err)
+                        if attempt < 2
+                            && !cancel.load(Ordering::Relaxed)
+                            && crate::adapters::yt_dlp::is_transient_network_error(
+                                &err.to_string(),
+                            ) =>
+                    {
+                        attempt += 1;
+                        let wait_secs = if attempt == 1 { 4 } else { 10 };
+                        tracing::warn!(
+                            "Transient download network error for job {job_id} (attempt {attempt}/2): {err}; retrying in {wait_secs}s"
+                        );
+                        self.update_progress(
+                            job_id,
+                            JobStage::Downloading,
+                            0.05,
+                            format!(
+                                "انقطع الاتصال مؤقتاً — إعادة المحاولة التلقائية ({attempt}/2) خلال {wait_secs} ثوانٍ…"
+                            ),
+                        );
+                        let until =
+                            std::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
+                        while std::time::Instant::now() < until {
+                            check_cancel(&cancel)?;
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
         };
         let raw_path = acq.file_path.clone();
 

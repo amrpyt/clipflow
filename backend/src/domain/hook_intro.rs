@@ -103,7 +103,7 @@ pub struct HookIntroConfig {
 }
 
 fn default_badge_text() -> String {
-    "تشاهدون في هذه الحلقة 🔥".into()
+    "تشاهدون في هذه الحلقة".into()
 }
 
 fn default_hook_silence() -> SilenceConfig {

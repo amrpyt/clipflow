@@ -68,6 +68,30 @@ pub fn is_bot_or_format_error(stderr: &str) -> bool {
         || low.contains("cookies")
 }
 
+/// Detect transient DNS / Wi-Fi / TLS / rate-limit errors where retrying after a short backoff succeeds.
+pub fn is_transient_network_error(stderr: &str) -> bool {
+    let low = stderr.to_lowercase();
+    low.contains("getaddrinfo failed")
+        || low.contains("failed to resolve")
+        || low.contains("temporary failure in name resolution")
+        || low.contains("name or service not known")
+        || low.contains("transporterror")
+        || low.contains("connection reset")
+        || low.contains("connection aborted")
+        || low.contains("connection refused")
+        || low.contains("remote end closed")
+        || low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("ssl")
+        || low.contains("http error 429")
+        || low.contains("http error 502")
+        || low.contains("http error 503")
+        || low.contains("http error 504")
+        || low.contains("unable to download api page")
+        || low.contains("unable to download webpage")
+        || low.contains("network is unreachable")
+}
+
 // A blocking task cannot be aborted by dropping its Tokio join handle.
 // Signal its cancellation flag if its awaiting future is abandoned.
 struct CancelOnDrop(Option<Arc<AtomicBool>>);
@@ -108,9 +132,24 @@ impl MediaSourcePort for YtDlpAdapter {
             }
 
             let mut last_err = String::new();
-            for (c_opt, client_opt) in attempts {
+            let mut net_retries = 0u32;
+            let mut idx = 0usize;
+            while idx < attempts.len() {
+                let (c_opt, client_opt) = attempts[idx];
                 let mut cmd = bg_command(&bin);
-                cmd.args(["-J", "--no-playlist", "--no-warnings"]);
+                cmd.args([
+                    "-J",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "--socket-timeout",
+                    "20",
+                    "--extractor-retries",
+                    "5",
+                    "--retries",
+                    "5",
+                    "--retry-sleep",
+                    "exp=1:10",
+                ]);
                 apply_js_runtime(&mut cmd);
                 if let Some(client) = client_opt {
                     cmd.args([
@@ -137,9 +176,22 @@ impl MediaSourcePort for YtDlpAdapter {
                     return Ok(meta);
                 }
                 last_err = stderr;
+                if is_transient_network_error(&last_err) && net_retries < 2 {
+                    net_retries += 1;
+                    let delay = Duration::from_secs(u64::from(net_retries) * 2);
+                    let until = std::time::Instant::now() + delay;
+                    while std::time::Instant::now() < until {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(DomainError::Tool("Cancelled by user".into()));
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    continue;
+                }
                 if !is_bot_or_format_error(&last_err) {
                     break;
                 }
+                idx += 1;
             }
             Err(DomainError::Tool(format!(
                 "yt-dlp metadata failed: {last_err}"
@@ -180,6 +232,16 @@ impl MediaSourcePort for YtDlpAdapter {
                     "--skip-download",
                     "--no-playlist",
                     "--no-warnings",
+                    "--socket-timeout",
+                    "20",
+                    "--extractor-retries",
+                    "5",
+                    "--retries",
+                    "5",
+                    "--retry-sleep",
+                    "exp=1:10",
+                    "--sleep-subtitles",
+                    "1",
                     "--write-subs",
                     "--write-auto-subs",
                     "--sub-langs",
@@ -211,7 +273,9 @@ impl MediaSourcePort for YtDlpAdapter {
                 }
                 last_ok = out.status.success();
                 last_stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                if !is_bot_or_format_error(&last_stderr) {
+                if !is_bot_or_format_error(&last_stderr)
+                    && !is_transient_network_error(&last_stderr)
+                {
                     break;
                 }
             }
@@ -421,7 +485,7 @@ impl MediaSourcePort for YtDlpAdapter {
                 } else {
                     last_line
                 };
-                if !is_bot_or_format_error(&last_err) {
+                if !is_bot_or_format_error(&last_err) && !is_transient_network_error(&last_err) {
                     break;
                 }
             }
@@ -526,7 +590,21 @@ async fn try_parallel_hls_download(
 
         for (c_opt, client_opt) in attempts {
             let mut cmd = bg_command(&yt);
-            cmd.args(["--no-playlist", "--no-warnings", "-g", "-f", &fmt]);
+            cmd.args([
+                "--no-playlist",
+                "--no-warnings",
+                "--socket-timeout",
+                "20",
+                "--extractor-retries",
+                "4",
+                "--retries",
+                "4",
+                "--retry-sleep",
+                "exp=1:6",
+                "-g",
+                "-f",
+                &fmt,
+            ]);
             apply_js_runtime(&mut cmd);
             if let Some(client) = client_opt {
                 cmd.args([
@@ -828,8 +906,15 @@ pub(crate) fn build_hls_mux_command(
             .arg(audio)
             .args(["-map", "0:v:0", "-map", "1:a:0", "-shortest"]);
     }
-    cmd.args(["-c", "copy", "-movflags", "+faststart"])
-        .arg(output);
+    cmd.args([
+        "-c",
+        "copy",
+        "-avoid_negative_ts",
+        "make_zero",
+        "-movflags",
+        "+faststart",
+    ])
+    .arg(output);
     cmd
 }
 
@@ -847,13 +932,19 @@ pub fn build_download_args(
         "--progress".into(),
         "-N".into(),
         "16".into(),
+        "--socket-timeout".into(),
+        "20".into(),
+        "--extractor-retries".into(),
+        "5".into(),
         "--retries".into(),
         "10".into(),
         "--fragment-retries".into(),
         "10".into(),
         "--retry-sleep".into(),
-        "3".into(),
+        "exp=1:10".into(),
         "--no-playlist".into(),
+        "--match-filter".into(),
+        "!is_live".into(),
     ];
     if end_sec > start_sec {
         let start_s = format!("{:.6}", start_sec.max(0.0));
@@ -861,7 +952,7 @@ pub fn build_download_args(
         args.push("--download-sections".into());
         args.push(format!("*{start_s}-{end_s}"));
         args.push("--downloader-args".into());
-        args.push("ffmpeg:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -stats -loglevel warning".into());
+        args.push("ffmpeg:-reconnect 1 -reconnect_streamed 1 -reconnect_on_network_error 1 -reconnect_on_http_error 4xx,5xx -reconnect_delay_max 5 -stats -loglevel warning".into());
     }
     args.extend([
         "-f".into(),
@@ -885,12 +976,46 @@ pub fn build_download_args(
     args
 }
 
-fn effective_cookies(configured: Option<&str>) -> Option<String> {
+/// Per-invocation temporary copy of `cookies.txt`.
+///
+/// `yt-dlp` writes back to `--cookies` on exit; without an isolated copy per process, parallel
+/// downloads race on the file and YouTube cookie rotation truncates the user's saved `cookies.txt`.
+struct ScopedCookies {
+    path_str: String,
+    _temp: Option<tempfile::TempPath>,
+}
+
+impl std::ops::Deref for ScopedCookies {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.path_str
+    }
+}
+
+fn clone_cookies_isolated(source: &Path) -> ScopedCookies {
+    if let Ok(temp) = crate::adapters::workspace::managed_temp_path(".tmp-cookies-", ".txt")
+        && std::fs::copy(source, &temp).is_ok()
+    {
+        let path_str = crate::adapters::tool_locator::ffmpeg_friendly_path(&temp)
+            .to_string_lossy()
+            .into_owned();
+        return ScopedCookies {
+            path_str,
+            _temp: Some(temp),
+        };
+    }
+    ScopedCookies {
+        path_str: source.to_string_lossy().into_owned(),
+        _temp: None,
+    }
+}
+
+fn effective_cookies(configured: Option<&str>) -> Option<ScopedCookies> {
     if let Some(c) = configured
         .map(str::trim)
-        .filter(|s| !s.is_empty() && Path::new(s).exists())
+        .filter(|s| !s.is_empty() && Path::new(s).is_file())
     {
-        return Some(c.to_string());
+        return Some(clone_cookies_isolated(Path::new(c)));
     }
     // Portable fallback: check `cookies.txt` next to `clipflow.exe`.
     if let Ok(exe) = std::env::current_exe()
@@ -898,7 +1023,7 @@ fn effective_cookies(configured: Option<&str>) -> Option<String> {
     {
         let beside = dir.join("cookies.txt");
         if beside.is_file() {
-            return Some(beside.to_string_lossy().into_owned());
+            return Some(clone_cookies_isolated(&beside));
         }
     }
     None
@@ -976,9 +1101,11 @@ pub async fn timeline_audio(url: String, cookies: String) -> AppResult<tempfile:
             "--no-progress",
             "--no-cache-dir",
             "--socket-timeout",
-            "15",
+            "20",
+            "--extractor-retries",
+            "3",
             "--retries",
-            "1",
+            "3",
             "--max-filesize",
             "192M",
             "--match-filter",
@@ -1241,4 +1368,17 @@ fn timeline_metadata_never_fabricates_one_second() {
         parse(r#"{"live_status":"was_live","duration":11759}"#).duration_sec,
         11759.0
     );
+}
+
+#[test]
+fn transient_network_detector_catches_dns_and_transport_blips() {
+    assert!(is_transient_network_error(
+        "ERROR: [youtube] bJl5L8LqPlc: Unable to download API page: Failed to resolve 'www.youtube.com' ([Errno 11001] getaddrinfo failed)"
+    ));
+    assert!(is_transient_network_error(
+        "HTTP Error 503: Service Unavailable"
+    ));
+    assert!(!is_transient_network_error(
+        "ERROR: [youtube] abc: Private video"
+    ));
 }

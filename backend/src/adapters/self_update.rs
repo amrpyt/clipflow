@@ -172,6 +172,7 @@ if ($parentPid -ne 0) {{
   if ($null -ne $previous -and -not $previous.WaitForExit(15000)) {{ exit 1 }}
 }}
 $env:CLIPFLOW_UPDATE_WATCHDOG = '1'
+$env:CLIPFLOW_NO_OPEN = '1'
 $env:CLIPFLOW_PORT = '{port}'
 $env:CLIPFLOW_WATCHDOG_PORT = '{port}'
 $env:CLIPFLOW_WATCHDOG_MARKER = $markerFile
@@ -184,7 +185,7 @@ try {{
     $p = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden -WorkingDirectory (Split-Path -Parent $exe)
   }}
   if ($pidFile -ne '') {{ Set-Content -LiteralPath $pidFile -Value $p.Id -Encoding ASCII }}
-  for ($i = 0; $i -lt 90; $i++) {{
+  for ($i = 0; $i -lt 180; $i++) {{
     if ($p.HasExited) {{ break }}
     try {{
       $request = [System.Net.HttpWebRequest]::Create('http://127.0.0.1:{port}/api/health')
@@ -212,7 +213,10 @@ try {{
   }}
 }} catch {{}}
 if ($healthy) {{
-  if (Test-Path -LiteralPath $old) {{ Remove-Item -LiteralPath $old -Force }}
+  for ($r = 0; $r -lt 10; $r++) {{
+    if (-not (Test-Path -LiteralPath $old)) {{ break }}
+    try {{ Remove-Item -LiteralPath $old -Force -ErrorAction Stop; break }} catch {{ Start-Sleep -Milliseconds 500 }}
+  }}
 }} else {{
   if ($null -ne $p -and -not $p.HasExited) {{
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
@@ -267,9 +271,11 @@ fn spawn_update_watchdog(
         .write(true)
         .create_new(true)
         .open(&script)?;
+    // Write UTF-8 BOM so Windows PowerShell 5.1 preserves Arabic/Unicode user profile paths.
     use std::io::Write;
     if let Err(error) = file
-        .write_all(body.as_bytes())
+        .write_all(b"\xEF\xBB\xBF")
+        .and_then(|_| file.write_all(body.as_bytes()))
         .and_then(|_| file.sync_all())
     {
         drop(file);
@@ -650,6 +656,29 @@ pub async fn apply_latest_update(port: u16) -> AppResult<UpdateInfo> {
     .await
     .map_err(|e| DomainError::Tool(format!("Missing verified release signature: {e}")))?;
     let exe = std::env::current_exe().map_err(|e| DomainError::Tool(e.to_string()))?;
+    if let Some(parent) = exe.parent() {
+        let probe = parent.join(format!(
+            ".clipflow-write-check-{}.tmp",
+            uuid::Uuid::new_v4()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(f) => {
+                drop(f);
+                let _ = std::fs::remove_file(&probe);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(DomainError::Storage(format!(
+                    "لا توجد صلاحية كتابة في مجلد البرنامج ({}) — حمّل المثبّت الجديد يدوياً من GitHub.",
+                    parent.display()
+                )));
+            }
+            Err(_) => {}
+        }
+    }
     let new_path = unique_new_exe_path(&exe);
     let old_path = old_exe_path(&exe);
     if old_path.exists() {

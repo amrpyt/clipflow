@@ -24,7 +24,6 @@ DefaultDirName={localappdata}\Programs\ClipFlow
 DefaultGroupName=ClipFlow
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDir}
@@ -43,6 +42,16 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[InstallDelete]
+Type: files; Name: "{app}\ClipFlow.exe.old"
+Type: files; Name: "{app}\ClipFlow.exe.*.new"
+Type: files; Name: "{app}\ClipFlow.exe.*.failed"
+
+[UninstallDelete]
+Type: files; Name: "{app}\ClipFlow.exe.old"
+Type: files; Name: "{app}\ClipFlow.exe.*.new"
+Type: files; Name: "{app}\ClipFlow.exe.*.failed"
+
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "ClipFlow.exe"; Flags: ignoreversion
 
@@ -52,3 +61,30 @@ Name: "{autodesktop}\ClipFlow"; Filename: "{app}\ClipFlow.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\ClipFlow.exe"; Description: "{cm:LaunchProgram,ClipFlow}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  { Gracefully stop any running headless ClipFlow instance on port 3845 before overwriting ClipFlow.exe }
+  Exec(
+    ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' +
+      'try { ' +
+        '$h = Invoke-RestMethod -Uri ''http://127.0.0.1:3845/api/health'' -TimeoutSec 2 -ErrorAction Stop; ' +
+        'if ($h.app -eq ''clipflow'') { ' +
+          'Invoke-RestMethod -Method Post -Uri ''http://127.0.0.1:3845/api/app/shutdown'' -TimeoutSec 2 -ErrorAction SilentlyContinue | Out-Null; ' +
+          'if ($h.pid) { ' +
+            '$p = Get-Process -Id ([int]$h.pid) -ErrorAction SilentlyContinue; ' +
+            'if ($p) { $p.WaitForExit(5000) | Out-Null } ' +
+          '} ' +
+        '} ' +
+      '} catch {}"',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  );
+  Result := '';
+end;

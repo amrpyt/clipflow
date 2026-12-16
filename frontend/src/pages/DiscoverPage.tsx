@@ -342,19 +342,21 @@ export const DiscoverPage: React.FC<Props> = ({
       const text = (await navigator.clipboard.readText()).trim();
       if (text) updateRow(id, { url: text });
     } catch {
-      // clipboard denied
+      onNotify("تعذر قراءة الحافظة — اضغط Ctrl+V للصق الرابط.");
     }
   }
 
-  async function openRowTimeline(row: ClipRow) {
+  async function openRowTimeline(row: ClipRow, forceRetry = false) {
     if (!row.url.trim()) {
       setError("الصق رابط الفيديو الأول عشان نفتح التايم لاين بتاعه.");
       return;
     }
-    if (row.meta) {
+    const isFallbackMeta = !!(row.meta && row.meta.durationSec === 0 && !row.meta.isLive && row.transcriptError);
+    if (row.meta && !forceRetry && !isFallbackMeta) {
       updateRow(row.id, { timelineOpen: !row.timelineOpen });
       return;
     }
+    setSuccessMsg(null);
     const requestUrl = row.url.trim();
     const request = { url: requestUrl, token: ++nextAnalysisTokenRef.current };
     analysisRequestsRef.current.set(row.id, request);
@@ -413,9 +415,12 @@ export const DiscoverPage: React.FC<Props> = ({
         onNotify(`تم جلب الترانسكريبت بنجاح (${segs.length} جملة) ✓`);
       }
     } catch (err) {
+      const raw = err instanceof Error ? err.message : "تعذر جلب الترانسكريبت من يوتيوب";
+      const loc = localizeError(raw);
+      if (loc.isBotCheck) setError(raw);
       updateRow(row.id, {
         fetchingTranscript: false,
-        transcriptError: err instanceof Error ? localizeError(err.message).friendly : "تعذر جلب الترانسكريبت من يوتيوب",
+        transcriptError: loc.friendly,
       });
     }
   }
@@ -951,9 +956,13 @@ export const DiscoverPage: React.FC<Props> = ({
                         onClick={async () => {
                           const acc = accounts.find((a) => a.id === row.targetAccountId);
                           if (!acc) return;
-                          await api.saveBinding(acc.channelId, row.templateId);
-                          onRefreshBindings();
-                          onNotify(`تم حفظ القالب الافتراضي لقناة "${acc.channelTitle}"`);
+                          try {
+                            await api.saveBinding(acc.channelId, row.templateId);
+                            onRefreshBindings();
+                            onNotify(`تم حفظ القالب الافتراضي لقناة "${acc.channelTitle}"`);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "تعذر حفظ القالب الافتراضي للقناة");
+                          }
                         }}
                         className="text-[10px] font-semibold text-violet-600 hover:underline"
                       >
@@ -1104,21 +1113,35 @@ export const DiscoverPage: React.FC<Props> = ({
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900">
                       <span>
-                        {row.meta?.isLive || (row.meta?.durationSec ?? 0) <= 1
-                          ? "هذا البث ما زال مباشراً أو لم تكتمل معالجته على يوتيوب بعد — لذلك المدة والترانسكريبت غير جاهزين حالياً."
+                        {row.meta?.isLive
+                          ? "هذا البث ما زال مباشراً على يوتيوب — انتظر انتهاء البث لتوفر المدة والترانسكريبت."
                           : row.transcriptError
                             ? localizeError(row.transcriptError).friendly
-                            : "لا يوجد ترانسكريبت متاح لهذا الفيديو من يوتيوب حالياً."}
+                            : (row.meta?.durationSec ?? 0) <= 1
+                              ? "لم تكتمل معالجة البث على يوتيوب بعد — جرّب إعادة التحليل بعد قليل."
+                              : "لا يوجد ترانسكريبت متاح لهذا الفيديو من يوتيوب حالياً."}
                       </span>
-                      <button
-                        type="button"
-                        disabled={row.fetchingTranscript}
-                        onClick={() => handleRetryTranscript(row)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                      >
-                        {row.fetchingTranscript && <Loader2 className="h-3 w-3 animate-spin" />}
-                        إعادة محاولة جلب الترانسكريبت
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {row.meta && row.meta.durationSec === 0 && !row.meta.isLive && (
+                          <button
+                            type="button"
+                            disabled={row.analyzing}
+                            onClick={() => openRowTimeline(row, true)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-white px-2.5 py-1 text-[11px] font-bold text-violet-700 hover:bg-violet-50 disabled:opacity-50"
+                          >
+                            إعادة تحليل الفيديو
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={row.fetchingTranscript}
+                          onClick={() => handleRetryTranscript(row)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          {row.fetchingTranscript && <Loader2 className="h-3 w-3 animate-spin" />}
+                          إعادة محاولة جلب الترانسكريبت
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -1139,15 +1162,19 @@ export const DiscoverPage: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          const s = parsedFrom ?? 0;
-                          const e = parsedTo ?? row.meta?.durationSec ?? 0;
-                          const res = await api.exportSrt(row.segments ?? [], s, e);
-                          downloadTextFile(
-                            `clip-${Math.round(s)}-${Math.round(e)}.srt`,
-                            res.srt,
-                            "text/plain;charset=utf-8",
-                          );
-                          onNotify(`تم تحميل ملف SRT (${res.cueCount} جملة)`);
+                          try {
+                            const s = parsedFrom ?? 0;
+                            const e = parsedTo ?? row.meta?.durationSec ?? 0;
+                            const res = await api.exportSrt(row.segments ?? [], s, e);
+                            downloadTextFile(
+                              `clip-${Math.round(s)}-${Math.round(e)}.srt`,
+                              res.srt,
+                              "text/plain;charset=utf-8",
+                            );
+                            onNotify(`تم تحميل ملف SRT (${res.cueCount} جملة)`);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "تعذر تصدير ملف الترجمة SRT");
+                          }
                         }}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
                       >

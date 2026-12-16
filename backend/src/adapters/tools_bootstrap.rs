@@ -37,13 +37,31 @@ const FFMPEG_MIRRORS: &[(&str, &str, ReleaseSelector, &str)] = &[
         ReleaseSelector::Tag("latest"),
         "ffmpeg-master-latest-win64-gpl.zip",
     ),
-    (
-        "amrpyt",
-        "clipflow",
-        ReleaseSelector::Tag("v2.0.0"),
-        "ClipFlow-v2.0.0-Windows-x64.zip",
-    ),
 ];
+
+async fn resolve_github_asset_with_retry(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    selector: ReleaseSelector,
+    asset_name: &str,
+    tool_label: &str,
+) -> Result<crate::adapters::release_integrity::VerifiedReleaseAsset, String> {
+    let mut last_err = String::new();
+    for attempt in 1..=3u32 {
+        match resolve_github_asset(client, owner, repo, selector, asset_name).await {
+            Ok(asset) => return Ok(asset),
+            Err(e) => {
+                last_err = format!("{tool_label}: {e}");
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt) * 2))
+                        .await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,12 +201,13 @@ async fn run_bootstrap(
 
     if need_ytdlp {
         set_progress(&state, 0.08, "تحميل محرك يوتيوب (yt-dlp)... 1/4");
-        let asset = resolve_github_asset(
+        let asset = resolve_github_asset_with_retry(
             &client,
             "yt-dlp",
             "yt-dlp",
             ReleaseSelector::Latest,
             "yt-dlp.exe",
+            "yt-dlp",
         )
         .await?;
         download_file_atomic(
@@ -207,12 +226,13 @@ async fn run_bootstrap(
 
     if need_ae {
         set_progress(&state, 0.28, "تحميل محرك قص السكتات (auto-editor)... 2/4");
-        let asset = resolve_github_asset(
+        let asset = resolve_github_asset_with_retry(
             &client,
             "WyattBlue",
             "auto-editor",
             ReleaseSelector::Latest,
             "auto-editor-windows-x86_64.exe",
+            "auto-editor",
         )
         .await?;
         download_file_atomic(
@@ -301,12 +321,13 @@ async fn run_bootstrap(
             "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 4/4",
         );
         let deno_zip = tools_dir.join("deno.zip");
-        let asset = resolve_github_asset(
+        let asset = resolve_github_asset_with_retry(
             &client,
             "denoland",
             "deno",
             ReleaseSelector::Latest,
             "deno-x86_64-pc-windows-msvc.zip",
+            "Deno",
         )
         .await?;
         download_file_atomic(
@@ -422,12 +443,57 @@ async fn download_file_atomic(
     p_end: f32,
     label: &str,
 ) -> Result<(), String> {
+    let mut last_err = String::new();
+    for attempt in 1..=3u32 {
+        match download_file_atomic_once(
+            client,
+            url,
+            dest,
+            expected_magic,
+            expected_sha256,
+            state,
+            p_start,
+            p_end,
+            label,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = e;
+                if attempt < 3 {
+                    set_progress(
+                        state,
+                        p_start,
+                        format!("إعادة محاولة {label} ({attempt}/2)…"),
+                    );
+                    tokio::time::sleep(std::time::Duration::from_secs(u64::from(attempt) * 2))
+                        .await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_file_atomic_once(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_magic: &[u8],
+    expected_sha256: &[u8; 32],
+    state: &Arc<Mutex<BootstrapState>>,
+    p_start: f32,
+    p_end: f32,
+    label: &str,
+) -> Result<(), String> {
     let resp = tokio::time::timeout(std::time::Duration::from_secs(30), client.get(url).send())
         .await
         .map_err(|_| format!("انتهت مهلة الاتصال أثناء تحميل {label}"))?
-        .map_err(|e| format!("download failed ({url}): {e}"))?;
+        .map_err(|e| format!("{label}: download failed ({url}): {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("HTTP {} downloading {url}", resp.status()));
+        return Err(format!("{label}: HTTP {} downloading {url}", resp.status()));
     }
     let total = resp.content_length().unwrap_or(0);
     if total > MAX_RELEASE_DOWNLOAD {
@@ -452,7 +518,7 @@ async fn download_file_atomic(
                 .await
                 .map_err(|_| format!("توقف التحميل (انتهت المهلة) أثناء {label}"))?
         {
-            let bytes = chunk.map_err(|e| format!("stream error: {e}"))?;
+            let bytes = chunk.map_err(|e| format!("{label}: stream error: {e}"))?;
             downloaded = downloaded.saturating_add(bytes.len() as u64);
             if downloaded > MAX_RELEASE_DOWNLOAD {
                 return Err(format!("{label}: download exceeds safe size limit"));
@@ -473,6 +539,13 @@ async fn download_file_atomic(
                     state,
                     p_start + frac * (p_end - p_start),
                     format!("{label} ({mb:.1} / {tot_mb:.1} MB)"),
+                );
+            } else {
+                let mb = downloaded as f64 / (1024.0 * 1024.0);
+                set_progress(
+                    state,
+                    (p_start + (p_end - p_start) * 0.5).min(p_end),
+                    format!("{label} ({mb:.1} MB)"),
                 );
             }
         }
