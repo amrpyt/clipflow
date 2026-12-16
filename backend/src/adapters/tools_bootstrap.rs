@@ -20,6 +20,12 @@ use crate::adapters::tool_locator::{ToolPaths, bg_command, managed_tools_dir};
 // Gyan's plain ZIP endpoint is intentionally excluded until a trusted checksum is available.
 const FFMPEG_MIRRORS: &[(&str, &str, ReleaseSelector, &str)] = &[
     (
+        "BtbN",
+        "FFmpeg-Builds",
+        ReleaseSelector::Tag("latest"),
+        "ffmpeg-n8.1-latest-win64-gpl-8.1.zip",
+    ),
+    (
         "yt-dlp",
         "FFmpeg-Builds",
         ReleaseSelector::Tag("latest"),
