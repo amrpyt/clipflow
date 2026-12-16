@@ -30,6 +30,7 @@ import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { VideoPreviewPlayer } from "../components/VideoPreviewPlayer";
 import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
 import { localizeError } from "../utils/errorLocalization";
+import { formatQueueProgress } from "../utils/jobProgress";
 import { parsePublishTags } from "./discoverModel";
 import { singleFlight } from "../utils/singleFlight";
 
@@ -61,26 +62,6 @@ const PIPELINE_STEPS: { key: JobStage; label: string; icon: React.ReactNode }[] 
   { key: "rendering", label: "التمبلت والرندر", icon: <Film className="h-3.5 w-3.5" /> },
   { key: "ready", label: "جاهز للنشر", icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
 ];
-
-function stepIndex(stage: JobStage): number {
-  switch (stage) {
-    case "queued":
-      return -1;
-    case "downloading":
-      return 0;
-    case "analyzingSilence":
-      return 1;
-    case "rendering":
-      return 2;
-    case "ready":
-    case "uploading":
-    case "uploadUncertain":
-    case "done":
-      return 3;
-    default:
-      return -1;
-  }
-}
 
 function Elapsed({ createdAt }: { createdAt: string }) {
   const [now, setNow] = useState(Date.now);
@@ -432,11 +413,12 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
         <div className="space-y-4">
           {filteredJobs.slice(offset, offset + PAGE_SIZE).map((job) => {
             const badge = STAGE_LABEL[job.stage] ?? STAGE_LABEL.queued;
-            const pct = Math.round(Math.min(100, Math.max(0, job.progress * 100)));
+            const prog = formatQueueProgress(job);
+            const pct = prog.overallPct;
             const isActive = ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(
               job.stage,
             );
-            const curStep = stepIndex(job.stage);
+            const curStep = prog.activeStepIndex;
             const localizedErr =
               job.stage === "failed" ? localizeError(job.error || job.statusMessage) : null;
 
@@ -558,20 +540,24 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                 {/* Animated Shimmer Progress Bar + Live Telemetry */}
                 <div className="space-y-2.5">
                   <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className={`relative h-full rounded-full transition-all duration-500 ${
-                        job.stage === "failed"
-                          ? "bg-rose-500"
-                          : job.stage === "done" || job.stage === "ready"
-                            ? "bg-gradient-to-l from-emerald-500 to-teal-500"
-                            : "bg-gradient-to-l from-violet-600 via-indigo-500 to-sky-500"
-                      }`}
-                      style={{ width: `${Math.max(isActive ? 6 : 0, pct)}%` }}
-                    >
-                      {isActive && (
-                        <div className="animate-shimmer absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent" />
-                      )}
-                    </div>
+                    {isActive && pct === 0 ? (
+                      <div className="animate-shimmer h-full w-1/3 rounded-full bg-gradient-to-l from-violet-500/70 via-indigo-400 to-sky-400/70" />
+                    ) : (
+                      <div
+                        className={`relative h-full rounded-full transition-all duration-500 ${
+                          job.stage === "failed"
+                            ? "bg-rose-500"
+                            : job.stage === "done" || job.stage === "ready"
+                              ? "bg-gradient-to-l from-emerald-500 to-teal-500"
+                              : "bg-gradient-to-l from-violet-600 via-indigo-500 to-sky-500"
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      >
+                        {isActive && (
+                          <div className="animate-shimmer absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent" />
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Clean Single Status / Error Message (never duplicated!) */}
@@ -606,17 +592,20 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
                         {isActive && <Zap className="h-3.5 w-3.5 text-amber-500" />}
-                        {job.statusMessage}
+                        {prog.cleanStatus || badge.text}
                       </span>
+                      {isActive && prog.stagePct !== null && (
+                        <span dir="ltr" className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-600">
+                          {badge.text} {prog.stagePct}%
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
 
-                {/* 4-Stage Visual Pipeline Stepper */}
+                {/* Always-Visible 4-Stage Visual Pipeline Stepper */}
                 {job.stage !== "cancelled" && job.stage !== "failed" && (
-                  <details>
-                  <summary className="cursor-pointer text-xs font-semibold text-slate-600">مراحل التجهيز</summary>
-                  <div className="mt-2 grid grid-cols-4 gap-2 rounded-2xl border border-slate-100 bg-slate-50/80 p-2.5">
+                  <div className="grid grid-cols-4 gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 p-2">
                     {PIPELINE_STEPS.map((st, idx) => {
                       const done = curStep > idx || job.stage === "ready" || job.stage === "done";
                       const active = curStep === idx && isActive;
@@ -637,7 +626,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                       );
                     })}
                   </div>
-                  </details>
                 )}
 
                 {/* Action Buttons when Ready / Published */}
