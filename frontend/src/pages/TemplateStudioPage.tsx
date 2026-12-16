@@ -1,4 +1,3 @@
-import type { FrameSource } from "../types";
 import React, { useEffect, useReducer, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { api } from "../api";
@@ -20,7 +19,8 @@ import {
 import { clamp } from "../editor/geometry";
 import { validateImportedComposition } from "../editor/validateComposition";
 import { MAX_CAPTION_CUES, validCaptionCue } from "../editor/captionCues";
-import type { CompositionDocument, MediaAsset } from "../types";
+import { downloadTextFile } from "./discoverModel";
+import type { CompositionDocument, FrameSource, MediaAsset } from "../types";
 
 function midpoint(source?: FrameSource) {
   return String(source?.end == null ? source?.start ?? 0 : (source.start + source.end) / 2);
@@ -357,13 +357,11 @@ export const TemplateStudioPage: React.FC<Props> = ({
   }
 
   function handleExportJson() {
-    const blob = new Blob([JSON.stringify(state.doc, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${state.doc.name || "template"}.clipflow.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(
+      `${state.doc.name || "template"}.clipflow.json`,
+      JSON.stringify(state.doc, null, 2),
+      "application/json",
+    );
   }
 
   function canReplaceNewDraft() {

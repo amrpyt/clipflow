@@ -49,13 +49,13 @@ export function validateImportedComposition(input: unknown): CompositionDocument
     || !["source", "fixed"].includes(String(canvas.fpsMode)) || !record(background)) {
     throw new Error("مقاسات أو بيانات لوحة الفيديو غير صحيحة.");
   }
-  if (background.kind === "solid" ? !string(background.color)
-    : (background.kind === "image" || background.kind === "video") ? !string(background.assetId) || !background.assetId.trim()
-    : background.kind === "blurredSource" ? !numberIn(background.sigma, 0, 200) : true) {
-    throw new Error("بيانات خلفية الفيديو غير صحيحة.");
-  }
   if (!["solid", "image", "video", "blurredSource"].includes(String(background.kind))) {
     throw new Error("نوع خلفية الفيديو غير مدعوم.");
+  }
+  if (background.kind === "solid" ? !string(background.color)
+    : (background.kind === "image" || background.kind === "video") ? !string(background.assetId) || !background.assetId.trim()
+    : !numberIn(background.sigma, 0, 200)) {
+    throw new Error("بيانات خلفية الفيديو غير صحيحة.");
   }
   if (canvas.fpsMode === "fixed" && (!record(canvas.fixedFps)
     || !numberIn(canvas.fixedFps.num, 1, 240000)

@@ -1,4 +1,3 @@
-import type { FrameSource } from "../types";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ClipboardPaste,
@@ -28,41 +27,32 @@ import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { HookIntroPanel, createDefaultHookIntro } from "../components/HookIntroPanel";
 import { MediaTimeline } from "../editor/MediaTimeline";
 import { parseYouTubeVideoId } from "../components/hookPreview";
-import { SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
+import { SILENCE_PRESET_CONFIGS, SILENCE_PRESET_OPTIONS, type SilencePresetId } from "../editor/silencePresets";
 import {
   fmtTime,
   fmtClipTime,
   type ChannelBinding,
   type CompositionDocument,
+  type FrameSource,
   type HookIntroConfig,
   type PublicYoutubeAccount,
   type PublishRequest,
   type QualityPreset,
-  type SilenceConfig,
   type TranscriptSegment,
   type VideoMetadata,
 } from "../types";
 import { localizeError } from "../utils/errorLocalization";
-import { isCurrentAnalysis, parsePublishTags, parseSmartClipLines, resolveBoundTemplateId, validateClipRange } from "./discoverModel";
+import {
+  downloadTextFile,
+  isCurrentAnalysis,
+  parsePublishTags,
+  parseSmartClipLines,
+  parseTimeInput,
+  resolveBoundTemplateId,
+  validateClipRange,
+  validateScheduleInput,
+} from "./discoverModel";
 import { singleFlight } from "../utils/singleFlight";
-
-const SILENCE_MODES: { id: string; label: string; cfg: SilenceConfig }[] = [
-  {
-    id: "auto",
-    label: "تلقائي (موصى به)",
-    cfg: SILENCE_PRESET_CONFIGS.auto,
-  },
-  {
-    id: "fast",
-    label: "قص قوي وسريع",
-    cfg: SILENCE_PRESET_CONFIGS.fast,
-  },
-  {
-    id: "off",
-    label: "بدون قص سكتات",
-    cfg: SILENCE_PRESET_CONFIGS.off,
-  },
-];
 
 interface Props {
   onSources: (sources: FrameSource[]) => void;
@@ -125,22 +115,6 @@ function makeRow(url = "", defaultTemplateId = "", defaultAccountId = ""): ClipR
     hookIntro: createDefaultHookIntro(),
     autoPublish: createDefaultAutoPublish(),
   };
-}
-
-/** Parse `MM:SS` or `HH:MM:SS` (supporting Arabic/Persian digits too) into seconds. */
-function parseTimeInput(raw: string): number | null {
-  const normalized = raw
-    .trim()
-    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
-    .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
-  if (!normalized) return null;
-  const rawParts = normalized.split(":").map((p) => p.trim());
-  if (rawParts.some((p) => p.length === 0)) return null;
-  const parts = rawParts.map((p) => Number(p));
-  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  return null;
 }
 
 export const DiscoverPage: React.FC<Props> = ({
@@ -521,24 +495,22 @@ export const DiscoverPage: React.FC<Props> = ({
           setError(`في «مقطع #${i + 1}» فعّلت النشر التلقائي بدون ربط قناة يوتيوب — اربط قناتك أولاً.`);
           return;
         }
-        let publishAt: string | null = null;
-        let effectivePrivacy = r.autoPublish.privacyStatus;
-        if (r.autoPublish.scheduleEnabled) {
-          const dt = r.autoPublish.scheduleLocal ? new Date(r.autoPublish.scheduleLocal) : null;
-          if (!dt || Number.isNaN(dt.getTime()) || dt.getTime() <= Date.now() + 60_000) {
-            setError(`في «مقطع #${i + 1}» اختر وقت جدولة في المستقبل للنشر التلقائي.`);
-            return;
-          }
-          publishAt = dt.toISOString();
-          effectivePrivacy = "private";
+        const sched = validateScheduleInput(
+          r.autoPublish.scheduleEnabled ? "schedule" : "now",
+          r.autoPublish.scheduleLocal,
+          r.autoPublish.privacyStatus,
+        );
+        if (!sched.ok) {
+          setError(`في «مقطع #${i + 1}» ${sched.error}`);
+          return;
         }
         rowAutoPublish = {
           accountId: effectiveAcc,
           title: baseTitle,
           description: r.autoPublish.description,
           tags: parsePublishTags(r.autoPublish.tagsRaw),
-          privacyStatus: effectivePrivacy,
-          publishAt,
+          privacyStatus: sched.effectivePrivacy,
+          publishAt: sched.publishAtIso ?? null,
           deleteLocalAfterUpload: r.autoPublish.deleteLocalAfterUpload,
           thumbnailAssetId: null,
         };
@@ -595,7 +567,7 @@ export const DiscoverPage: React.FC<Props> = ({
       return;
     }
 
-    const silenceOverride = SILENCE_MODES.find((m) => m.id === silenceModeId)?.cfg ?? SILENCE_MODES[0].cfg;
+    const silenceOverride = SILENCE_PRESET_CONFIGS[silenceModeId as SilencePresetId] ?? SILENCE_PRESET_CONFIGS.auto;
 
     try {
       const files = validClips.map((clip) => clip.thumbFile ?? null);
@@ -1170,13 +1142,11 @@ export const DiscoverPage: React.FC<Props> = ({
                           const s = parsedFrom ?? 0;
                           const e = parsedTo ?? row.meta?.durationSec ?? 0;
                           const res = await api.exportSrt(row.segments ?? [], s, e);
-                          const blob = new Blob([res.srt], { type: "text/plain;charset=utf-8" });
-                          const dl = URL.createObjectURL(blob);
-                          const a = document.createElement("a");
-                          a.href = dl;
-                          a.download = `clip-${Math.round(s)}-${Math.round(e)}.srt`;
-                          a.click();
-                          URL.revokeObjectURL(dl);
+                          downloadTextFile(
+                            `clip-${Math.round(s)}-${Math.round(e)}.srt`,
+                            res.srt,
+                            "text/plain;charset=utf-8",
+                          );
                           onNotify(`تم تحميل ملف SRT (${res.cueCount} جملة)`);
                         }}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
@@ -1213,7 +1183,11 @@ export const DiscoverPage: React.FC<Props> = ({
                 videoUrl={row.sourceKind === "youtube" ? row.url : undefined}
                 localFilePath={row.sourceKind === "local" ? row.localFilePath : undefined}
                 clipStartSec={row.mode === "range" ? (parsedFrom ?? 0) : 0}
-                clipEndSec={parsedTo ?? row.meta?.durationSec ?? 0}
+                clipEndSec={
+                  row.mode === "range"
+                    ? (parsedTo ?? (row.sourceKind === "local" ? row.localDurationSec : row.meta?.durationSec ?? 0))
+                    : (row.sourceKind === "local" ? row.localDurationSec : row.meta?.durationSec ?? 0)
+                }
                 segments={row.segments ?? []}
                 onChange={(nextHook) => updateRow(row.id, { hookIntro: nextHook })}
                 onNotify={onNotify}
@@ -1317,7 +1291,7 @@ export const DiscoverPage: React.FC<Props> = ({
             onChange={(e) => setSilenceModeId(e.target.value)}
             className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-900"
           >
-            {SILENCE_MODES.map((m) => (
+            {SILENCE_PRESET_OPTIONS.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.label}
               </option>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatQueueProgress } from "../utils/jobProgress";
+import { formatQueueProgress, isActiveJobStage } from "../utils/jobProgress";
 
 describe("formatQueueProgress", () => {
   test("never shows 6% when queued at 0%", () => {
@@ -27,5 +27,18 @@ describe("formatQueueProgress", () => {
     });
     expect(res.overallPct).toBe(75);
     expect(res.stagePct).toBe(50);
+  });
+
+  test("classifies active vs terminal job stages consistently", () => {
+    expect(isActiveJobStage("queued")).toBe(true);
+    expect(isActiveJobStage("downloading")).toBe(true);
+    expect(isActiveJobStage("analyzingSilence")).toBe(true);
+    expect(isActiveJobStage("rendering")).toBe(true);
+    expect(isActiveJobStage("uploading")).toBe(true);
+    expect(isActiveJobStage("ready")).toBe(false);
+    expect(isActiveJobStage("done")).toBe(false);
+    expect(isActiveJobStage("failed")).toBe(false);
+    expect(isActiveJobStage("cancelled")).toBe(false);
+    expect(isActiveJobStage("uploadUncertain")).toBe(false);
   });
 });

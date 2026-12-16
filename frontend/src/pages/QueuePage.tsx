@@ -30,8 +30,8 @@ import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
 import { VideoPreviewPlayer } from "../components/VideoPreviewPlayer";
 import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
 import { localizeError } from "../utils/errorLocalization";
-import { formatQueueProgress } from "../utils/jobProgress";
-import { parsePublishTags } from "./discoverModel";
+import { formatQueueProgress, isActiveJobStage } from "../utils/jobProgress";
+import { parsePublishTags, validateScheduleInput } from "./discoverModel";
 import { singleFlight } from "../utils/singleFlight";
 
 interface Props {
@@ -101,18 +101,12 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
   const [transcriptModal, setTranscriptModal] = useState<{ title: string; text: string } | null>(null);
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
 
-  const hasActive = jobs.some((j) =>
-    ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage),
-  );
-
-  // Revoke thumbnail preview blob on unmount
+  const hasActive = jobs.some((j) => isActiveJobStage(j.stage));
   useEffect(() => {
     return () => {
       if (thumbPreview) URL.revokeObjectURL(thumbPreview);
     };
   }, [thumbPreview]);
-
-  // Close open modals on Escape
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
@@ -229,23 +223,18 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
     setPublishing(true);
     setPublishError(null);
     try {
-      let publishAt: string | null = null;
-      let effectivePrivacy = privacyStatus;
-      if (scheduleEnabled) {
-        const dt = scheduleLocal ? new Date(scheduleLocal) : null;
-        if (!dt || Number.isNaN(dt.getTime())) {
-          setPublishError("اختر تاريخ ووقت جدولة صحيح.");
-          setPublishing(false);
-          return;
-        }
-        if (dt.getTime() <= Date.now() + 60_000) {
-          setPublishError("وقت الجدولة لازم يكون في المستقبل (على الأقل بعد دقيقة من الآن).");
-          setPublishing(false);
-          return;
-        }
-        publishAt = dt.toISOString();
-        effectivePrivacy = "private";
+      const sched = validateScheduleInput(
+        scheduleEnabled ? "schedule" : "now",
+        scheduleLocal,
+        privacyStatus,
+      );
+      if (!sched.ok) {
+        setPublishError(sched.error);
+        setPublishing(false);
+        return;
       }
+      const publishAt = sched.publishAtIso ?? null;
+      const effectivePrivacy = sched.effectivePrivacy;
       const tags = parsePublishTags(tagsRaw);
 
       let thumbnailAssetId: string | null = null;
@@ -295,15 +284,13 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
     }
   }
 
-  const activeCount = jobs.filter((j) =>
-    ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage),
-  ).length;
+  const activeCount = jobs.filter((j) => isActiveJobStage(j.stage)).length;
   const readyCount = jobs.filter((j) => j.stage === "ready").length;
   const doneCount = jobs.filter((j) => j.stage === "done").length;
   const uncertain = jobs.filter(j => j.stage === "uploadUncertain").length;
   const failedCount = jobs.filter((j) => j.stage === "failed" || j.stage === "cancelled").length;
   const filteredJobs = jobs.filter((j) => {
-    if (filter === "active") return ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(j.stage);
+    if (filter === "active") return isActiveJobStage(j.stage);
     if (filter === "ready") return j.stage === "ready";
     if (filter === "done") return j.stage === "done";
     if (filter === "failed") return j.stage === "failed" || j.stage === "cancelled";
@@ -360,16 +347,12 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
           )}
         </div>
       </div>
-
-      {/* BoardUI KPI Stat Cards */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <BoardStatCard label="إجمالي المقاطع" value={jobs.length} icon={<Layers className="h-5 w-5" />} tone="neutral" />
         <BoardStatCard label="شغّال الآن" value={activeCount} icon={<Zap className="h-5 w-5" />} tone="accent" />
         <BoardStatCard label="جاهز للنشر" value={readyCount} icon={<CheckCircle2 className="h-5 w-5" />} tone="success" />
         <BoardStatCard label="تم النشر" value={doneCount} icon={<Youtube className="h-5 w-5" />} tone="danger" />
       </div>
-
-      {/* BoardUI Filter ButtonGroup */}
       {jobs.length > 0 && (
         <BoardButtonGroup
           value={filter}
@@ -415,9 +398,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
             const badge = STAGE_LABEL[job.stage] ?? STAGE_LABEL.queued;
             const prog = formatQueueProgress(job);
             const pct = prog.overallPct;
-            const isActive = ["queued", "downloading", "analyzingSilence", "rendering", "uploading"].includes(
-              job.stage,
-            );
+            const isActive = isActiveJobStage(job.stage);
             const curStep = prog.activeStepIndex;
             const localizedErr =
               job.stage === "failed" ? localizeError(job.error || job.statusMessage) : null;
@@ -433,7 +414,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                       : "border-slate-200 bg-white"
                 }`}
               >
-                {/* Header row: Title + Big % + Action buttons */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -480,8 +460,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                       </div>
                     )}
                   </div>
-
-                  {/* Big Live Percentage Pill */}
                   <div className="flex items-center gap-2">
                     <div
                       className={`rounded-2xl px-3.5 py-1.5 text-center font-mono text-lg font-extrabold ${
@@ -536,8 +514,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                     </button>
                   </div>
                 </div>
-
-                {/* Animated Shimmer Progress Bar + Live Telemetry */}
                 <div className="space-y-2.5">
                   <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
                     {isActive && pct === 0 ? (
@@ -559,8 +535,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                       </div>
                     )}
                   </div>
-
-                  {/* Clean Single Status / Error Message (never duplicated!) */}
                   {localizedErr ? (
                     <div className="space-y-2.5">
                       <div className="rounded-2xl border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 text-xs text-rose-800">
@@ -602,8 +576,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                     </div>
                   )}
                 </div>
-
-                {/* Always-Visible 4-Stage Visual Pipeline Stepper */}
                 {job.stage !== "cancelled" && job.stage !== "failed" && (
                   <div className="grid grid-cols-4 gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 p-2">
                     {PIPELINE_STEPS.map((st, idx) => {
@@ -627,8 +599,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                     })}
                   </div>
                 )}
-
-                {/* Action Buttons when Ready / Published */}
                 {job.stage === "uploadUncertain" && (
                   <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                     <p>راجع الفيديوهات في استوديو يوتيوب بالحساب المقصود أولاً. لن يتم تكرار الرفع أو حذف الملف تلقائياً.</p>
@@ -722,8 +692,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
           })}
         </div>
       )}
-
-      {/* Clean Publish Modal */}
       {publishTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
           <div role="dialog" aria-modal="true" aria-label="النشر على قناتك" className="w-full max-w-lg space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
@@ -926,8 +894,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
           </div>
         </div>
       )}
-
-      {/* In-App Video Player Preview Modal (supports both 16:9 and 9:16 Shorts!) */}
       {previewJob && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
@@ -970,8 +936,6 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
           </div>
         </div>
       )}
-
-      {/* Transcript Viewer Modal */}
       {transcriptModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
           <div role="dialog" aria-modal="true" aria-label="نص الفيديو" className="w-full max-w-2xl space-y-3 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">

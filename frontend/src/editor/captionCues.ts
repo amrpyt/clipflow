@@ -1,8 +1,21 @@
-import type { CaptionCue } from "../types";
+import type { CaptionCue, CaptionStyle } from "../types";
 
 export const MAX_CAPTION_CUES = 10_000;
 export const MAX_CAPTION_TEXT_BYTES = 4_096;
 export const MAX_CAPTION_TIME_US = 24 * 60 * 60 * 1_000_000;
+
+export const DEFAULT_CAPTION_STYLE: CaptionStyle = {
+  enabled: false,
+  fontSize: 46,
+  textColor: "#FFFFFF",
+  bgColor: "#0F1018",
+  bgOpacity: 0.72,
+  positionY: 0.84,
+  maxCharsPerLine: 34,
+  rtl: true,
+  sampleText: "معاينة شكل الترجمة",
+  cues: [],
+};
 
 /** Display standard SRT-style timecode, always with millisecond precision. */
 export function formatCaptionTime(us: number): string {

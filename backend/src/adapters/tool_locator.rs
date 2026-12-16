@@ -76,21 +76,25 @@ impl ToolPaths {
     }
 }
 
-/// Default per-user cache directory for auto-downloaded portable tools (`%LOCALAPPDATA%\ClipFlow\tools`).
-pub fn managed_tools_dir() -> PathBuf {
+/// Default per-user application data directory (`%LOCALAPPDATA%\ClipFlow` on Windows).
+pub fn app_data_root() -> PathBuf {
     #[cfg(windows)]
     if let Ok(base) = std::env::var("LOCALAPPDATA") {
-        return PathBuf::from(base).join("ClipFlow").join("tools");
+        return PathBuf::from(base).join("ClipFlow");
     }
     #[cfg(not(windows))]
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("clipflow")
-            .join("tools");
+            .join("clipflow");
     }
-    PathBuf::from("clipflow-tools")
+    PathBuf::from("clipflow-data")
+}
+
+/// Default per-user cache directory for auto-downloaded portable tools (`%LOCALAPPDATA%\ClipFlow\tools`).
+pub fn managed_tools_dir() -> PathBuf {
+    app_data_root().join("tools")
 }
 
 pub fn find_tool(base_name: &str) -> Option<PathBuf> {
@@ -192,4 +196,44 @@ pub fn ffmpeg_friendly_path(path: &std::path::Path) -> PathBuf {
 pub fn apply_filter_complex_script(cmd: &mut std::process::Command, script_path: &std::path::Path) {
     cmd.arg("-/filter_complex")
         .arg(ffmpeg_friendly_path(script_path));
+}
+
+pub fn probe_has_audio(ffprobe: &std::path::Path, media: &std::path::Path) -> Option<bool> {
+    use crate::adapters::process::BoundedCommand as _;
+    let out = bg_command(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(ffmpeg_friendly_path(media))
+        .bounded_output(30)
+        .ok()?;
+    Some(!String::from_utf8_lossy(&out.stdout).trim().is_empty())
+}
+
+pub fn probe_duration_sec(ffprobe: &std::path::Path, media: &std::path::Path) -> Option<f64> {
+    use crate::adapters::process::BoundedCommand as _;
+    let out = bg_command(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(ffmpeg_friendly_path(media))
+        .bounded_output(30)
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|d| d.is_finite() && *d > 0.0)
 }

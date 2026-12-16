@@ -419,45 +419,48 @@ async fn download_signed_release(
 }
 
 #[cfg(windows)]
-fn replace_binary_transactional(
-    exe: &std::path::Path,
-    new_path: &std::path::Path,
-) -> AppResult<()> {
-    let old_path = old_exe_path(exe);
-    validate_update_paths(exe, new_path, &old_path)?;
+fn replace_file_atomic(
+    target: &std::path::Path,
+    replacement: &std::path::Path,
+    backup: &std::path::Path,
+) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    let exe_w: Vec<u16> = exe
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let new_w: Vec<u16> = new_path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let old_w: Vec<u16> = old_path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide = |p: &std::path::Path| -> Vec<u16> {
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let target_w = wide(target);
+    let replacement_w = wide(replacement);
+    let backup_w = wide(backup);
     let result = unsafe {
         windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
-            exe_w.as_ptr(),
-            new_w.as_ptr(),
-            old_w.as_ptr(),
+            target_w.as_ptr(),
+            replacement_w.as_ptr(),
+            backup_w.as_ptr(),
             0,
             std::ptr::null(),
             std::ptr::null(),
         )
     };
     if result == 0 {
-        return Err(DomainError::Tool(format!(
-            "atomic Windows update replacement failed: {}",
-            std::io::Error::last_os_error()
-        )));
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
-    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_binary_transactional(
+    exe: &std::path::Path,
+    new_path: &std::path::Path,
+) -> AppResult<()> {
+    let old_path = old_exe_path(exe);
+    validate_update_paths(exe, new_path, &old_path)?;
+    replace_file_atomic(exe, new_path, &old_path).map_err(|err| {
+        DomainError::Tool(format!("atomic Windows update replacement failed: {err}"))
+    })
 }
 
 #[cfg(not(windows))]
@@ -514,6 +517,18 @@ fn replace_binary_transactional_with(
         };
     }
     Ok(())
+}
+
+pub fn parse_semver_strict(raw: &str) -> Option<(u32, u32, u32)> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
 }
 
 pub fn parse_semver(raw: &str) -> (u32, u32, u32) {
@@ -667,42 +682,18 @@ pub async fn apply_latest_update(port: u16) -> AppResult<UpdateInfo> {
             PathBuf::from(path)
         };
         #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-            let exe_w: Vec<u16> = exe
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let old_w: Vec<u16> = old_path
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let failed_w: Vec<u16> = failed
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            let restored = unsafe {
-                windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
-                    exe_w.as_ptr(),
-                    old_w.as_ptr(),
-                    failed_w.as_ptr(),
-                    0,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                )
-            } != 0;
-            if !restored {
-                return Err(DomainError::Storage(format!(
-                    "watchdog could not start ({error}) and atomic rollback failed; previous executable is preserved at {}: {}",
-                    old_path.display(),
-                    std::io::Error::last_os_error()
-                )));
-            }
-            let _ = std::fs::remove_file(&failed);
+        let rollback_res = replace_file_atomic(&exe, &old_path, &failed);
+        #[cfg(not(windows))]
+        let rollback_res =
+            replace_binary_transactional_with(&exe, &old_path, &failed, std::fs::rename)
+                .map_err(|e| std::io::Error::other(e.to_string()));
+        if let Err(rollback_err) = rollback_res {
+            return Err(DomainError::Storage(format!(
+                "watchdog could not start ({error}) and atomic rollback failed; previous executable is preserved at {}: {rollback_err}",
+                old_path.display(),
+            )));
         }
+        let _ = std::fs::remove_file(&failed);
         return Err(error);
     }
 

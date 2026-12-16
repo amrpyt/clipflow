@@ -30,18 +30,7 @@ use crate::ports::compositor::VideoCompositorPort;
 use crate::services::worker_pool::PipelineService;
 
 fn data_root() -> PathBuf {
-    #[cfg(windows)]
-    if let Ok(base) = std::env::var("LOCALAPPDATA") {
-        return PathBuf::from(base).join("ClipFlow");
-    }
-    #[cfg(not(windows))]
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("clipflow");
-    }
-    PathBuf::from("clipflow-data")
+    crate::adapters::tool_locator::app_data_root()
 }
 
 /// One process owns each data directory, even when different HTTP ports are requested.
@@ -159,12 +148,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let state = AppState::new(pipeline, bootstrapper, assets_dir, port);
 
-    let allowed_origins = [
-        HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).unwrap(),
-        HeaderValue::from_str(&format!("http://localhost:{port}")).unwrap(),
-        HeaderValue::from_static("http://127.0.0.1:5173"),
-        HeaderValue::from_static("http://localhost:5173"),
-    ];
+    let allowed_origins: Vec<HeaderValue> = api::allowed_local_origins(port)
+        .into_iter()
+        .map(|origin| HeaderValue::from_str(&origin).unwrap())
+        .collect();
     let cors = CorsLayer::new()
         .allow_origin(allowed_origins)
         .allow_methods([
@@ -215,19 +202,15 @@ async fn should_take_over_running_instance(url: &str) -> bool {
 
 /// Refuse to replace a newer, equal or unparseable running version.
 pub(crate) fn should_replace_running_version(running: &str) -> bool {
-    let normalized = running.trim().trim_start_matches(['v', 'V']);
-    let parts: Vec<_> = normalized.split('.').collect();
-    if parts.len() != 3
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
-    {
+    let Some(running_ver) = crate::adapters::self_update::parse_semver_strict(running) else {
         return false;
-    }
-    crate::adapters::self_update::is_newer_version(
+    };
+    let Some(current_ver) = crate::adapters::self_update::parse_semver_strict(
         crate::adapters::self_update::APP_VERSION,
-        running,
-    )
+    ) else {
+        return false;
+    };
+    current_ver > running_ver
 }
 
 /// Gracefully ask the verified old ClipFlow instance to exit; never kill every

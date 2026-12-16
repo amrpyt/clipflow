@@ -14,21 +14,7 @@ use crate::domain::hook_intro::{CornerPosition, HookIntroConfig, HookTransition}
 use crate::domain::template::SilenceConfig;
 
 fn probe_has_audio(ffprobe: &Path, media: &Path) -> bool {
-    bg_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=codec_type",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(media)
-        .bounded_output(30)
-        .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
-        .unwrap_or(false)
+    crate::adapters::tool_locator::probe_has_audio(ffprobe, media).unwrap_or(false)
 }
 
 /// Probe `(width, height, fps_int, has_audio)` of an already-rendered main video so the hook intro
@@ -45,7 +31,9 @@ fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, RationalFps
             "-of",
             "csv=p=0",
         ])
-        .arg(main_video)
+        .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+            main_video,
+        ))
         .bounded_output(30);
     let (mut w, mut h, mut fps) = (1920u32, 1080u32, RationalFps { num: 30, den: 1 });
     if let Ok(o) = out {
@@ -61,45 +49,13 @@ fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, RationalFps
             fps = rate;
         }
     }
-    let has_audio = bg_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=codec_type",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(main_video)
-        .bounded_output(30)
-        .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
-        .unwrap_or(true);
+    let has_audio =
+        crate::adapters::tool_locator::probe_has_audio(ffprobe, main_video).unwrap_or(true);
     (w, h, fps, has_audio)
 }
 
 fn probe_duration_sec(ffprobe: &Path, media: &Path) -> f64 {
-    bg_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-        ])
-        .arg(media)
-        .bounded_output(30)
-        .ok()
-        .and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse::<f64>()
-                .ok()
-        })
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .unwrap_or(0.0)
+    crate::adapters::tool_locator::probe_duration_sec(ffprobe, media).unwrap_or(0.0)
 }
 
 fn parse_silence_timestamp(line: &str, marker: &str) -> Option<f64> {
@@ -238,6 +194,7 @@ fn build_hook_badge_ass(
     cw: u32,
     ch: u32,
     total_dur_sec: f64,
+    monochrome: bool,
 ) -> String {
     let align = pos.ass_alignment();
     let font_size = ((ch as f32 * 0.040).round() as u32).clamp(26, 56);
@@ -260,6 +217,11 @@ fn build_hook_badge_ass(
         t = end;
     }
 
+    let (primary_color, outline_color) = if monochrome {
+        ("&H0030E8FF", "&H20000000")
+    } else {
+        ("&H00FFFFFF", "&H207C3AED")
+    };
     format!(
         "[Script Info]\n\
         ScriptType: v4.00+\n\
@@ -268,7 +230,7 @@ fn build_hook_badge_ass(
         ScaledBorderAndShadow: yes\n\n\
         [V4+ Styles]\n\
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-        Style: HookBadge,Noto Sans Arabic,{font_size},&H00FFFFFF,&H000000FF,&H207C3AED,&HC00F0A1E,1,0,0,0,100,100,0,0,3,12,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
+        Style: HookBadge,Noto Sans Arabic,{font_size},{primary_color},&H000000FF,{outline_color},&HC00F0A1E,1,0,0,0,100,100,0,0,3,12,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
         [Events]\n\
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
         Dialogue: 0,0:00:00.00,{end_ts},HookBadge,,0,0,0,,{{{pulse_tags}}}{safe_text}\n"
@@ -469,14 +431,16 @@ pub fn render_hook_sections(
         v_cur = format!("[pulse{i}]");
     }
     if !cfg.badge_text.trim().is_empty() {
-        let mut ass_content =
-            build_hook_badge_ass(&cfg.badge_text, cfg.badge_position, cw, ch, total_hook_dur);
-        if cfg.visual_filter == crate::domain::hook_intro::HookVisualFilter::Monochrome {
-            ass_content = ass_content.replace(
-                "&H00FFFFFF,&H000000FF,&H207C3AED",
-                "&H0030E8FF,&H000000FF,&H20000000",
-            );
-        }
+        let monochrome =
+            cfg.visual_filter == crate::domain::hook_intro::HookVisualFilter::Monochrome;
+        let ass_content = build_hook_badge_ass(
+            &cfg.badge_text,
+            cfg.badge_position,
+            cw,
+            ch,
+            total_hook_dur,
+            monochrome,
+        );
         std::fs::write(&ass_path, ass_content)?;
         let esc = escape_ass_path(&ass_path);
         filters.push(format!("{v_cur}ass='{esc}'[h_v2]"));

@@ -222,26 +222,6 @@ fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<RationalFps> {
     parse_fps_fraction(&String::from_utf8_lossy(&out.stdout))
 }
 
-fn probe_has_audio(ffprobe: &Path, input: &Path) -> bool {
-    let Ok(out) = bg_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=codec_type",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(input)
-        .bounded_output(60)
-    else {
-        return true;
-    };
-    !String::from_utf8_lossy(&out.stdout).trim().is_empty()
-}
-
 pub(super) struct TempFilesGuard(pub Vec<PathBuf>);
 impl Drop for TempFilesGuard {
     fn drop(&mut self) {
@@ -526,7 +506,7 @@ impl VideoCompositorPort for FfmpegCompositor {
                 .unwrap_or_default();
             let has_audio = ffprobe
                 .as_deref()
-                .map(|fp| probe_has_audio(fp, &req.input_video))
+                .and_then(|fp| crate::adapters::tool_locator::probe_has_audio(fp, &req.input_video))
                 .unwrap_or(true);
             let output_rate = if doc.canvas.fps_mode == "fixed" { doc.canvas.fixed_fps.unwrap_or(raw_fps) } else { raw_fps };
             let source_fps = output_rate.as_f64();

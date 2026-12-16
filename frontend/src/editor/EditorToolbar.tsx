@@ -154,11 +154,8 @@ export const EditorToolbar: React.FC<Props> = ({
                         <span className="truncate">{c.name}</span>
                         <span className="flex shrink-0 items-center gap-1.5">
                           <span dir="ltr" className="text-[10px] text-slate-400">
-                            {c.canvas.width === 1080 && c.canvas.height === 1920
-                              ? "9:16"
-                              : c.canvas.width === c.canvas.height
-                                ? "1:1"
-                                : "16:9"}
+                            {ASPECT_PRESETS.find((p) => p.width === c.canvas.width && p.height === c.canvas.height)?.label ??
+                              `${c.canvas.width}×${c.canvas.height}`}
                           </span>
                           {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
                         </span>

@@ -58,6 +58,42 @@ function parseHmsToSec(raw: string): number | null {
   return null;
 }
 
+export function parseTimeInput(raw: string): number | null {
+  const s = normalizeArabicDigits(raw).trim();
+  if (!s) return null;
+  if (/^\d+(?:\.\d+)?$/.test(s)) return Number(s);
+  return parseHmsToSec(s);
+}
+
+export function validateScheduleInput(
+  scheduleMode: "now" | "schedule",
+  scheduledAt: string,
+  privacy: "private" | "unlisted" | "public",
+  nowMs = Date.now(),
+): { ok: true; publishAtIso?: string; effectivePrivacy: "private" | "unlisted" | "public" } | { ok: false; error: string } {
+  if (scheduleMode !== "schedule") {
+    return { ok: true, publishAtIso: undefined, effectivePrivacy: privacy };
+  }
+  if (!scheduledAt.trim()) {
+    return { ok: false, error: "اختر تاريخ ووقت الجدولة أولاً." };
+  }
+  const dt = new Date(scheduledAt);
+  if (Number.isNaN(dt.getTime()) || dt.getTime() <= nowMs + 60_000) {
+    return { ok: false, error: "وقت الجدولة يجب أن يكون في المستقبل (بعد دقيقة على الأقل)." };
+  }
+  return { ok: true, publishAtIso: dt.toISOString(), effectivePrivacy: "private" };
+}
+
+export function downloadTextFile(filename: string, content: string, mime = "application/json;charset=utf-8"): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 /**
  * Parse one or more pasted lines like:
  * `01:43:27 - 02:00:10 | هل أمر النبي بشرب بول الإبل؟ متصلة بالألمانية تسأل والشيخ يرد`

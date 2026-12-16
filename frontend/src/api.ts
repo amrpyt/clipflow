@@ -4,6 +4,8 @@ import type {
   ChannelBinding,
   CompositionDocument,
   HealthResponse,
+  HookIntroConfig,
+  HookMoment,
   JobProgressEvent,
   MediaAsset,
   ParsedClipRange,
@@ -136,7 +138,7 @@ export const api = {
     const hasRange = clipStartSec != null && clipEndSec != null
       && Number.isFinite(clipStartSec) && Number.isFinite(clipEndSec)
       && clipStartSec >= 0 && clipEndSec > clipStartSec;
-    return request<{ moments: import("./types").HookMoment[] }>("/api/videos/parse-hooks", {
+    return request<{ moments: HookMoment[] }>("/api/videos/parse-hooks", {
       method: "POST",
       body: JSON.stringify({
         text,
@@ -151,7 +153,7 @@ export const api = {
     clipEndSec: number,
     count = 3,
   ) =>
-    request<{ moments: import("./types").HookMoment[] }>("/api/videos/suggest-hooks", {
+    request<{ moments: HookMoment[] }>("/api/videos/suggest-hooks", {
       method: "POST",
       body: JSON.stringify({ segments, clipStartSec, clipEndSec, count }),
     }),
@@ -242,6 +244,8 @@ export const api = {
   },
   deleteAsset: (id: string) => request<void>(`/api/assets/${id}`, { method: "DELETE" }),
   assetFileUrl: (id: string) => `/api/assets/${id}/file`,
+  localPreviewUrl: (id: string) => `/api/local/preview/${id}`,
+  hookPreviewUrl: (query: URLSearchParams) => `/api/videos/hook-preview?${query.toString()}`,
 
   listJobs: () => request<BulkJob[]>("/api/jobs"),
   enqueueBulk: (
@@ -251,7 +255,7 @@ export const api = {
       templateId?: string | null;
       forceNeutral?: boolean;
       targetAccountId?: string | null;
-      hookIntro?: import("./types").HookIntroConfig | null;
+      hookIntro?: HookIntroConfig | null;
       autoPublish?: PublishRequest | null;
       title: string;
       startSec: number;

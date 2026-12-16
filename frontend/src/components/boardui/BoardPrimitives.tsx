@@ -85,14 +85,12 @@ export const BoardEmptyState: React.FC<{
   icon: React.ReactNode;
   title: string;
   description: string;
-  action?: React.ReactNode;
-}> = ({ icon, title, description, action }) => (
+}> = ({ icon, title, description }) => (
   <div className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-border-button-default bg-background-primary-default px-6 py-14 text-center shadow-xs">
     <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-50 text-accent-600">{icon}</div>
     <div className="space-y-1">
       <h3 className="text-sm font-bold text-text-primary">{title}</h3>
       <p className="max-w-sm text-xs text-text-tertiary">{description}</p>
     </div>
-    {action}
   </div>
 );

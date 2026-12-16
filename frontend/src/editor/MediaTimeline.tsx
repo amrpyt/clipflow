@@ -93,7 +93,7 @@ export function MediaTimeline({url, previewId, peaks, live = false, onDuration, 
         send({event:"command",func:"addEventListener",args:["onError"]});
       }} />}
     {previewId && <video ref={video} className={player} controls preload="metadata"
-      src={"/api/local/preview/"+previewId} onError={() => setFailed(true)}
+      src={api.localPreviewUrl(previewId)} onError={() => setFailed(true)}
       onTimeUpdate={e => setPosition(e.currentTarget.currentTime)} />}
     {duration > 0 && <>
       <div className="flex flex-wrap items-center justify-center gap-2">

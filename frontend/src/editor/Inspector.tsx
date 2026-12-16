@@ -9,29 +9,12 @@ import type {
   MediaAsset,
   SilenceConfig,
 } from "../types";
+import { DEFAULT_CAPTION_STYLE } from "./captionCues";
 import { clamp, opacityToPct, pctToOpacity } from "./geometry";
-import { SILENCE_PRESET_CONFIGS } from "./silencePresets";
+import { detectSilencePresetId, SILENCE_PRESET_CONFIGS, SILENCE_PRESET_OPTIONS } from "./silencePresets";
 import { CaptionCueEditor } from "./CaptionCueEditor";
 
 type TabId = "transform" | "appearance" | "crop" | "audio" | "captions";
-
-const SILENCE_PRESETS: { id: string; label: string; cfg: SilenceConfig }[] = [
-  {
-    id: "auto",
-    label: "تلقائي (موصى به)",
-    cfg: SILENCE_PRESET_CONFIGS.auto,
-  },
-  {
-    id: "fast",
-    label: "سريع (قص قوي)",
-    cfg: SILENCE_PRESET_CONFIGS.fast,
-  },
-  {
-    id: "off",
-    label: "بدون قص",
-    cfg: SILENCE_PRESET_CONFIGS.off,
-  },
-];
 
 const QUICK_CORNERS = [
   { label: "أعلى اليمين", x: 0.88, y: 0.12 },
@@ -85,15 +68,10 @@ export const Inspector: React.FC<Props> = ({
   };
   const textGesture = { onFocus: onBeginInteraction, onBlur: onCommitInteraction };
 
-  const activeSilenceId = !doc.silence.enabled
-    ? "off"
-    : doc.silence.thresholdDb >= -25
-      ? "fast"
-      : "auto";
+  const activeSilenceId = detectSilencePresetId(doc.silence);
 
   return (
     <aside className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
-      {/* Contextual tabs */}
       <div className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
         {(
           [
@@ -122,8 +100,6 @@ export const Inspector: React.FC<Props> = ({
           );
         })}
       </div>
-
-      {/* APPEARANCE TAB: Exact 0-100% Opacity + Corner Radius + Background */}
       {tab === "appearance" && (
         <div className="flex flex-col gap-4">
           {selectedLayer ? (
@@ -222,8 +198,6 @@ export const Inspector: React.FC<Props> = ({
               />
             </div>
           )}
-
-          {/* Canvas background */}
           <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
             <div className="text-xs font-bold text-slate-800">خلفية الفيديو</div>
             <div className="grid grid-cols-2 gap-1">
@@ -366,8 +340,6 @@ export const Inspector: React.FC<Props> = ({
           </div>
         </div>
       )}
-
-      {/* TRANSFORM TAB */}
       {tab === "transform" && (
         <div className="flex flex-col gap-3">
           {selectedLayer ? (
@@ -488,8 +460,6 @@ export const Inspector: React.FC<Props> = ({
           )}
         </div>
       )}
-
-      {/* CROP TAB */}
       {tab === "crop" && (
         <div className="flex flex-col gap-3">
           {selectedLayer?.kind === "sourceVideo" ? (
@@ -528,18 +498,16 @@ export const Inspector: React.FC<Props> = ({
           )}
         </div>
       )}
-
-      {/* AUDIO & SILENCE TAB */}
       {tab === "audio" && (
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5">
             <div className="text-xs font-bold text-slate-800">قص السكتات تلقائياً</div>
             <div className="grid grid-cols-3 gap-1">
-              {SILENCE_PRESETS.map((p) => (
+              {SILENCE_PRESET_OPTIONS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => onUpdateSilence(p.cfg)}
+                  onClick={() => onUpdateSilence(SILENCE_PRESET_CONFIGS[p.id])}
                   className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold ${
                     activeSilenceId === p.id
                       ? "border-indigo-500 bg-indigo-50 text-indigo-700"
@@ -590,21 +558,8 @@ export const Inspector: React.FC<Props> = ({
           </div>
         </div>
       )}
-
-      {/* CAPTIONS TAB: timed, user-supplied captions and production burn-in style */}
       {tab === "captions" && (() => {
-        const cap: CaptionStyle = doc.captions ?? {
-          enabled: false,
-          fontSize: 46,
-          textColor: "#FFFFFF",
-          bgColor: "#0F1018",
-          bgOpacity: 0.72,
-          positionY: 0.84,
-          maxCharsPerLine: 34,
-          rtl: true,
-          sampleText: "معاينة شكل الترجمة",
-          cues: [],
-        };
+        const cap: CaptionStyle = doc.captions ?? { ...DEFAULT_CAPTION_STYLE, cues: [] };
         return (
           <div className="flex flex-col gap-3">
             <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800">

@@ -125,8 +125,6 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
         aria-label={title || "Video preview"}
         className="mx-auto max-h-[70vh] w-full cursor-pointer bg-black object-contain"
       />
-
-      {/* Center Play Overlay when Paused */}
       {!playing && (
         <button
           type="button"
@@ -139,10 +137,7 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
           </span>
         </button>
       )}
-
-      {/* Sleek Production Bottom Controls Bar */}
       <div className="space-y-2 bg-gradient-to-t from-black/90 via-black/70 to-transparent px-4 pt-6 pb-3 text-white">
-        {/* Interactive Scrub Bar */}
         <div
           className="relative h-2 w-full cursor-pointer rounded-full bg-white/20"
         >
@@ -169,8 +164,6 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
             className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0 focus-visible:opacity-100 focus-visible:accent-violet-500 disabled:cursor-default"
           />
         </div>
-
-        {/* Controls Row */}
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5">
             <button

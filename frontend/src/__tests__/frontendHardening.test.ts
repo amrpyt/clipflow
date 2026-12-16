@@ -3,10 +3,37 @@ import { api } from "../api";
 import { localizeError } from "../utils/errorLocalization";
 import { createDefaultComposition, createInitialEditorState, editorReducer, getLastEditorSelection, loadEditorDraft, persistSavedEditorDraft, rememberEditorSelection, selectInitialEditorDocument } from "../editor/editorState";
 import { validateImportedComposition } from "../editor/validateComposition";
-import { isCurrentAnalysis, parsePublishTags, resolveBoundTemplateId, validateClipRange } from "../pages/discoverModel";
+import {
+  isCurrentAnalysis,
+  parsePublishTags,
+  parseSmartClipLines,
+  parseTimeInput,
+  resolveBoundTemplateId,
+  validateClipRange,
+  validateScheduleInput,
+} from "../pages/discoverModel";
 import { singleFlight } from "../utils/singleFlight";
-import { SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
+import { detectSilencePresetId, SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
 import { fmtClipTime } from "../types";
+
+function withMockLocalStorage(fn: () => void) {
+  const original = globalThis.localStorage;
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    },
+  });
+  try {
+    fn();
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+}
 
 describe("safe composition imports", () => {
   test("accepts valid version 2 documents", () => {
@@ -26,13 +53,7 @@ describe("safe composition imports", () => {
 
 describe("editor drafts and grouped history", () => {
   test("restores last selected template including a new unsaved one", () => {
-    const original = globalThis.localStorage;
-    const values = new Map<string, string>();
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); }, removeItem: (key: string) => { values.delete(key); } },
-    });
-    try {
+    withMockLocalStorage(() => {
       const saved = { ...createDefaultComposition("موجود"), templateId: "saved", revisionId: "rev" };
       rememberEditorSelection(saved.templateId);
       expect(getLastEditorSelection()).toBe("saved");
@@ -40,10 +61,7 @@ describe("editor drafts and grouped history", () => {
       rememberEditorSelection("");
       expect(getLastEditorSelection()).toBe("");
       expect(selectInitialEditorDocument([saved]).templateId).toBe("");
-    } finally {
-      if (original) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
-      else Reflect.deleteProperty(globalThis, "localStorage");
-    }
+    });
   });
 
   test("combines repeated slider updates and naming in a single undo step", () => {
@@ -71,17 +89,7 @@ describe("editor drafts and grouped history", () => {
   });
 
   test("a save preserves the newer draft for the same saved template ID", () => {
-    const original = globalThis.localStorage;
-    const values = new Map<string, string>();
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: {
-        getItem: (key: string) => values.get(key) ?? null,
-        setItem: (key: string, value: string) => { values.set(key, value); },
-        removeItem: (key: string) => { values.delete(key); },
-      },
-    });
-    try {
+    withMockLocalStorage(() => {
       const submitted = { ...createDefaultComposition("قديم"), templateId: "abc", revisionId: "rev1" };
       const latest = { ...submitted, name: "جديد" };
       const saved = { ...submitted, revisionId: "rev2" };
@@ -92,34 +100,18 @@ describe("editor drafts and grouped history", () => {
       const flushed = persistSavedEditorDraft(nextDraft!, nextDraft!, { ...nextDraft!, revisionId: "rev3" });
       expect(flushed).toBeNull();
       expect(loadEditorDraft("abc")).toBeNull();
-    } finally {
-      if (original) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
-      else Reflect.deleteProperty(globalThis, "localStorage");
-    }
+    });
   });
 
   test("an old save never assigns its server revision to an unrelated newly opened template", () => {
-    const original = globalThis.localStorage;
-    const values = new Map<string, string>();
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      value: {
-        getItem: (key: string) => values.get(key) ?? null,
-        setItem: (key: string, value: string) => { values.set(key, value); },
-        removeItem: (key: string) => { values.delete(key); },
-      },
-    });
-    try {
+    withMockLocalStorage(() => {
       const submitted = { ...createDefaultComposition("قديم"), templateId: "first", revisionId: "old" };
       const other = { ...createDefaultComposition("مستقل"), templateId: "second", revisionId: "second-rev" };
       const saved = { ...submitted, revisionId: "new" };
       expect(persistSavedEditorDraft(submitted, other, saved)).toBeNull();
       expect(loadEditorDraft("first")).toBeNull();
       expect(loadEditorDraft("second")).toBeNull();
-    } finally {
-      if (original) Object.defineProperty(globalThis, "localStorage", { configurable: true, value: original });
-      else Reflect.deleteProperty(globalThis, "localStorage");
-    }
+    });
   });
 });
 
@@ -148,6 +140,30 @@ describe("discover card correctness", () => {
     expect(validateClipRange(0, 7, 7)).toBe(true);
     expect(parsePublishTags("one, اتنين،three\nfour")).toEqual(["one", "اتنين", "three", "four"]);
   });
+  test("parses smart clip lines, Arabic/Persian timestamps, and schedule validation", () => {
+    const parsed = parseSmartClipLines("01:43:27 - 02:00:10 | عنوان المقطع\nhttps://youtu.be/abc ٠١:٠٠ - ٠٢:٣٠ | اختبار");
+    expect(parsed).toEqual([
+      { url: undefined, fromText: "01:43:27", toText: "02:00:10", title: "عنوان المقطع" },
+      { url: "https://youtu.be/abc", fromText: "01:00", toText: "02:30", title: "اختبار" },
+    ]);
+    expect(parseTimeInput("٠١:٣٠")).toBe(90);
+    expect(parseTimeInput("45.5")).toBe(45.5);
+    expect(parseTimeInput("")).toBeNull();
+
+    const now = Date.parse("2026-12-16T10:00:00.000Z");
+    expect(validateScheduleInput("now", "", "public", now)).toEqual({
+      ok: true,
+      publishAtIso: undefined,
+      effectivePrivacy: "public",
+    });
+    expect(validateScheduleInput("schedule", "2026-12-16T10:00:30.000Z", "public", now).ok).toBe(false);
+    const future = validateScheduleInput("schedule", "2026-12-16T11:00:00.000Z", "public", now);
+    expect(future).toEqual({
+      ok: true,
+      publishAtIso: "2026-12-16T11:00:00.000Z",
+      effectivePrivacy: "private",
+    });
+  });
 });
 
 test("duplicate submit attempts share the first asynchronous action only", async () => {
@@ -167,11 +183,11 @@ test("duplicate submit attempts share the first asynchronous action only", async
   expect(await run(async () => ++count)).toBe(2);
 });
 
-test("all screens share identical automatic, fast, and disabled silence policies", () => {
-  expect(SILENCE_PRESET_CONFIGS.auto.thresholdDb).toBe(-32);
-  expect(SILENCE_PRESET_CONFIGS.fast.minClip).toBe(0.08);
-  expect(SILENCE_PRESET_CONFIGS.off.enabled).toBe(false);
-  expect(SILENCE_PRESET_CONFIGS.off.thresholdDb).toBe(SILENCE_PRESET_CONFIGS.auto.thresholdDb);
+test("all screens detect and share identical automatic, fast, and disabled silence policies", () => {
+  expect(detectSilencePresetId(SILENCE_PRESET_CONFIGS.auto)).toBe("auto");
+  expect(detectSilencePresetId(SILENCE_PRESET_CONFIGS.fast)).toBe("fast");
+  expect(detectSilencePresetId(SILENCE_PRESET_CONFIGS.off)).toBe("off");
+  expect(detectSilencePresetId({ ...SILENCE_PRESET_CONFIGS.fast, enabled: false })).toBe("off");
 });
 
 test("multipart uploads retain the original text error without forcing JSON content type", async () => {

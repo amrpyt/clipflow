@@ -2,11 +2,6 @@ import React, { useMemo, useRef } from "react";
 import { fmtClipTime, fmtTime } from "../types";
 import { clamp } from "./geometry";
 
-export interface SilenceSpan {
-  startSec: number;
-  endSec: number;
-}
-
 interface Props {
   durationSec: number;
   startSec: number;
@@ -14,7 +9,6 @@ interface Props {
   peaks: number[];
   position: number;
   onSeek: (sec: number) => void;
-  silenceSpans?: SilenceSpan[];
   onChangeRange: (startSec: number, endSec: number) => void;
 }
 
@@ -23,7 +17,6 @@ export const Timeline: React.FC<Props> = ({
   startSec,
   endSec,
   peaks, position, onSeek,
-  silenceSpans = [],
   onChangeRange,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -82,7 +75,6 @@ export const Timeline: React.FC<Props> = ({
       dir="ltr"
       className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5"
     >
-      {/* Chronological readout */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-3 font-mono font-semibold text-slate-700">
           <span className="rounded-lg bg-white px-2 py-0.5 ring-1 ring-slate-200">
@@ -99,8 +91,6 @@ export const Timeline: React.FC<Props> = ({
           اسحب المقبضين لتحديد بداية ونهاية الكليب بدقة
         </div>
       </div>
-
-      {/* Waveform + Trim Track (always LTR chronological) */}
       <div
         ref={trackRef}
         data-testid="waveform-track"
@@ -111,7 +101,6 @@ export const Timeline: React.FC<Props> = ({
         }}
         className="relative h-20 w-full cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-white px-1 py-2 select-none"
       >
-        {/* Waveform bars */}
         <div className="flex h-full w-full items-center gap-[1px]">
           {peaks.map((p, idx) => {
             const pct = (idx / Math.max(1, peaks.length)) * 100;
@@ -130,27 +119,10 @@ export const Timeline: React.FC<Props> = ({
         </div>
 
         <div data-testid="playhead" data-second={position} className="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-rose-500" style={{left:clamp(position / safeDur * 100,0,100)+"%"}} />
-        {/* Silence overlay spans */}
-        {silenceSpans.map((sp, i) => {
-          const left = clamp((sp.startSec / safeDur) * 100, 0, 100);
-          const width = clamp(((sp.endSec - sp.startSec) / safeDur) * 100, 0, 100 - left);
-          return (
-            <div
-              key={i}
-              style={{ left: `${left}%`, width: `${width}%` }}
-              className="pointer-events-none absolute top-0 bottom-0 bg-rose-400/25"
-              title="سكتة سيتم قصها"
-            />
-          );
-        })}
-
-        {/* Selected region highlight */}
         <div
           style={{ left: `${startPct}%`, width: `${Math.max(0.5, endPct - startPct)}%` }}
           className="pointer-events-none absolute top-0 bottom-0 border-y-2 border-indigo-500 bg-indigo-500/10"
         />
-
-        {/* Start (IN) draggable handle */}
         <div
           role="slider"
           tabIndex={0}
@@ -175,8 +147,6 @@ export const Timeline: React.FC<Props> = ({
         >
           <span className="h-6 w-0.5 rounded-full bg-white" />
         </div>
-
-        {/* End (OUT) draggable handle */}
         <div
           role="slider"
           tabIndex={0}
@@ -202,8 +172,6 @@ export const Timeline: React.FC<Props> = ({
           <span className="h-6 w-0.5 rounded-full bg-white" />
         </div>
       </div>
-
-      {/* Time ruler ticks */}
       <div className="flex justify-between font-mono text-[10px] text-slate-400">
         {ticks.map((t, i) => (
           <span key={i}>{safeDur < 6 ? fmtClipTime(t) : fmtTime(t)}</span>

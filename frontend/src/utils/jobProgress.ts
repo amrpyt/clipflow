@@ -1,5 +1,17 @@
 import type { BulkJob, JobStage } from "../types";
 
+export const ACTIVE_JOB_STAGES: readonly JobStage[] = [
+  "queued",
+  "downloading",
+  "analyzingSilence",
+  "rendering",
+  "uploading",
+];
+
+export function isActiveJobStage(stage: JobStage): boolean {
+  return ACTIVE_JOB_STAGES.includes(stage);
+}
+
 export interface QueueProgressView {
   overallPct: number;
   stagePct: number | null;

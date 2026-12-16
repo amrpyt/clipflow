@@ -6,6 +6,7 @@ import {
   captionTextWithinLimits,
   MAX_CAPTION_CUES,
   MAX_CAPTION_TEXT_BYTES,
+  MAX_CAPTION_TIME_US,
   parseCaptionTime,
   parseSrt,
 } from "./captionCues";
@@ -135,7 +136,7 @@ export const CaptionCueEditor: React.FC<Props> = ({ cues, onChange }) => {
       return;
     }
     const lastEnd = cues.reduce((max, cue) => Math.max(max, cue.endUs), 0);
-    const startUs = Math.min(lastEnd, 24 * 60 * 60 * 1_000_000 - 2_000_000);
+    const startUs = Math.min(lastEnd, MAX_CAPTION_TIME_US - 2_000_000);
     onChange([...cues, { startUs, endUs: startUs + 2_000_000, text: "" }]);
     setError(null);
   }

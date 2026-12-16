@@ -8,7 +8,9 @@ import type {
   SilenceConfig,
   SourceVideoLayer,
 } from "../types";
+import { DEFAULT_CAPTION_STYLE } from "./captionCues";
 import { clamp, clampCrop } from "./geometry";
+import { SILENCE_PRESET_CONFIGS } from "./silencePresets";
 import { validateImportedComposition } from "./validateComposition";
 
 const MAX_HISTORY = 60;
@@ -52,32 +54,14 @@ export function createDefaultComposition(name = "قالب جديد"): Compositio
     },
     layers: [sourceLayer],
     audioPolicy: { normalize: true, gainDb: 0, mute: false },
-    silence: {
-      enabled: true,
-      thresholdDb: -32,
-      marginBefore: 0.15,
-      marginAfter: 0.15,
-      minCut: 0.25,
-      minClip: 0.2,
-    },
+    silence: { ...SILENCE_PRESET_CONFIGS.auto },
     exportPolicy: {
       codec: "h264",
       resolutionMode: "canvas",
       allowUpscale: false,
       qualityMode: "balanced",
     },
-    captions: {
-      enabled: false,
-      fontSize: 46,
-      textColor: "#FFFFFF",
-      bgColor: "#0F1018",
-      bgOpacity: 0.72,
-      positionY: 0.84,
-      maxCharsPerLine: 34,
-      rtl: true,
-      sampleText: "معاينة شكل الترجمة",
-      cues: [],
-    },
+    captions: { ...DEFAULT_CAPTION_STYLE, cues: [] },
     createdAt: "",
   };
 }
@@ -220,18 +204,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       return recordEdit(state, { ...state.doc, silence: { ...state.doc.silence, ...action.patch } });
 
     case "UPDATE_CAPTIONS": {
-      const current: CaptionStyle = state.doc.captions ?? {
-        enabled: false,
-        fontSize: 46,
-        textColor: "#FFFFFF",
-        bgColor: "#0F1018",
-        bgOpacity: 0.72,
-        positionY: 0.84,
-        maxCharsPerLine: 34,
-        rtl: true,
-        sampleText: "معاينة شكل الترجمة",
-        cues: [],
-      };
+      const current: CaptionStyle = state.doc.captions ?? { ...DEFAULT_CAPTION_STYLE, cues: [] };
       return recordEdit(state, { ...state.doc, captions: { ...current, ...action.patch } });
     }
 

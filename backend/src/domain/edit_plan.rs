@@ -37,7 +37,7 @@ pub struct TimeIntervalUs {
 }
 
 impl TimeIntervalUs {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn duration_us(self) -> i64 {
         (self.end_us - self.start_us).max(0)
     }
@@ -129,13 +129,13 @@ impl EditPlan {
         })
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn total_output_us(&self) -> i64 {
         self.kept_intervals.iter().map(|i| i.duration_us()).sum()
     }
 
     /// Map an absolute source timestamp (microseconds) to its position in the edited output timeline.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn map_source_to_output_us(&self, source_us: i64) -> Option<i64> {
         let local_us = source_us - self.media_origin_us;
         let mut out_cursor = 0i64;

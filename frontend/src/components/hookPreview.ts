@@ -1,3 +1,4 @@
+import { api } from "../api";
 import type { HookIntroConfig } from "../types";
 
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -85,5 +86,5 @@ export function buildHookClipPreviewApiUrl(
     query.set("effects", JSON.stringify({ ...edit.config, moments }));
     query.set("mainStart", String(edit.mainStart));
   }
-  return `/api/videos/hook-preview?${query.toString()}`;
+  return api.hookPreviewUrl(query);
 }

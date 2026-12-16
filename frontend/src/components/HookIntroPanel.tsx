@@ -8,7 +8,7 @@ import {
   buildYouTubeWatchAtUrl,
   parseYouTubeVideoId,
 } from "@/components/hookPreview";
-import { SILENCE_PRESET_CONFIGS } from "@/editor/silencePresets";
+import { detectSilencePresetId, SILENCE_PRESET_CONFIGS } from "@/editor/silencePresets";
 import {
   fmtTime,
   type CornerPosition,
@@ -83,11 +83,7 @@ export const HookIntroPanel: React.FC<Props> = ({
   );
   const rangeEnd = clipEndSec > rangeStart ? clipEndSec : inferredEnd;
   const hookSilence = config.silence ?? SILENCE_PRESET_CONFIGS.off;
-  const hookSilenceMode = !hookSilence.enabled
-    ? "off"
-    : hookSilence.thresholdDb >= -28
-      ? "fast"
-      : "auto";
+  const hookSilenceMode = detectSilencePresetId(hookSilence);
   const previewMoment = previewMomentIndex === null ? null : config.moments[previewMomentIndex] ?? null;
   const source = localFilePath ? `local:${localFilePath}` : videoUrl;
   const first = config.moments[0];
