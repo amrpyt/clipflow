@@ -3788,3 +3788,131 @@ async fn regression_caption_burnin_supports_mp4_webm_and_mkv_sources() {
         );
     }
 }
+
+#[tokio::test]
+async fn looping_video_background_renders_exact_main_duration_without_bg_audio() {
+    use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+    use crate::adapters::tool_locator::ToolPaths;
+    use crate::domain::composition::{CanvasBackground, CompositionDocument, LayerSpec};
+    use crate::ports::compositor::{RenderRequest, VideoCompositorPort};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let tools = ToolPaths::discover();
+    let (Some(ffmpeg), Some(ffprobe)) = (tools.ffmpeg.clone(), tools.ffprobe.clone()) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let bg_vid = dir.path().join("bg-loop.mp4");
+    let main_vid = dir.path().join("main-clip.mp4");
+    let out_vid = dir.path().join("rendered-loop-bg.mp4");
+
+    // 1.0s blue background video with 880Hz audio (must loop 3x and stay muted)
+    assert!(
+        std::process::Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=640x360:r=30:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:duration=1",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&bg_vid)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // 3.0s red main video with 440Hz audio
+    assert!(
+        std::process::Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=640x360:r=30:d=3",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=3",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&main_vid)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut doc = CompositionDocument::neutral();
+    doc.canvas.width = 640;
+    doc.canvas.height = 360;
+    doc.canvas.background = CanvasBackground::Video {
+        asset_id: "bg-vid-1".into(),
+    };
+    if let Some(LayerSpec::SourceVideo(v)) = doc.layers.first_mut() {
+        v.transform.width = 0.7;
+    }
+
+    let mut asset_paths = HashMap::new();
+    asset_paths.insert("bg-vid-1".to_string(), bg_vid);
+
+    let comp = FfmpegCompositor::new(tools);
+    let rendered = comp
+        .render_single_pass(
+            RenderRequest {
+                input_video: main_vid,
+                output_video: out_vid.clone(),
+                template: None,
+                composition: Some(doc),
+                asset_paths,
+                kept_segments: None,
+                edit_plan: None,
+            },
+            Arc::new(AtomicBool::new(false)),
+            Box::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+    assert!(rendered.is_file());
+
+    let probe = std::process::Command::new(&ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(&rendered)
+        .output()
+        .unwrap();
+    let duration: f64 = String::from_utf8_lossy(&probe.stdout)
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        (duration - 3.0).abs() < 0.2,
+        "looping video background output duration should match 3.0s main clip, got {duration}"
+    );
+}

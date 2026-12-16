@@ -148,6 +148,7 @@ pub fn generate_rounded_mask_png(
 pub struct ExtraInput {
     pub path: PathBuf,
     pub loop_video: bool,
+    pub loop_stream: bool,
     pub is_concat_demuxer: bool,
     pub framerate: Option<RationalFps>,
 }
@@ -279,6 +280,8 @@ fn run_ffmpeg_encode(
     for inp in &built.extra_inputs {
         if inp.is_concat_demuxer {
             cmd.args(["-f", "concat", "-safe", "0"]);
+        } else if inp.loop_stream {
+            cmd.args(["-stream_loop", "-1"]);
         } else if inp.loop_video {
             let rate = inp.framerate.unwrap_or(source_fps);
             let fr = format!("{}/{}", rate.num, rate.den);

@@ -20,6 +20,7 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 pub enum CanvasBackground {
     Solid { color: String },
     Image { asset_id: String },
+    Video { asset_id: String },
     BlurredSource { sigma: f32 },
 }
 
@@ -331,7 +332,9 @@ impl CompositionDocument {
                 "composition must have exactly 1 sourceVideo layer, found {source_count}"
             )));
         }
-        if let CanvasBackground::Image { asset_id } = &self.canvas.background {
+        if let CanvasBackground::Image { asset_id } | CanvasBackground::Video { asset_id } =
+            &self.canvas.background
+        {
             validate_asset_id(asset_id)?;
         }
         crate::domain::captions::validate_caption_cues(&self.captions.cues)
@@ -342,7 +345,8 @@ impl CompositionDocument {
     /// Return all asset IDs referenced by this composition (background + image layers).
     pub fn referenced_asset_ids(&self) -> Vec<String> {
         let mut ids = Vec::new();
-        if let CanvasBackground::Image { asset_id } = &self.canvas.background
+        if let CanvasBackground::Image { asset_id } | CanvasBackground::Video { asset_id } =
+            &self.canvas.background
             && !asset_id.is_empty()
         {
             ids.push(asset_id.clone());

@@ -234,7 +234,7 @@ export const api = {
     }),
 
   listAssets: () => request<MediaAsset[]>("/api/assets"),
-  uploadAsset: async (kind: "logo" | "background" | "thumbnail", file: File): Promise<MediaAsset> => {
+  uploadAsset: async (kind: "logo" | "background" | "thumbnail" | "video", file: File): Promise<MediaAsset> => {
     const fd = new FormData();
     fd.append("kind", kind);
     fd.append("file", file);

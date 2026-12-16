@@ -67,6 +67,7 @@ export interface RationalFps {
 export type CanvasBackground =
   | { kind: "solid"; color: string }
   | { kind: "image"; assetId: string }
+  | { kind: "video"; assetId: string }
   | { kind: "blurredSource"; sigma: number };
 
 export interface CanvasSpec {

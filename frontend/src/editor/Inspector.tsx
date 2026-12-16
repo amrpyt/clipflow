@@ -53,6 +53,7 @@ interface Props {
   onBeginInteraction: () => void;
   onCommitInteraction: () => void;
   onUploadBackground: (file: File) => void;
+  onUploadVideoBackground: (file: File) => void;
 }
 
 export const Inspector: React.FC<Props> = ({
@@ -67,10 +68,13 @@ export const Inspector: React.FC<Props> = ({
   onBeginInteraction,
   onCommitInteraction,
   onUploadBackground,
+  onUploadVideoBackground,
 }) => {
   const [tab, setTab] = useState<TabId>("appearance");
   const bgUploadRef = useRef<HTMLInputElement | null>(null);
+  const bgVideoUploadRef = useRef<HTMLInputElement | null>(null);
   const bgAssets = assets.filter((a) => a.kind === "background");
+  const bgVideoAssets = assets.filter((a) => a.kind === "video");
   // Slider gestures and focused numeric/text edits should undo as one action.
   const rangeGesture = {
     onPointerDown: onBeginInteraction,
@@ -222,12 +226,13 @@ export const Inspector: React.FC<Props> = ({
           {/* Canvas background */}
           <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
             <div className="text-xs font-bold text-slate-800">خلفية الفيديو</div>
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-2 gap-1">
               {(
                 [
                   { kind: "solid", label: "لون ثابت" },
                   { kind: "blurredSource", label: "فيديو مموه" },
                   { kind: "image", label: "صورة" },
+                  { kind: "video", label: "فيديو خلفية" },
                 ] as const
               ).map((opt) => (
                 <button
@@ -238,10 +243,16 @@ export const Inspector: React.FC<Props> = ({
                       onUpdateCanvas({ background: { kind: "solid", color: "#101018" } });
                     } else if (opt.kind === "blurredSource") {
                       onUpdateCanvas({ background: { kind: "blurredSource", sigma: 24 } });
-                    } else if (bgAssets[0]) {
-                      onUpdateCanvas({ background: { kind: "image", assetId: bgAssets[0].id } });
+                    } else if (opt.kind === "image") {
+                      if (bgAssets[0]) {
+                        onUpdateCanvas({ background: { kind: "image", assetId: bgAssets[0].id } });
+                      } else {
+                        bgUploadRef.current?.click();
+                      }
+                    } else if (bgVideoAssets[0]) {
+                      onUpdateCanvas({ background: { kind: "video", assetId: bgVideoAssets[0].id } });
                     } else {
-                      bgUploadRef.current?.click();
+                      bgVideoUploadRef.current?.click();
                     }
                   }}
                   className={`rounded-lg border py-1.5 text-xs font-semibold ${
@@ -292,14 +303,44 @@ export const Inspector: React.FC<Props> = ({
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => bgUploadRef.current?.click()}
-              className="mt-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              رفع صورة خلفية
-            </button>
+            {doc.canvas.background.kind === "video" && bgVideoAssets.length > 0 && (
+              <div className="flex flex-col gap-1 pt-1">
+                <span className="text-[11px] font-semibold text-slate-600">فيديو الخلفية المختار (يتكرر تلقائياً بدون صوت)</span>
+                <select
+                  value={doc.canvas.background.assetId}
+                  onChange={(e) =>
+                    onUpdateCanvas({ background: { kind: "video", assetId: e.target.value } })
+                  }
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                >
+                  {bgVideoAssets.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="mt-1 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => bgUploadRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                رفع صورة
+              </button>
+              <button
+                type="button"
+                data-testid="upload-bg-video-btn"
+                onClick={() => bgVideoUploadRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                رفع فيديو خلفية
+              </button>
+            </div>
             <input
               ref={bgUploadRef}
               type="file"
@@ -308,6 +349,17 @@ export const Inspector: React.FC<Props> = ({
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) onUploadBackground(f);
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={bgVideoUploadRef}
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadVideoBackground(f);
                 e.target.value = "";
               }}
             />

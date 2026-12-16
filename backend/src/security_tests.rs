@@ -1445,3 +1445,19 @@ fn open_folder_rejects_relative_missing_and_non_local_paths() {
     let dir = tempfile::tempdir().unwrap();
     assert!(crate::api::validate_reveal_path(&dir.path().to_string_lossy()).is_ok());
 }
+
+#[test]
+fn video_asset_upload_rejects_non_video_payload() {
+    assert!(crate::api::validate_uploaded_video_bytes(b"short").is_err());
+    assert!(crate::api::validate_uploaded_video_bytes(b"<html>not a video</html>").is_err());
+    let fake_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00";
+    assert_eq!(
+        crate::api::validate_uploaded_video_bytes(fake_mp4).unwrap(),
+        "mp4"
+    );
+    let fake_webm = [0x1A, 0x45, 0xDF, 0xA3, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        crate::api::validate_uploaded_video_bytes(&fake_webm).unwrap(),
+        "webm"
+    );
+}

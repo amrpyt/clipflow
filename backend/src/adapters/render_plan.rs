@@ -90,6 +90,7 @@ pub fn compile_render_plan(
             extra_inputs.push(ExtraInput {
                 path: manifest_path.clone(),
                 loop_video: false,
+                loop_stream: false,
                 is_concat_demuxer: true,
                 framerate: None,
             });
@@ -174,11 +175,28 @@ pub fn compile_render_plan(
             extra_inputs.push(ExtraInput {
                 path: bg_path.clone(),
                 loop_video: !is_still_preview,
+                loop_stream: false,
                 is_concat_demuxer: false,
                 framerate: (!is_still_preview).then_some(rate),
             });
             filters.push(format!(
                 "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},format=rgba[bg]"
+            ));
+        }
+        CanvasBackground::Video { asset_id } => {
+            let bg_path = asset_paths.get(asset_id).ok_or_else(|| {
+                DomainError::InvalidInput(format!("missing background video asset '{asset_id}'"))
+            })?;
+            let idx = extra_inputs.len() + 1;
+            extra_inputs.push(ExtraInput {
+                path: bg_path.clone(),
+                loop_video: false,
+                loop_stream: !is_still_preview,
+                is_concat_demuxer: false,
+                framerate: None,
+            });
+            filters.push(format!(
+                "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},setsar=1,fps={fps_expr},format=rgba[bg]"
             ));
         }
     }
@@ -246,6 +264,7 @@ pub fn compile_render_plan(
                     extra_inputs.push(ExtraInput {
                         path: mask_path.clone(),
                         loop_video: false,
+                        loop_stream: false,
                         is_concat_demuxer: false,
                         framerate: None,
                     });
@@ -301,6 +320,7 @@ pub fn compile_render_plan(
                 extra_inputs.push(ExtraInput {
                     path: path.clone(),
                     loop_video: false,
+                    loop_stream: false,
                     is_concat_demuxer: false,
                     framerate: None,
                 });

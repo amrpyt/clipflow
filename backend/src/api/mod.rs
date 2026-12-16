@@ -130,7 +130,7 @@ pub fn router(state: AppState) -> Router {
             "/assets",
             get(list_assets)
                 .post(upload_asset)
-                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(155 * 1024 * 1024)),
         )
         .route("/assets/{id}", delete(delete_asset))
         .route("/assets/{id}/file", get(serve_asset_file))
@@ -1006,23 +1006,59 @@ async fn upload_asset(
                 if let Some(name) = field.file_name() {
                     file_name = name.to_string();
                 }
-                bytes = Some(read_bounded_field(field, 15 * 1024 * 1024).await?);
+                let max_bytes = if kind == "video" {
+                    150 * 1024 * 1024
+                } else {
+                    15 * 1024 * 1024
+                };
+                bytes = Some(read_bounded_field(field, max_bytes).await?);
             }
             _ => {}
         }
     }
 
-    if !matches!(kind.as_str(), "logo" | "background" | "thumbnail") {
-        return Err(DomainError::InvalidInput(
-            "unsupported image asset kind".into(),
-        ));
+    if !matches!(kind.as_str(), "logo" | "background" | "thumbnail" | "video") {
+        return Err(DomainError::InvalidInput("unsupported asset kind".into()));
     }
     let data = bytes.ok_or_else(|| DomainError::InvalidInput("missing `file` field".into()))?;
-    let ext = validate_uploaded_image(&data)?;
+    let ext = if kind == "video" {
+        validate_uploaded_video_bytes(&data)?
+    } else {
+        validate_uploaded_image(&data)?
+    };
     std::fs::create_dir_all(&st.assets_dir)?;
     let id = uuid::Uuid::new_v4().to_string();
     let dest = st.assets_dir.join(format!("{id}.{ext}"));
     std::fs::write(&dest, data)?;
+    if kind == "video" {
+        let probe_ok = crate::adapters::tool_locator::find_tool("ffprobe")
+            .and_then(|fp| {
+                use crate::adapters::process::BoundedCommand;
+                crate::adapters::tool_locator::bg_command(&fp)
+                    .args([
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "v:0",
+                        "-show_entries",
+                        "stream=codec_type",
+                        "-of",
+                        "csv=p=0",
+                    ])
+                    .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(&dest))
+                    .bounded_output(30)
+                    .ok()
+            })
+            .is_some_and(|out| {
+                out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+            });
+        if !probe_ok {
+            let _ = std::fs::remove_file(&dest);
+            return Err(DomainError::InvalidInput(
+                "uploaded file does not contain a valid video stream".into(),
+            ));
+        }
+    }
 
     let asset = MediaAsset {
         id,
@@ -1033,6 +1069,30 @@ async fn upload_asset(
     };
     st.pipeline.store.insert_asset(&asset)?;
     Ok(Json(asset))
+}
+
+pub(crate) fn validate_uploaded_video_bytes(data: &[u8]) -> Result<&'static str, DomainError> {
+    if data.len() < 12 {
+        return Err(DomainError::InvalidInput(
+            "uploaded file is too small to be a video".into(),
+        ));
+    }
+    if data.len() > 150 * 1024 * 1024 {
+        return Err(DomainError::InvalidInput(
+            "background video exceeds 150 MB limit".into(),
+        ));
+    }
+    // ISO BMFF (MP4 / MOV) starts with 4-byte box size + `ftyp`
+    if &data[4..8] == b"ftyp" {
+        return Ok("mp4");
+    }
+    // EBML header (WebM / MKV) starts with 0x1A 0x45 0xDF 0xA3
+    if data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Ok("webm");
+    }
+    Err(DomainError::InvalidInput(
+        "only MP4, MOV, and WebM background videos are supported".into(),
+    ))
 }
 
 pub(crate) fn validate_uploaded_image(data: &[u8]) -> Result<&'static str, DomainError> {

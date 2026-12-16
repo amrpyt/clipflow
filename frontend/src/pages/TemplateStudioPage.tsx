@@ -335,13 +335,15 @@ export const TemplateStudioPage: React.FC<Props> = ({
     }
   }
 
-  async function handleUploadAsset(kind: "logo" | "background", file: File) {
+  async function handleUploadAsset(kind: "logo" | "background" | "video", file: File) {
     setUploading(true);
     setError(null);
     try {
       const asset = await api.uploadAsset(kind, file);
       if (kind === "background") {
         dispatch({ type: "UPDATE_CANVAS", patch: { background: { kind: "image", assetId: asset.id } } });
+      } else if (kind === "video") {
+        dispatch({ type: "UPDATE_CANVAS", patch: { background: { kind: "video", assetId: asset.id } } });
       } else {
         dispatch({ type: "ADD_IMAGE_LAYER", assetId: asset.id, opacity: 1.0 });
       }
@@ -607,6 +609,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
           onBeginInteraction={() => dispatch({ type: "BEGIN_INTERACTION" })}
           onCommitInteraction={() => dispatch({ type: "COMMIT_INTERACTION" })}
           onUploadBackground={(f) => handleUploadAsset("background", f)}
+          onUploadVideoBackground={(f) => handleUploadAsset("video", f)}
         />
       </div>
     </div>

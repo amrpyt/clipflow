@@ -223,11 +223,22 @@ export const EditorCanvas: React.FC<Props> = ({
             }}
             className="relative overflow-hidden rounded-lg shadow-lg ring-1 ring-slate-300 select-none"
           >
-            {/* Background image or blurred video visual cue */}
+            {/* Background image, looping video, or blurred source */}
             {bg.kind === "image" && (
               <img
                 src={api.assetFileUrl(bg.assetId)}
                 alt="Background"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+              />
+            )}
+            {bg.kind === "video" && (
+              <video
+                key={bg.assetId}
+                src={api.assetFileUrl(bg.assetId)}
+                autoPlay
+                loop
+                muted
+                playsInline
                 className="pointer-events-none absolute inset-0 h-full w-full object-cover"
               />
             )}
