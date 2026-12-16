@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -89,12 +89,25 @@ if (old !== version) run("git", ["commit", "-m", "Release ClipFlow " + version, 
 run("git", ["tag", "-a", tag, "-m", "ClipFlow " + version]);
 run("git", ["push", "--atomic", "origin", "main", "refs/tags/" + tag]);
 const assets = [exe, exe + ".sig", exe + ".sha256"];
+const isccCandidates = [
+  join(process.env.LOCALAPPDATA || "", "Programs", "Inno Setup 6", "ISCC.exe"),
+  "C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe",
+  "C:\\Program Files\\Inno Setup 6\\ISCC.exe",
+];
+const iscc = isccCandidates.find(p => existsSync(p));
+if (iscc) {
+  run(iscc, ["/Q", "/DAppVersion=" + version, "/DSourceExe=" + exe, "/DOutputDir=" + out, resolve("installer", "ClipFlow.iss")]);
+  const setupExe = join(out, "ClipFlow-Setup-" + tag + ".exe");
+  assert(existsSync(setupExe), "Expected installer output " + setupExe);
+  assets.push(setupExe);
+}
 run("gh", ["release", "create", tag, "-R", repo, "--verify-tag", "--latest", "--title", "ClipFlow " + tag,
   ...(notes ? ["--notes", notes] : ["--generate-notes"]), ...assets]);
 const release = JSON.parse(query("gh", "api", "repos/" + repo + "/releases/latest"));
 assert.equal(release.tag_name, tag);
 for (const path of assets) {
-  const asset = release.assets.find(a => a.browser_download_url === url + path.slice(exe.length));
+  const name = path.split(/[\\/]/).pop();
+  const asset = release.assets.find(a => a.name === name);
   assert.equal(asset?.digest, "sha256:" + sha(path));
 }
 console.log("Verified", release.html_url);
