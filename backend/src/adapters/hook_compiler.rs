@@ -530,10 +530,11 @@ pub fn render_hook_sections(
             .arg(sections[0].0);
     }
     cmd.arg("-i")
-        .arg(main_video)
-        .arg("-filter_complex_script")
-        .arg(&script_path)
-        .args(["-map", "[h_final]"]);
+        .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+            main_video,
+        ));
+    crate::adapters::tool_locator::apply_filter_complex_script(&mut cmd, &script_path);
+    cmd.args(["-map", "[h_final]"]);
     if has_audio {
         cmd.args([
             "-map", audio, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",

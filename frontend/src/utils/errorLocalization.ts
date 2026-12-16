@@ -59,16 +59,27 @@ export function localizeError(raw: string | null | undefined): {
       isBotCheck: false,
     };
   }
-  if (low.includes("no such file") || low.includes("not found")) {
+  if (low.includes("not found yet — wait for first-run setup")) {
     return {
-      friendly: "تعذر العثور على الملف المطلوب — تأكد إنه لسه موجود على الجهاز.",
+      friendly: "الأدوات لسه بتتحمل لأول مرة — استنى ثواني وجرب تاني.",
       technical: clean,
       isBotCheck: false,
     };
   }
-  if (low.includes("not found yet — wait for first-run setup")) {
+  if (
+    low.includes("error splitting the argument list") ||
+    low.includes("option not found") ||
+    low.includes("unrecognized option")
+  ) {
     return {
-      friendly: "الأدوات لسه بتتحمل لأول مرة — استنى ثواني وجرب تاني.",
+      friendly: "نسخة FFmpeg على الجهاز لم تقبل أحد خيارات المعالجة — حدّث ClipFlow لآخر إصدار وجرب تاني.",
+      technical: clean,
+      isBotCheck: false,
+    };
+  }
+  if (low.includes("no such file") || low.includes("not found")) {
+    return {
+      friendly: "تعذر العثور على الملف المطلوب — تأكد إنه لسه موجود على الجهاز.",
       technical: clean,
       isBotCheck: false,
     };

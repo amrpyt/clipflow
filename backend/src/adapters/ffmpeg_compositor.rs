@@ -273,7 +273,9 @@ fn run_ffmpeg_encode(
         "pipe:1",
         "-i",
     ])
-    .arg(input_video);
+    .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+        input_video,
+    ));
     for inp in &built.extra_inputs {
         if inp.is_concat_demuxer {
             cmd.args(["-f", "concat", "-safe", "0"]);
@@ -282,11 +284,13 @@ fn run_ffmpeg_encode(
             let fr = format!("{}/{}", rate.num, rate.den);
             cmd.args(["-loop", "1", "-framerate", &fr]);
         }
-        cmd.arg("-i").arg(&inp.path);
+        cmd.arg("-i")
+            .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+                &inp.path,
+            ));
     }
-    cmd.arg("-filter_complex_script")
-        .arg(script_path)
-        .args(["-map", &built.video_out_label]);
+    crate::adapters::tool_locator::apply_filter_complex_script(&mut cmd, script_path);
+    cmd.args(["-map", &built.video_out_label]);
     if let Some(a_lbl) = &built.audio_out_label {
         cmd.args(["-map", a_lbl]);
     }
@@ -329,7 +333,10 @@ fn run_ffmpeg_encode(
     if expected_secs > 0.0 {
         cmd.args(["-t", &format!("{expected_secs:.6}")]);
     }
-    cmd.args(["-movflags", "+faststart"]).arg(output_video);
+    cmd.args(["-movflags", "+faststart"])
+        .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
+            output_video,
+        ));
     let mut last_error = String::new();
     let mut progress = |stderr: bool, line: &str| {
         if stderr {
@@ -428,14 +435,15 @@ impl VideoCompositorPort for FfmpegCompositor {
             for inp in &built.extra_inputs {
                 cmd.arg("-i").arg(&inp.path);
             }
-            cmd.arg("-filter_complex_script").arg(&script_path).args([
+            crate::adapters::tool_locator::apply_filter_complex_script(&mut cmd, &script_path);
+            cmd.args([
                 "-map",
                 &built.video_out_label,
                 "-frames:v",
                 "1",
                 "-f",
                 "image2pipe",
-                "-vcodec",
+                "-c:v",
                 "png",
                 "-",
             ]);
@@ -833,6 +841,23 @@ mod pcm_extraction_tests {
         assert!(
             !manifest.contains("//?/"),
             "verbatim prefix leaked into concat manifest: {manifest}"
+        );
+    }
+
+    #[test]
+    fn filter_complex_script_uses_ffmpeg8_slash_syntax_and_strips_verbatim_prefix() {
+        let mut cmd = std::process::Command::new("ffmpeg.exe");
+        crate::adapters::tool_locator::apply_filter_complex_script(
+            &mut cmd,
+            Path::new(r"\\?\C:\Users\Amr\render.ffscript"),
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec!["-/filter_complex", r"C:\Users\Amr\render.ffscript"]
         );
     }
 

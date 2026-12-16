@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { api } from "../api";
+import { localizeError } from "../utils/errorLocalization";
 import { createDefaultComposition, createInitialEditorState, editorReducer, getLastEditorSelection, loadEditorDraft, persistSavedEditorDraft, rememberEditorSelection, selectInitialEditorDocument } from "../editor/editorState";
 import { validateImportedComposition } from "../editor/validateComposition";
 import { isCurrentAnalysis, parsePublishTags, resolveBoundTemplateId, validateClipRange } from "../pages/discoverModel";
@@ -206,4 +207,10 @@ test("bulk API carries stable request ID and explicit no-template intent", async
   } finally {
     fetchSpy.mockRestore();
   }
+});
+
+test("localizeError does not misclassify FFmpeg Option not found as missing file", () => {
+  const res = localizeError("external tool error: Error splitting the argument list: Option not found");
+  expect(res.friendly).toContain("FFmpeg");
+  expect(res.friendly).not.toContain("العثور على الملف");
 });

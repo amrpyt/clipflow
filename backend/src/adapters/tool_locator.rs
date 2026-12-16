@@ -185,3 +185,11 @@ pub fn ffmpeg_friendly_path(path: &std::path::Path) -> PathBuf {
     }
     path.to_path_buf()
 }
+
+/// Attach a filtergraph script file to an FFmpeg command using the modern `-/filter_complex`
+/// syntax (required on FFmpeg 8.1+/master where `-filter_complex_script` was removed, and
+/// supported since FFmpeg 7.0), with Windows verbatim path sanitization.
+pub fn apply_filter_complex_script(cmd: &mut std::process::Command, script_path: &std::path::Path) {
+    cmd.arg("-/filter_complex")
+        .arg(ffmpeg_friendly_path(script_path));
+}

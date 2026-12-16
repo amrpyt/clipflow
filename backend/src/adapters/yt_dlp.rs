@@ -250,7 +250,7 @@ impl MediaSourcePort for YtDlpAdapter {
                 "1",
                 "-f",
                 "image2pipe",
-                "-vcodec",
+                "-c:v",
                 "png",
                 "-",
             ]);
