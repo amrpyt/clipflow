@@ -105,6 +105,8 @@ pub fn router(state: AppState) -> Router {
         .route("/videos/hook-preview", get(preview_hook_clip))
         .route("/videos/srt", post(export_srt))
         .route("/local/pick-video", post(pick_local_video))
+        .route("/local/pick-folder", post(pick_local_folder))
+        .route("/local/open-folder", post(open_local_folder))
         .route("/local/inspect", post(inspect_local_video))
         .route("/templates", get(list_templates).post(upsert_template))
         .route(
@@ -1276,6 +1278,104 @@ async fn list_jobs(State(st): State<AppState>) -> Result<Json<Vec<BulkJob>>, Dom
 #[serde(rename_all = "camelCase")]
 struct InspectLocalBody {
     file_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenFolderBody {
+    path: String,
+}
+
+/// Validate a local file or directory path before passing it to Windows Explorer.
+pub(crate) fn validate_reveal_path(raw: &str) -> Result<PathBuf, DomainError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with(r"\\") && !trimmed.starts_with(r"\\?\") {
+        return Err(DomainError::InvalidInput(
+            "invalid local folder path".into(),
+        ));
+    }
+    let normalized =
+        crate::adapters::tool_locator::ffmpeg_friendly_path(std::path::Path::new(trimmed));
+    if !normalized.is_absolute() || !normalized.exists() {
+        return Err(DomainError::NotFound(
+            "local folder or file does not exist".into(),
+        ));
+    }
+    Ok(normalized)
+}
+
+async fn pick_local_folder() -> Result<Json<Value>, DomainError> {
+    let picked = tokio::task::spawn_blocking(open_native_folder_dialog)
+        .await
+        .map_err(|e| DomainError::Tool(format!("folder dialog task failed: {e}")))??;
+    match picked {
+        Some(path) => Ok(Json(
+            json!({ "cancelled": false, "path": path.to_string_lossy() }),
+        )),
+        None => Ok(Json(json!({ "cancelled": true }))),
+    }
+}
+
+async fn open_local_folder(Json(body): Json<OpenFolderBody>) -> Result<Json<Value>, DomainError> {
+    let path = validate_reveal_path(&body.path)?;
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if path.is_file() {
+            cmd.arg(format!("/select,{}", path.to_string_lossy()));
+        } else {
+            cmd.arg(&path);
+        }
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let target = if path.is_file() {
+            path.parent().unwrap_or(&path)
+        } else {
+            &path
+        };
+        let _ = open::that(target);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn open_native_folder_dialog() -> Result<Option<PathBuf>, DomainError> {
+    #[cfg(windows)]
+    {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = 'CenterScreen'
+$owner.ShowInTaskbar = $false
+$owner.Opacity = 0
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = 'اختر مجلد حفظ الفيديوهات — ClipFlow'
+$dlg.ShowNewFolderButton = $true
+if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    Write-Output $dlg.SelectedPath
+}
+$owner.Dispose()
+"#;
+        let out = crate::adapters::tool_locator::bg_command(std::path::Path::new("powershell.exe"))
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+            .map_err(|e| DomainError::Tool(format!("فشل فتح نافذة اختيار المجلد: {e}")))?;
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if text.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(PathBuf::from(text)))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err(DomainError::Tool(
+            "folder picker supported on Windows".into(),
+        ))
+    }
 }
 
 async fn pick_local_video(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {

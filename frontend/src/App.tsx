@@ -689,11 +689,47 @@ export default function App() {
             </div>
 
             {/* Output Folder */}
-            <div className="space-y-1.5 border-t border-slate-100 pt-4">
-              <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
-                مكان حفظ الفيديوهات على الجهاز
-              </label>
+            <div className="space-y-2 border-t border-slate-100 pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                  <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
+                  مكان حفظ الفيديوهات على الجهاز
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const res = await api.pickLocalFolder();
+                        if (!res.cancelled && res.path) {
+                          const next = { ...settings, outputDir: res.path };
+                          const saved = await api.saveSettings(next);
+                          setSettings(saved);
+                          setSettingsMsg("تم تغيير مجلد حفظ الفيديوهات بنجاح ✓");
+                        }
+                      } catch (err) {
+                        setSettingsMsg(err instanceof Error ? err.message : "تعذر اختيار المجلد");
+                      }
+                    }}
+                    className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-bold text-violet-700 hover:bg-violet-100"
+                  >
+                    اختر مجلد...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await api.openLocalFolder(settings.outputDir);
+                      } catch (err) {
+                        setSettingsMsg(err instanceof Error ? err.message : "تعذر فتح المجلد");
+                      }
+                    }}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                  >
+                    فتح
+                  </button>
+                </div>
+              </div>
               <div className="flex gap-2">
                 <input
                   type="text"

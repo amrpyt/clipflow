@@ -1435,3 +1435,13 @@ fn forced_process_kill_during_fake_upload_recovers_without_duplicate_publish() {
         assert_eq!(actual_digest, digest);
     }
 }
+
+#[test]
+fn open_folder_rejects_relative_missing_and_non_local_paths() {
+    assert!(crate::api::validate_reveal_path("").is_err());
+    assert!(crate::api::validate_reveal_path("relative/path").is_err());
+    assert!(crate::api::validate_reveal_path(r"\\evil-host\share\folder").is_err());
+    assert!(crate::api::validate_reveal_path(r"C:\nonexistent-clipflow-path-99999").is_err());
+    let dir = tempfile::tempdir().unwrap();
+    assert!(crate::api::validate_reveal_path(&dir.path().to_string_lossy()).is_ok());
+}

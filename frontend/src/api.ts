@@ -170,6 +170,13 @@ export const api = {
 
   pickLocalVideo: () =>
     request<LocalVideoInfo>("/api/local/pick-video", { method: "POST" }),
+  pickLocalFolder: () =>
+    request<{ cancelled: boolean; path?: string }>("/api/local/pick-folder", { method: "POST" }),
+  openLocalFolder: (path: string) =>
+    request<{ ok: boolean }>("/api/local/open-folder", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
   inspectLocalVideo: (filePath: string) =>
     request<LocalVideoInfo>("/api/local/inspect", {
       method: "POST",
