@@ -14,7 +14,13 @@ import {
 } from "../pages/discoverModel";
 import { singleFlight } from "../utils/singleFlight";
 import { detectSilencePresetId, SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
-import { fmtClipTime } from "../types";
+import { createDefaultHookIntro } from "../components/HookIntroPanel";
+import {
+  advanceChannelScheduledMs,
+  applyProfileToDraft,
+  computeDailySlotForChannel,
+} from "../pages/profileModel";
+import { fmtClipTime, type AutomationProfile } from "../types";
 
 function withMockLocalStorage(fn: () => void) {
   const original = globalThis.localStorage;
@@ -254,4 +260,50 @@ test("localizeError classifies DNS/network, transcript, GitHub 403, permission, 
 
   const arabicPrefixed = localizeError("storage error: لا توجد صلاحية كتابة في مجلد البرنامج");
   expect(arabicPrefixed.friendly).toBe("لا توجد صلاحية كتابة في مجلد البرنامج");
+});
+
+test("applying_neutral_profile_overrides_legacy_channel_binding", () => {
+  const profile: AutomationProfile = {
+    id: "p1",
+    name: "قص نظيف",
+    isDefault: true,
+    accountId: "acc1",
+    templateId: null,
+    quality: "mp41080",
+    silencePreset: "fast",
+    hookIntro: { ...createDefaultHookIntro(), enabled: true, badgeText: "لقطات نارية" },
+    autoPublish: {
+      enabled: true,
+      privacyStatus: "public",
+      scheduleMode: "now",
+      dailyHour: "20:00",
+      defaultDescription: "وصف",
+      defaultTags: ["تاج"],
+      deleteLocalAfterUpload: true,
+    },
+    updatedAt: "",
+  };
+  const applied = applyProfileToDraft(profile, 0);
+  expect(applied.templateId).toBe("");
+  expect(applied.templateSource).toBe("manual");
+  expect(applied.targetAccountId).toBe("acc1");
+  expect(applied.hookIntro.enabled).toBe(true);
+  expect(applied.hookIntro.moments).toEqual([]);
+  expect(applied.autoPublish.enabled).toBe(true);
+});
+
+test("daily_slot_staggering_is_isolated_per_channel", () => {
+  withMockLocalStorage(() => {
+    const baseNow = Date.parse("2026-12-18T12:00:00");
+    const a0 = computeDailySlotForChannel("chanA", "20:00", 0, baseNow);
+    const a1 = computeDailySlotForChannel("chanA", "20:00", 1, baseNow);
+    const b0 = computeDailySlotForChannel("chanB", "20:00", 0, baseNow);
+    expect(a0).not.toBe(a1);
+    expect(b0).toBe(a0);
+    advanceChannelScheduledMs("chanA", new Date(a1).getTime());
+    const aNext = computeDailySlotForChannel("chanA", "20:00", 0, baseNow);
+    const bStillFirst = computeDailySlotForChannel("chanB", "20:00", 0, baseNow);
+    expect(aNext).not.toBe(a0);
+    expect(bStillFirst).toBe(a0);
+  });
 });

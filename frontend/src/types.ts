@@ -300,3 +300,29 @@ export interface FrameSource {
   end?: number;
   templateId: string;
 }
+
+export type SilencePresetKind = "auto" | "fast" | "off";
+export type ScheduleMode = "now" | "dailySlot";
+
+export interface ProfileAutoPublish {
+  enabled: boolean;
+  privacyStatus: "unlisted" | "private" | "public";
+  scheduleMode: ScheduleMode;
+  dailyHour: string;
+  defaultDescription: string;
+  defaultTags: string[];
+  deleteLocalAfterUpload: boolean;
+}
+
+export interface AutomationProfile {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  accountId: string | null;
+  templateId: string | null;
+  quality: QualityPreset;
+  silencePreset: SilencePresetKind;
+  hookIntro: HookIntroConfig;
+  autoPublish: ProfileAutoPublish;
+  updatedAt: string;
+}

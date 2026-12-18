@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AutomationProfile,
   BulkJob,
   ChannelBinding,
   CompositionDocument,
@@ -81,6 +82,8 @@ export const api = {
   shutdownApp: () => request<{ ok: boolean }>("/api/app/shutdown", { method: "POST" }),
   getBootstrap: () => request<BootstrapState>("/api/tools/bootstrap"),
   startBootstrap: () => request<BootstrapState>("/api/tools/bootstrap", { method: "POST" }),
+  updateYtDlp: () =>
+    request<{ ok: boolean; path: string }>("/api/tools/update-ytdlp", { method: "POST" }),
 
   getSettings: () => request<AppSettings>("/api/settings"),
   saveSettings: (s: AppSettings) =>
@@ -234,6 +237,15 @@ export const api = {
     request<void>(`/api/template-bindings/${encodeURIComponent(channelKey)}`, {
       method: "DELETE",
     }),
+
+  listProfiles: () => request<AutomationProfile[]>("/api/profiles"),
+  saveProfile: (profile: AutomationProfile) =>
+    request<AutomationProfile>("/api/profiles", {
+      method: "POST",
+      body: JSON.stringify(profile),
+    }),
+  deleteProfile: (id: string) =>
+    request<void>(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   listAssets: () => request<MediaAsset[]>("/api/assets"),
   uploadAsset: async (kind: "logo" | "background" | "thumbnail" | "video", file: File): Promise<MediaAsset> => {

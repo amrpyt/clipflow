@@ -7,11 +7,14 @@ import {
   FolderOpen,
   HardDrive,
   Loader2,
+  Palette,
   Play,
   Plus,
   Scissors,
+  Sliders,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Trash2,
   X,
   Youtube,
@@ -31,6 +34,7 @@ import { SILENCE_PRESET_CONFIGS, SILENCE_PRESET_OPTIONS, type SilencePresetId } 
 import {
   fmtTime,
   fmtClipTime,
+  type AutomationProfile,
   type ChannelBinding,
   type CompositionDocument,
   type FrameSource,
@@ -42,6 +46,10 @@ import {
   type VideoMetadata,
 } from "../types";
 import { localizeError } from "../utils/errorLocalization";
+import {
+  advanceChannelScheduledMs,
+  applyProfileToDraft,
+} from "./profileModel";
 import {
   downloadTextFile,
   isCurrentAnalysis,
@@ -57,12 +65,16 @@ import { singleFlight } from "../utils/singleFlight";
 interface Props {
   onSources: (sources: FrameSource[]) => void;
   onEditFrame: (id: string) => void;
+  onOpenTemplateStudio: () => void;
+  profiles: AutomationProfile[];
+  onOpenProfiles: (editId?: string | null) => void;
+  applyProfileSignal?: { profile: AutomationProfile; nonce: number } | null;
+  hasLiveDock?: boolean;
   compositions: CompositionDocument[];
   bindings: ChannelBinding[];
   accounts: PublicYoutubeAccount[];
   onConnectYoutube: () => void;
   onNotify: (msg: string) => void;
-  onRefreshBindings: () => void;
   onJobsQueued: () => void;
 }
 
@@ -121,17 +133,40 @@ export const DiscoverPage: React.FC<Props> = ({
   compositions,
   bindings,
   accounts,
+  profiles,
+  onOpenProfiles,
+  onOpenTemplateStudio,
+  applyProfileSignal,
+  hasLiveDock = false,
   onConnectYoutube,
   onNotify,
-  onRefreshBindings,
   onJobsQueued,
   onSources,
   onEditFrame,
 }) => {
-  const defaultAccId = accounts[0]?.id ?? "";
-  const defaultTplId = accounts[0]
-    ? resolveBoundTemplateId(accounts[0], bindings, compositions) ?? ""
-    : "";
+  const defaultProfile = profiles.find((p) => p.isDefault) ?? null;
+  const defaultAccId = defaultProfile?.accountId ?? accounts[0]?.id ?? "";
+  const defaultTplId = defaultProfile
+    ? defaultProfile.templateId ?? ""
+    : accounts[0]
+      ? resolveBoundTemplateId(accounts[0], bindings, compositions) ?? ""
+      : "";
+
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(defaultProfile?.id ?? "");
+  const [dragOverStudio, setDragOverStudio] = useState(false);
+
+  const makeDefaultRow = (url = "", indexOffset = 0): ClipRow => {
+    const activeProfile =
+      profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile;
+    if (activeProfile) {
+      const applied = applyProfileToDraft(activeProfile, indexOffset);
+      return {
+        ...makeRow(url, applied.templateId, applied.targetAccountId),
+        ...applied,
+      };
+    }
+    return makeRow(url, defaultTplId, defaultAccId);
+  };
 
   const [rows, setRows] = useState<ClipRow[]>(() => [makeRow("", defaultTplId, defaultAccId)]);
   useEffect(() => {
@@ -157,6 +192,8 @@ export const DiscoverPage: React.FC<Props> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const didInitTplRef = useRef(Boolean(defaultTplId));
   const didInitAccRef = useRef(Boolean(defaultAccId));
+  const didInitProfileRef = useRef(Boolean(defaultProfile));
+  const lastProfileSignalRef = useRef<number>(0);
   const analysisRequestsRef = useRef(new Map<string, { url: string; token: number }>());
   const nextAnalysisTokenRef = useRef(0);
   const enqueueOnceRef = useRef(singleFlight());
@@ -274,8 +311,85 @@ export const DiscoverPage: React.FC<Props> = ({
     updateRow(row.id, patch);
   }
 
+  // Apply default AutomationProfile ONCE when profiles load asynchronously on an untouched first card.
+  useEffect(() => {
+    if (didInitProfileRef.current || !defaultProfile) return;
+    didInitProfileRef.current = true;
+    setSelectedProfileId(defaultProfile.id);
+    setQuality(defaultProfile.quality);
+    setSilenceModeId(defaultProfile.silencePreset);
+    setRows((prev) => {
+      if (prev.length !== 1 || prev[0].url.trim() || prev[0].localFilePath.trim()) return prev;
+      const applied = applyProfileToDraft(defaultProfile, 0);
+      return [{ ...prev[0], ...applied }];
+    });
+  }, [defaultProfile]);
+
+  // Apply profile triggered from the slide-over AutomationProfileDrawer.
+  useEffect(() => {
+    if (!applyProfileSignal || applyProfileSignal.nonce === lastProfileSignalRef.current) return;
+    lastProfileSignalRef.current = applyProfileSignal.nonce;
+    applyProfileToAllRows(applyProfileSignal.profile);
+  }, [applyProfileSignal]);
+
+  function applyProfileToAllRows(profile: AutomationProfile) {
+    setSelectedProfileId(profile.id);
+    setQuality(profile.quality);
+    setSilenceModeId(profile.silencePreset);
+    const nowMs = Date.now();
+    setRows((prev) =>
+      prev.map((r, i) => ({
+        ...r,
+        ...applyProfileToDraft(profile, i, nowMs),
+      })),
+    );
+    onNotify(`تم تطبيق بروفايل «${profile.name}» على كل المقاطع ✓`);
+  }
+
+  function handleStudioDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setDragOverStudio(false);
+    const droppedText = (
+      e.dataTransfer.getData("text/uri-list") ||
+      e.dataTransfer.getData("text/plain") ||
+      ""
+    ).trim();
+    if (droppedText) {
+      const smart = parseSmartClipLines(droppedText);
+      if (smart.length > 0) {
+        const mapped = smart.map((item, idx) => ({
+          ...makeDefaultRow(item.url || "", idx),
+          mode: "range" as const,
+          fromText: item.fromText,
+          toText: item.toText,
+          title: item.title,
+        }));
+        setRows((prev) => {
+          const emptyOnly = prev.length === 1 && !prev[0].url.trim() && !prev[0].localFilePath.trim();
+          return emptyOnly ? mapped : [...prev, ...mapped];
+        });
+        onNotify(`تم استيراد ${mapped.length} مقطع من السحب والإفلات ✓`);
+        return;
+      }
+      if (/^https?:\/\//i.test(droppedText)) {
+        setRows((prev) => {
+          const emptyIdx = prev.findIndex((r) => r.sourceKind === "youtube" && !r.url.trim());
+          if (emptyIdx !== -1) {
+            return prev.map((r, i) => (i === emptyIdx ? { ...r, url: droppedText } : r));
+          }
+          return [...prev, makeDefaultRow(droppedText, prev.length)];
+        });
+        onNotify("تم إضافة الرابط تلقائياً ✓");
+        return;
+      }
+    }
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      onNotify("لاختيار ملف فيديو من جهازك بدون نسخ، اضغط «ملف من الجهاز ← اختيار فيديو».");
+    }
+  }
+
   function addNewVideoRow() {
-    setRows((prev) => [...prev, makeRow("", defaultTplId, defaultAccId)]);
+    setRows((prev) => [...prev, makeDefaultRow("", prev.length)]);
   }
 
   function addClipFromSameVideo(source: ClipRow) {
@@ -601,8 +715,18 @@ export const DiscoverPage: React.FC<Props> = ({
         pendingEnqueueRef.current = pending;
       }
       await api.enqueueBulk(pending.clips, quality, null, silenceOverride, pending.requestId);
+      // Advance per-channel dailySlot cursor only after backend confirms enqueue.
+      for (const row of rows) {
+        if (row.autoPublish.enabled && row.autoPublish.scheduleEnabled && row.autoPublish.scheduleLocal) {
+          const scheduledMs = new Date(row.autoPublish.scheduleLocal).getTime();
+          const channelId = row.targetAccountId || accounts[0]?.id || "";
+          if (Number.isFinite(scheduledMs)) {
+            advanceChannelScheduledMs(channelId, scheduledMs);
+          }
+        }
+      }
       pendingEnqueueRef.current = null;
-      setRows([makeRow("", defaultTplId, defaultAccId)]);
+      setRows([makeDefaultRow("", 0)]);
       onJobsQueued();
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذر بدء المعالجة");
@@ -617,20 +741,110 @@ export const DiscoverPage: React.FC<Props> = ({
     r.sourceKind === "local" ? r.localFilePath.trim().length > 0 : r.url.trim().length > 0,
   ).length;
 
+  const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? null;
+
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
-      {/* Friendly Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!dragOverStudio) setDragOverStudio(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragOverStudio(false);
+      }}
+      onDrop={handleStudioDrop}
+      className={`mx-auto max-w-4xl space-y-5 transition ${hasLiveDock ? "pb-24" : "pb-6"} ${
+        dragOverStudio ? "rounded-3xl ring-2 ring-violet-400 ring-offset-4" : ""
+      }`}
+    >
+      {/* Friendly Studio Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-extrabold text-slate-900">إضافة الفيديوهات والمقاطع</h1>
+          <h1 className="text-xl font-extrabold text-slate-900">استوديو المقاطع والأوتوميشن</h1>
           <p className="text-xs text-slate-500">
-            اختار المصدر والتوقيت، وعاين القالب قبل تجهيز المقاطع.
+            اختر بروفايل أوتوميشن جاهز أو أضف روابط يوتيوب / ملفات جهازك، وحدد التوقيت وابدأ فوراً.
           </p>
         </div>
-        <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
-          {rows.length} {rows.length === 1 ? "مقطع" : "مقاطع"}
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="open-template-studio-btn"
+            onClick={onOpenTemplateStudio}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 shadow-xs transition hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700"
+          >
+            <Palette className="h-3.5 w-3.5 text-violet-600" />
+            تصميم القوالب ({compositions.length})
+          </button>
+          <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-bold text-violet-700">
+            {rows.length} {rows.length === 1 ? "مقطع" : "مقاطع"}
+          </span>
+        </div>
       </div>
+
+      {/* Automation Profile Strip */}
+      <section
+        data-testid="automation-profile-strip"
+        className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200/90 bg-white px-4 py-3 shadow-xs"
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
+            <Sliders className="h-3.5 w-3.5 text-violet-600" />
+            بروفايل الأوتوميشن:
+          </span>
+          {profiles.length === 0 ? (
+            <span className="text-xs text-slate-400">
+              أنشئ بروفايل لحفظ (القناة + القالب + السكتات + النشر التلقائي) بضغطة واحدة
+            </span>
+          ) : (
+            profiles.map((p) => {
+              const active = selectedProfileId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-testid={`profile-pill-${p.id}`}
+                  onClick={() => applyProfileToAllRows(p)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition ${
+                    active
+                      ? "border-violet-500 bg-violet-600 text-white shadow-xs"
+                      : "border-slate-200 bg-slate-50 text-slate-700 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-700"
+                  }`}
+                >
+                  {p.isDefault && (
+                    <Star
+                      className={`h-3 w-3 ${
+                        active ? "fill-amber-300 text-amber-200" : "fill-amber-400 text-amber-500"
+                      }`}
+                    />
+                  )}
+                  <span>{p.name}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {selectedProfile && (
+            <button
+              type="button"
+              data-testid="apply-profile-all-btn"
+              onClick={() => applyProfileToAllRows(selectedProfile)}
+              className="rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] font-bold text-violet-700 hover:bg-violet-100"
+            >
+              تطبيق على الكل
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="new-profile-btn"
+            onClick={() => onOpenProfiles(null)}
+            className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {profiles.length > 0 ? "إدارة / جديد" : "بروفايل جديد"}
+          </button>
+        </div>
+      </section>
 
       {/* Error / Cookies Recovery Banner */}
       {localizedErr && (
@@ -946,30 +1160,9 @@ export const DiscoverPage: React.FC<Props> = ({
                 </div>
 
                 <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <label className="text-[11px] font-semibold text-slate-500">
-                      قناة النشر (اختياري)
-                    </label>
-                    {row.targetAccountId && row.templateId && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const acc = accounts.find((a) => a.id === row.targetAccountId);
-                          if (!acc) return;
-                          try {
-                            await api.saveBinding(acc.channelId, row.templateId);
-                            onRefreshBindings();
-                            onNotify(`تم حفظ القالب الافتراضي لقناة "${acc.channelTitle}"`);
-                          } catch (err) {
-                            setError(err instanceof Error ? err.message : "تعذر حفظ القالب الافتراضي للقناة");
-                          }
-                        }}
-                        className="text-[10px] font-semibold text-violet-600 hover:underline"
-                      >
-                        تثبيت القالب لهذه القناة
-                      </button>
-                    )}
-                  </div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                    قناة النشر (اختياري)
+                  </label>
                   {accounts.length > 0 ? (
                     <select
                       data-testid={`row-channel-${idx}`}

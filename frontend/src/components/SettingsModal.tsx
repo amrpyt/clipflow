@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AlertCircle, FolderOpen, Loader2, RotateCcw, Trash2, Upload, X, Youtube } from "lucide-react";
+import { AlertCircle, FolderOpen, Loader2, RefreshCw, RotateCcw, Trash2, Upload, X, Youtube } from "lucide-react";
 import { api } from "../api";
 import type { AppSettings, PublicYoutubeAccount } from "../types";
 import { localizeError } from "../utils/errorLocalization";
@@ -348,6 +348,40 @@ export const SettingsModal: React.FC<Props> = ({
                     }}
                   />
                 </label>
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-100 pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-700">محرك تحميل يوتيوب (yt-dlp)</p>
+                  <p className="text-[11px] text-slate-500">
+                    كل المحركات مدمجة داخل البرنامج — حدّث yt-dlp فقط لو يوتيوب غيّر حمايته.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="update-ytdlp-btn"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await api.updateYtDlp();
+                      onSettingsMsg({
+                        text: "تم تحديث محرك يوتيوب (yt-dlp) لأحدث إصدار بنجاح ✓",
+                        tone: "success",
+                      });
+                    } catch (err) {
+                      reportErr(err, "تعذر تحديث محرك يوتيوب الآن");
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+                >
+                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                  تحديث yt-dlp
+                </button>
               </div>
             </div>
           </>

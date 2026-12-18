@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -12,6 +13,7 @@ import {
   Power,
   RefreshCw,
   Settings,
+  Sliders,
   Sparkles,
   Trash2,
   X,
@@ -19,7 +21,9 @@ import {
   Zap,
 } from "lucide-react";
 import { api, type BootstrapState, type UpdateInfo } from "./api";
+import { AutomationProfileDrawer } from "./components/AutomationProfileDrawer";
 import { BrandLogo } from "./components/BrandLogo";
+import { LiveProductionDock } from "./components/LiveProductionDock";
 import { SettingsModal, type SettingsFeedback } from "./components/SettingsModal";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { QueuePage } from "./pages/QueuePage";
@@ -28,6 +32,7 @@ import { localizeError } from "./utils/errorLocalization";
 import { formatQueueProgress, isActiveJobStage } from "./utils/jobProgress";
 import type {
   AppSettings,
+  AutomationProfile,
   BulkJob,
   FrameSource,
   JobProgressEvent,
@@ -50,15 +55,24 @@ function applyProgress(job: BulkJob, ev: JobProgressEvent): BulkJob {
   };
 }
 
-type Tab = "discover" | "templates" | "queue";
+type Tab = "studio" | "production";
+type StudioView = "clips" | "template";
 
 export default function App() {
   const [sources, setSources] = useState<FrameSource[]>([]);
   const [studio, setStudio] = useState<{ sourceId: string; key: number } | null>(null);
   const editorDirty = useRef(false);
-  const [tab, setTab] = useState<Tab>("discover");
+  const [tab, setTab] = useState<Tab>("studio");
+  const [studioView, setStudioView] = useState<StudioView>("clips");
   const [compositions, setCompositions] = useState<CompositionDocument[]>([]);
   const [bindings, setBindings] = useState<ChannelBinding[]>([]);
+  const [profiles, setProfiles] = useState<AutomationProfile[]>([]);
+  const [profilesDrawerOpen, setProfilesDrawerOpen] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [applyProfileSignal, setApplyProfileSignal] = useState<{
+    profile: AutomationProfile;
+    nonce: number;
+  } | null>(null);
   const [assets, setAssets] = useState<MediaAsset[]>([]);
   const [jobs, setJobs] = useState<BulkJob[]>([]);
   const [accounts, setAccounts] = useState<PublicYoutubeAccount[]>([]);
@@ -285,18 +299,20 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     if (!pendingEvents.current) void refreshJobs();
-    const [c, b, a, acc, st] = await Promise.allSettled([
+    const [c, b, a, acc, st, prof] = await Promise.allSettled([
       api.listCompositions(),
       api.listBindings(),
       api.listAssets(),
       api.listAccounts(),
       api.getSettings(),
+      api.listProfiles(),
     ]);
     if (c.status === "fulfilled") setCompositions(c.value);
     if (b.status === "fulfilled") setBindings(b.value);
     if (a.status === "fulfilled") setAssets(a.value);
     if (acc.status === "fulfilled") setAccounts(acc.value);
     if (st.status === "fulfilled") setSettings(st.value);
+    if (prof.status === "fulfilled") setProfiles(prof.value);
   }, [refreshJobs]);
 
   useEffect(() => {
@@ -374,26 +390,28 @@ export default function App() {
 
   const activeJobs = jobs.filter((j) => isActiveJobStage(j.stage));
   const activeJobsCount = activeJobs.length;
+  const readyJobsCount = jobs.filter((j) => j.stage === "ready").length;
+  const hasLiveDock = tab === "studio" && studioView === "clips" && (activeJobsCount > 0 || readyJobsCount > 0);
   const leadActivePct = activeJobs.length > 0 ? formatQueueProgress(activeJobs[0]).overallPct : 0;
 
   useEffect(() => {
     if (activeJobs.length > 0) {
-      document.title = `(${leadActivePct}%) ClipFlow`;
-    } else if (jobs.some((j) => j.stage === "ready")) {
-      document.title = "✓ جاهز للنشر — ClipFlow";
+      document.title = `(${leadActivePct}%) ClipFlow Studio`;
+    } else if (readyJobsCount > 0) {
+      document.title = "✓ جاهز للنشر — ClipFlow Studio";
     } else {
-      document.title = "ClipFlow — YouTube Clipping & Automation Studio";
+      document.title = "ClipFlow Studio";
     }
-  }, [activeJobs.length, leadActivePct, jobs]);
+  }, [activeJobs.length, leadActivePct, readyJobsCount]);
 
-  const navItems: { id: Tab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: "discover", label: "الكليبس", icon: <Sparkles className="h-4 w-4" /> },
-    { id: "templates", label: "شكل الفيديو", icon: <Palette className="h-4 w-4" /> },
+  const navItems: { id: Tab; testId: string; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: "studio", testId: "nav-studio", label: "الاستوديو", icon: <Sparkles className="h-4 w-4" /> },
     {
-      id: "queue",
-      label: "المهام والنشر",
+      id: "production",
+      testId: "nav-production",
+      label: "الإنتاج والنشر",
       icon: <Layers className="h-4 w-4" />,
-      badge: activeJobsCount > 0 ? activeJobsCount : undefined,
+      badge: activeJobsCount > 0 ? activeJobsCount : readyJobsCount > 0 ? readyJobsCount : undefined,
     },
   ];
 
@@ -420,11 +438,12 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
+                data-testid={item.testId}
                 onClick={() => {
-                  if (item.id === "templates") setStudio(current => current ?? { sourceId: "", key: 0 });
                   setTab(item.id);
+                  if (item.id === "studio") setStudioView("clips");
                 }}
-                className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium transition ${
+                className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-semibold transition ${
                   tab === item.id
                     ? "bg-white text-violet-700 shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
@@ -434,7 +453,7 @@ export default function App() {
                 <span>{item.label}</span>
                 {item.badge !== undefined && (
                   <span
-                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold ${
                       tab === item.id ? "bg-violet-100 text-violet-700" : "bg-slate-200 text-slate-700"
                     }`}
                   >
@@ -445,6 +464,23 @@ export default function App() {
             ))}
           </nav>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="open-profiles-btn"
+              onClick={() => {
+                setEditingProfileId(null);
+                setProfilesDrawerOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs font-bold text-violet-700 transition hover:bg-violet-100"
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">البروفايلات</span>
+              {profiles.length > 0 && (
+                <span className="rounded-full bg-violet-600 px-1.5 py-0.2 text-[10px] text-white">
+                  {profiles.length}
+                </span>
+              )}
+            </button>
             {updateInfo?.updateAvailable ? (
               <button
                 type="button"
@@ -469,10 +505,10 @@ export default function App() {
                 <span className="hidden sm:inline">تحديث</span>
               </button>
             )}
-            {activeJobsCount > 0 && tab !== "queue" && (
+            {activeJobsCount > 0 && tab !== "production" && (
               <button
                 type="button"
-                onClick={() => setTab("queue")}
+                onClick={() => setTab("production")}
                 className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-700 hover:bg-violet-100"
               >
                 <Zap className="h-3.5 w-3.5 animate-pulse text-amber-500" />
@@ -766,35 +802,77 @@ export default function App() {
             </div>
           );
         })()}
-        <div className={tab === "discover" ? undefined : "hidden"} aria-hidden={tab !== "discover"}>
+        <div
+          className={tab === "studio" && studioView === "clips" ? undefined : "hidden"}
+          aria-hidden={tab !== "studio" || studioView !== "clips"}
+        >
           <DiscoverPage
             compositions={compositions}
             bindings={bindings}
             accounts={accounts}
+            profiles={profiles}
+            hasLiveDock={hasLiveDock}
+            applyProfileSignal={applyProfileSignal}
+            onOpenProfiles={(editId) => {
+              setEditingProfileId(editId ?? null);
+              setProfilesDrawerOpen(true);
+            }}
+            onOpenTemplateStudio={() => {
+              setStudio((current) => current ?? { sourceId: "", key: 0 });
+              setTab("studio");
+              setStudioView("template");
+            }}
             onConnectYoutube={handleConnectYoutube}
             onNotify={notify}
-            onRefreshBindings={() => api.listBindings().then(setBindings).catch(() => {})}
             onSources={setSources}
             onEditFrame={(id) => {
               if (editorDirty.current && !window.confirm("في تعديلات مش محفوظة. نحتفظ بمسودة ونفتح المقطع؟")) return;
               setStudio(current => ({ sourceId: id, key: (current?.key ?? 0) + 1 }));
-              setTab("templates");
+              setTab("studio");
+              setStudioView("template");
             }}
             onJobsQueued={() => {
               refreshJobs();
-              notify("تمت الإضافة للطابور — جاري التحميل والتجهيز!");
-              setTab("queue");
+              notify("تمت الإضافة لخط الإنتاج — تابع التقدم من الشريط السفلي أو افتح الإنتاج!");
             }}
           />
         </div>
         {studio && (
-          <div hidden={tab !== "templates"}>
-            <TemplateStudioPage key={studio.key} active={tab === "templates"} dirtyRef={editorDirty}
-              sources={sources} sourceId={studio.sourceId} compositions={compositions}
-              assets={assets} onNotify={notify} onRefresh={loadAll} />
+          <div hidden={!(tab === "studio" && studioView === "template")}>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-violet-200/80 bg-white px-4 py-2.5 shadow-xs">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  data-testid="back-to-studio-btn"
+                  onClick={() => setStudioView("clips")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" />
+                  رجوع للاستوديو
+                </button>
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <Palette className="h-3.5 w-3.5 text-violet-600" />
+                  محرر القوالب المرئي
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-500">
+                بطاقات المقاطع محفوظة في الاستوديو كما تركتها ✓
+              </span>
+            </div>
+            <TemplateStudioPage
+              key={studio.key}
+              active={tab === "studio" && studioView === "template"}
+              dirtyRef={editorDirty}
+              sources={sources}
+              sourceId={studio.sourceId}
+              compositions={compositions}
+              assets={assets}
+              onNotify={notify}
+              onRefresh={loadAll}
+            />
           </div>
         )}
-        {tab === "queue" && (
+        {tab === "production" && (
           <QueuePage
             jobs={jobs}
             loadState={jobLoad}
@@ -806,11 +884,18 @@ export default function App() {
         )}
       </main>
 
+      {hasLiveDock && (
+        <LiveProductionDock
+          jobs={jobs}
+          onOpenProduction={() => setTab("production")}
+        />
+      )}
+
       {toast && (
         <div
-          className={`fixed bottom-5 left-5 z-50 flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-semibold text-white shadow-xl ${
-            toast.tone === "error" ? "bg-rose-700" : "bg-slate-900"
-          }`}
+          className={`fixed left-5 z-50 flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-semibold text-white shadow-xl transition-all ${
+            hasLiveDock ? "bottom-24" : "bottom-5"
+          } ${toast.tone === "error" ? "bg-rose-700" : "bg-slate-900"}`}
         >
           {toast.tone === "error" ? (
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-200" />
@@ -820,6 +905,22 @@ export default function App() {
           <span>{toast.text}</span>
         </div>
       )}
+
+      <AutomationProfileDrawer
+        open={profilesDrawerOpen}
+        profiles={profiles}
+        compositions={compositions}
+        accounts={accounts}
+        initialEditId={editingProfileId}
+        onClose={() => setProfilesDrawerOpen(false)}
+        onProfilesChanged={setProfiles}
+        onApplyProfile={(profile) => {
+          setTab("studio");
+          setStudioView("clips");
+          setApplyProfileSignal({ profile, nonce: Date.now() });
+        }}
+        onNotify={notify}
+      />
 
       <SettingsModal
         open={settingsOpen}
