@@ -86,6 +86,18 @@ run("bun", ["run", "test:e2e", "local-smoke"], "frontend", {
 });
 
 assert.equal(sha(exe), digest);
+const toolsDir = resolve("staging", "tools");
+const requiredBundledTools = [
+  "ffmpeg.exe",
+  "ffprobe.exe",
+  "yt-dlp.exe",
+  "auto-editor.exe",
+  "deno.exe",
+  "MicrosoftEdgeWebview2Setup.exe",
+];
+for (const tool of requiredBundledTools) {
+  assert(existsSync(join(toolsDir, tool)), `Missing required bundled tool: ${join(toolsDir, tool)}`);
+}
 const isccCandidates = [
   process.env.ISCC_PATH || "",
   join(process.env.LOCALAPPDATA || "", "Programs", "Inno Setup 6", "ISCC.exe"),
@@ -94,7 +106,14 @@ const isccCandidates = [
 ].filter(Boolean);
 const iscc = isccCandidates.find(p => existsSync(p));
 assert(iscc, "Inno Setup 6 (ISCC.exe) is required to build ClipFlow-Setup.exe");
-run(iscc, ["/Q", "/DAppVersion=" + version, "/DSourceExe=" + exe, "/DOutputDir=" + out, resolve("installer", "ClipFlow.iss")]);
+run(iscc, [
+  "/Q",
+  "/DAppVersion=" + version,
+  "/DSourceExe=" + exe,
+  "/DToolsDir=" + toolsDir,
+  "/DOutputDir=" + out,
+  resolve("installer", "ClipFlow.iss"),
+]);
 const setupExe = join(out, "ClipFlow-Setup-" + tag + ".exe");
 assert(existsSync(setupExe), "Expected installer output " + setupExe);
 const setupDigest = sha(setupExe);

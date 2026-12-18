@@ -1,12 +1,16 @@
-; ClipFlow Lightweight Per-User Windows Installer (Inno Setup 6)
+; ClipFlow All-In-One Per-User Windows Desktop Installer (Inno Setup 6)
 ; Zero UAC elevation required; installs to %LOCALAPPDATA%\Programs\ClipFlow
-; Preserves full compatibility with ClipFlow's Ed25519 signed auto-updater.
+; Bundles all 5 verified media engines offline + conditional WebView2 bootstrapper.
+; Preserves full compatibility with ClipFlow's lightweight Ed25519 signed auto-updater.
 
 #ifndef AppVersion
   #define AppVersion "2.6.0"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\backend\target\release\clipflow.exe"
+#endif
+#ifndef ToolsDir
+  #define ToolsDir "..\staging\tools"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\staging\installer-out"
@@ -30,7 +34,7 @@ OutputDir={#OutputDir}
 OutputBaseFilename=ClipFlow-Setup-v{#AppVersion}
 SetupIconFile=..\backend\assets\clipflow.ico
 UninstallDisplayIcon={app}\ClipFlow.exe
-Compression=lzma2/ultra64
+Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
@@ -54,15 +58,42 @@ Type: files; Name: "{app}\ClipFlow.exe.*.failed"
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "ClipFlow.exe"; Flags: ignoreversion
+Source: "{#ToolsDir}\ffmpeg.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#ToolsDir}\ffprobe.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#ToolsDir}\yt-dlp.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#ToolsDir}\auto-editor.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#ToolsDir}\deno.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#ToolsDir}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: IsWebView2RuntimeNeeded
 
 [Icons]
 Name: "{group}\ClipFlow"; Filename: "{app}\ClipFlow.exe"
 Name: "{autodesktop}\ClipFlow"; Filename: "{app}\ClipFlow.exe"; Tasks: desktopicon
 
 [Run]
+Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing Microsoft Edge WebView2 Runtime..."; Check: IsWebView2RuntimeNeeded; Flags: waituntilterminated
 Filename: "{app}\ClipFlow.exe"; Description: "{cm:LaunchProgram,ClipFlow}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  WebView2Guid = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+
+function HasValidWebView2Version(RootKey: Integer; SubKey: String): Boolean;
+var
+  Version: String;
+begin
+  Result := RegQueryStringValue(RootKey, SubKey, 'pv', Version) and
+            (Version <> '') and
+            (Version <> '0.0.0.0');
+end;
+
+function IsWebView2RuntimeNeeded(): Boolean;
+begin
+  Result := not (
+    HasValidWebView2Version(HKEY_LOCAL_MACHINE, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\' + WebView2Guid) or
+    HasValidWebView2Version(HKEY_LOCAL_MACHINE, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + WebView2Guid) or
+    HasValidWebView2Version(HKEY_CURRENT_USER, 'Software\Microsoft\EdgeUpdate\Clients\' + WebView2Guid)
+  );
+end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
