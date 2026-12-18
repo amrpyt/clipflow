@@ -9,6 +9,7 @@ use crate::domain::auth::{AppSettings, YoutubeAccount};
 use crate::domain::composition::{ChannelBinding, CompositionDocument};
 use crate::domain::error::{AppResult, DomainError};
 use crate::domain::job::{BulkJob, JobStage, JobWorkspaceRecord};
+use crate::domain::profile::AutomationProfile;
 use crate::domain::template::{MediaAsset, VideoTemplate};
 use crate::ports::repository::StorePort;
 
@@ -43,6 +44,12 @@ impl SqliteStore {
              CREATE TABLE IF NOT EXISTS channel_bindings (
                  channel_key TEXT PRIMARY KEY,
                  template_id TEXT NOT NULL,
+                 updated_at  TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS automation_profiles (
+                 id          TEXT PRIMARY KEY,
+                 is_default  INTEGER NOT NULL DEFAULT 0,
+                 json        TEXT NOT NULL,
                  updated_at  TEXT NOT NULL
              );",
         )
@@ -683,6 +690,87 @@ impl StorePort for SqliteStore {
                 "INSERT OR REPLACE INTO kv (k, v) VALUES ('settings', ?1)",
                 params![json],
             )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn list_profiles(&self) -> AppResult<Vec<AutomationProfile>> {
+        let c = self.lock();
+        let mut stmt = c
+            .prepare(
+                "SELECT json FROM automation_profiles ORDER BY is_default DESC, updated_at DESC",
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let s = r.map_err(|e| DomainError::Storage(e.to_string()))?;
+            if let Ok(p) = serde_json::from_str(&s) {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
+
+    fn upsert_profile(&self, profile: &AutomationProfile) -> AppResult<()> {
+        let mut c = self.lock();
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        if profile.is_default {
+            let mut prev_defaults = Vec::new();
+            {
+                let mut stmt = tx
+                    .prepare("SELECT id, json, updated_at FROM automation_profiles WHERE is_default = 1 AND id != ?1")
+                    .map_err(|e| DomainError::Storage(e.to_string()))?;
+                let rows = stmt
+                    .query_map(params![profile.id], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|e| DomainError::Storage(e.to_string()))?;
+                for r in rows {
+                    prev_defaults.push(r.map_err(|e| DomainError::Storage(e.to_string()))?);
+                }
+            }
+            for (pid, pjson, pupdated) in prev_defaults {
+                if let Ok(mut parsed) = serde_json::from_str::<AutomationProfile>(&pjson) {
+                    parsed.is_default = false;
+                    let updated_json = serde_json::to_string(&parsed)
+                        .map_err(|e| DomainError::Storage(e.to_string()))?;
+                    tx.execute(
+                        "UPDATE automation_profiles SET is_default = 0, json = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![pid, updated_json, pupdated],
+                    )
+                    .map_err(|e| DomainError::Storage(e.to_string()))?;
+                }
+            }
+        }
+        let json =
+            serde_json::to_string(profile).map_err(|e| DomainError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO automation_profiles (id, is_default, json, updated_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                profile.id,
+                if profile.is_default { 1i64 } else { 0i64 },
+                json,
+                profile.updated_at
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn delete_profile(&self, id: &str) -> AppResult<()> {
+        self.lock()
+            .execute("DELETE FROM automation_profiles WHERE id = ?1", params![id])
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }

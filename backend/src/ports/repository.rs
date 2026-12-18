@@ -2,6 +2,7 @@ use crate::domain::auth::{AppSettings, YoutubeAccount};
 use crate::domain::composition::{ChannelBinding, CompositionDocument};
 use crate::domain::error::AppResult;
 use crate::domain::job::{BulkJob, JobStage, JobWorkspaceRecord};
+use crate::domain::profile::AutomationProfile;
 use crate::domain::template::{MediaAsset, VideoTemplate};
 
 pub trait StorePort: Send + Sync {
@@ -24,6 +25,10 @@ pub trait StorePort: Send + Sync {
     fn list_channel_bindings(&self) -> AppResult<Vec<ChannelBinding>>;
     fn upsert_channel_binding(&self, binding: &ChannelBinding) -> AppResult<()>;
     fn delete_channel_binding(&self, channel_key: &str) -> AppResult<()>;
+
+    fn list_profiles(&self) -> AppResult<Vec<AutomationProfile>>;
+    fn upsert_profile(&self, profile: &AutomationProfile) -> AppResult<()>;
+    fn delete_profile(&self, id: &str) -> AppResult<()>;
 
     /// Return true if any saved composition revision or active job references `asset_id`.
     fn asset_is_referenced(&self, asset_id: &str) -> AppResult<bool>;

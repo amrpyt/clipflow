@@ -149,6 +149,11 @@ pub fn router(state: AppState) -> Router {
             delete(templates::delete_binding),
         )
         .route(
+            "/profiles",
+            get(templates::list_profiles).post(templates::save_profile),
+        )
+        .route("/profiles/{id}", delete(templates::delete_profile))
+        .route(
             "/assets",
             get(templates::list_assets)
                 .post(templates::upload_asset)

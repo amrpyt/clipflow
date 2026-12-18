@@ -8,5 +8,6 @@ pub mod edit_plan;
 pub mod error;
 pub mod hook_intro;
 pub mod job;
+pub mod profile;
 pub mod template;
 pub mod time;

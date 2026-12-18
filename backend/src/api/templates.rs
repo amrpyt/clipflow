@@ -13,6 +13,7 @@ use crate::api::media::validate_preview_url;
 use crate::api::system::read_bounded_field;
 use crate::domain::composition::{ChannelBinding, CompositionDocument, validate_asset_id};
 use crate::domain::error::DomainError;
+use crate::domain::profile::AutomationProfile;
 use crate::domain::template::{MediaAsset, VideoTemplate};
 /// Never follow symlinks or persisted DB paths outside the app's asset directory.
 pub(crate) fn checked_asset_path(
@@ -465,6 +466,36 @@ pub(super) async fn delete_binding(
     Path(channel): Path<String>,
 ) -> Result<StatusCode, DomainError> {
     st.pipeline.store.delete_channel_binding(&channel)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn list_profiles(
+    State(st): State<AppState>,
+) -> Result<Json<Vec<AutomationProfile>>, DomainError> {
+    Ok(Json(st.pipeline.store.list_profiles()?))
+}
+
+pub(super) async fn save_profile(
+    State(st): State<AppState>,
+    Json(mut profile): Json<AutomationProfile>,
+) -> Result<Json<AutomationProfile>, DomainError> {
+    profile.name = profile.name.trim().to_string();
+    profile.validate()?;
+    if profile.id.trim().is_empty() {
+        profile.id = uuid::Uuid::new_v4().to_string();
+    }
+    // Moments are always clip-specific; never persist old moments inside a reusable profile.
+    profile.hook_intro.moments.clear();
+    profile.updated_at = crate::domain::time::utc_now_rfc3339();
+    st.pipeline.store.upsert_profile(&profile)?;
+    Ok(Json(profile))
+}
+
+pub(super) async fn delete_profile(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, DomainError> {
+    st.pipeline.store.delete_profile(&id)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
