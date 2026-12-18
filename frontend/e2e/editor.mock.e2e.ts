@@ -7,14 +7,14 @@ test("local editor restores and saves its draft, rejects malformed imports", asy
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/");
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   const name = page.getByTestId("template-name-input");
   await name.fill("مسودة تجربة المتصفح");
-  await page.getByRole("button", { name: "الكليبس" }).click();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("back-to-studio-btn").click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(name).toHaveValue("مسودة تجربة المتصفح");
   await page.reload();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(page.getByText("توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟")).toBeVisible();
   await page.getByRole("button", { name: "استعادة" }).click();
   await expect(name).toHaveValue("مسودة تجربة المتصفح");
@@ -22,7 +22,7 @@ test("local editor restores and saves its draft, rejects malformed imports", asy
   await page.getByTestId("save-template-btn").click();
   await expect(page.getByText(/تم حفظ النسخة بنجاح/)).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(page.getByTestId("template-name-input")).toHaveValue("مسودة تجربة المتصفح");
 
   await page.getByTestId("toolbar-more-btn").click();

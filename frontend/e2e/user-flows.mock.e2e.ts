@@ -155,7 +155,7 @@ test("MOCKED repeated active-source selection does not throw away the analyzed c
 test("MOCKED template: logo uploads, 50% opacity and named project persist through reload", async ({ page }, info) => {
   const backend = await mockApplication(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await page.getByTestId("template-name-input").fill("قالب اللوجو الشفاف");
   await page.getByTestId("upload-logo-input").setInputFiles({
     name: "logo.png", mimeType: "image/png",
@@ -170,7 +170,7 @@ test("MOCKED template: logo uploads, 50% opacity and named project persist throu
   expect(backend.compositions[0].layers.find((layer: any) => layer.kind === "image")?.opacity).toBe(0.5);
   await page.screenshot({ path: info.outputPath("mock-logo-opacity-50.png"), fullPage: true });
   await page.reload();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(page.getByTestId("template-name-input")).toHaveValue("قالب اللوجو الشفاف");
   await page.locator('[data-testid^="layer-item-logo-"]').first().click();
   await expect(page.getByTestId("opacity-input")).toHaveValue("50");
@@ -179,7 +179,7 @@ test("MOCKED template: logo uploads, 50% opacity and named project persist throu
 test("MOCKED timed captions: import SRT, edit/add/delete cues and save/reload the production settings", async ({ page }) => {
   const backend = await mockApplication(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await page.getByTestId("template-name-input").fill("قالب ترجمة بتوقيت");
   await page.getByTestId("inspector-tab-captions").click();
   await page.getByTestId("captions-enabled-toggle").check();
@@ -225,7 +225,7 @@ test("MOCKED timed captions: import SRT, edit/add/delete cues and save/reload th
   ]);
 
   await page.reload();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await page.getByTestId("inspector-tab-captions").click();
   await expect(page.getByTestId("captions-enabled-toggle")).toBeChecked();
   await expect(page.getByTestId("caption-cue-0")).toBeVisible();
@@ -292,10 +292,11 @@ test("MOCKED tab switch: switching to templates or queue and returning preserves
   await page.getByTestId("row-from-0").fill("01:15");
   await page.getByTestId("row-to-0").fill("05:30");
 
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(page.getByTestId("row-url-0")).toBeHidden();
-  await page.getByRole("button", { name: /المهام والنشر/ }).click();
-  await page.getByRole("button", { name: "الكليبس" }).click();
+  await page.getByTestId("nav-production").click();
+  await page.getByTestId("nav-studio").click();
+  await page.getByTestId("back-to-studio-btn").click();
 
   await expect(page.getByTestId("row-url-0")).toBeVisible();
   await expect(page.getByTestId("row-url-0")).toHaveValue(videoUrl);
@@ -317,4 +318,48 @@ test("MOCKED smart paste: pasting timestamp + title line into title input auto-f
   await expect(page.getByTestId("row-from-0")).toHaveValue("01:43:27");
   await expect(page.getByTestId("row-to-0")).toHaveValue("02:00:10");
   await expect(page.getByTestId("row-title-0")).toHaveValue("هل أمر النبي بشرب بول الإبل؟ متصلة بالألمانية تسأل والشيخ يرد");
+});
+
+test("MOCKED v3 automation profile: create profile, apply in 1 click, enqueue stays in Studio with Live Production Dock", async ({ page }) => {
+  const backend = await mockApplication(page, {
+    accounts: [{ id: "acc-1", channelId: "UC_V3", channelTitle: "قناة الاستوديو" }],
+  });
+  await page.goto("/");
+
+  // Create an AutomationProfile from the Studio strip
+  await page.getByTestId("new-profile-btn").click();
+  await expect(page.getByTestId("automation-profile-drawer")).toBeVisible();
+  await page.getByTestId("profile-name-input").fill("بروفايل يومي تلقائي");
+  await page.getByTestId("profile-channel-select").selectOption("acc-1");
+  await page.getByTestId("profile-silence-select").selectOption("fast");
+  await page.getByTestId("profile-autopublish-checkbox").check();
+  await page.getByTestId("profile-schedule-mode-select").selectOption("dailySlot");
+  await page.getByTestId("profile-daily-hour-input").fill("20:00");
+  await page.getByTestId("profile-save-btn").click();
+
+  await expect.poll(() => backend.profiles.length).toBe(1);
+  const createdId = backend.profiles[0].id;
+  await page.keyboard.press("Escape");
+
+  // Apply profile in 1 click from Studio strip
+  await page.getByTestId(`profile-pill-${createdId}`).click();
+  await expect(page.getByTestId("silence-mode-select")).toHaveValue("fast");
+  await expect(page.getByTestId("auto-publish-toggle")).toBeChecked();
+
+  // Enqueue a full clip -> stays in Studio and illuminates LiveProductionDock
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-mode-full-0").click();
+  await page.getByTestId("row-title-0").fill("مقطع بروفايل v3");
+  await page.getByTestId("start-bulk-btn").click();
+  await expect.poll(() => backend.enqueueRequests.length).toBe(1);
+  expect(backend.enqueueRequests[0].clips[0].autoPublish?.publishAt).toBeTruthy();
+
+  // Still in Studio with Live Production Dock visible
+  await expect(page.getByTestId("row-url-0")).toBeVisible();
+  await expect(page.getByTestId("live-production-dock")).toBeVisible();
+  await expect(page.getByTestId("live-production-dock")).toContainText("مقطع بروفايل v3");
+
+  // 1-click jump from Live Dock into Production workspace
+  await page.getByTestId("live-dock-open-production").click();
+  await expect(page.getByText("مقطع بروفايل v3")).toBeVisible();
 });

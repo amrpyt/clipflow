@@ -39,7 +39,7 @@ test("clip frame, range, final still and return", async ({ page }, info) => {
   await page.evaluate(() => { document.documentElement.style.zoom = "125%"; });
   await page.screenshot({path:info.outputPath("zoom.png"),fullPage:true});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(1366);
-  await page.getByRole("button",{name:"الكليبس"}).click();
+  await page.getByTestId("back-to-studio-btn").click();
   await expect(page.getByTestId("row-url-0")).toHaveValue(url);
 });
 
@@ -51,7 +51,7 @@ test("500 job queue", async ({page},info)=>{
   await page.goto("/");
   await page.getByTestId("row-url-0").waitFor();
   const start = Date.now();
-  await page.getByRole("button",{name:/المهام والنشر/}).click();
+  await page.getByTestId("nav-production").click();
   await page.getByText("Video 0",{exact:true}).waitFor({timeout:5000});
   console.log("queue ms",Date.now()-start,"nodes",await page.locator("*").count());
   await page.screenshot({path:info.outputPath("queue.png")});
@@ -65,7 +65,7 @@ test("failed queue is retryable",async ({page})=>{
   let failed=true;
   await page.route("**/api/jobs",route=>route.fulfill({status:failed?500:200,json:[]}));
   await page.goto("/");
-  await page.getByRole("button",{name:/المهام والنشر/}).click();
+  await page.getByTestId("nav-production").click();
   failed=false;
   await page.getByRole("button",{name:"إعادة تحميل المهام"}).click({timeout:3000});
   await expect(page.getByText("مفيش فيديوهات قيد التجهيز دلوقتي")).toBeVisible();
@@ -81,7 +81,7 @@ test("missed events resync without overwriting newer progress",async ({page})=>{
     await route.fulfill({json:[{id:"a",title:"Sample",stage:"rendering",progress:0.1,statusMessage:"Old",createdAt:new Date().toISOString()}]});
   });
   await page.goto("/");
-  await page.getByRole("button",{name:/المهام والنشر/}).click();
+  await page.getByTestId("nav-production").click();
   await expect(page.getByText("Sample")).toBeVisible();
   await page.evaluate(()=>(window as any).sendJobEvent({resync:true}));
   await expect.poll(()=>count).toBe(2);
@@ -101,7 +101,7 @@ test("preview failure, retry and changing source",async ({page})=>{
     await route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==","base64")});
   });
   await page.goto("/");
-  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("open-template-studio-btn").click();
   const field=page.getByLabel("رابط فيديو المعاينة");
   await field.fill(url);
   const btn=page.getByRole("button",{name:"معاينة لقطة من الفيديو"});
@@ -116,11 +116,11 @@ test("preview failure, retry and changing source",async ({page})=>{
 test("batch cards collapse without losing values and use selected template",async ({page})=>{
   const backend=await mockApplication(page);
   await page.goto("/");
-  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await page.getByTestId("template-name-input").fill("قالب التجربة");
   await page.getByTestId("save-template-btn").click();
   await expect(page.getByText(/تم حفظ النسخة بنجاح/)).toBeVisible();
-  await page.getByRole("button",{name:"الكليبس"}).click();
+  await page.getByTestId("back-to-studio-btn").click();
   await page.getByTestId("row-url-0").fill(url);
   await page.getByTestId("row-from-0").fill("00:01");
   await page.getByTestId("row-to-0").fill("00:04");
@@ -141,11 +141,11 @@ test("batch cards collapse without losing values and use selected template",asyn
 test("return preserves manual source and keyboard saves latest edit",async ({page})=>{
   const backend=await mockApplication(page);
   await page.goto("/");
-  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await page.getByLabel("رابط فيديو المعاينة").fill(url);
   await page.getByLabel("وقت اللقطة بالثواني").fill("3.125");
-  await page.getByRole("button",{name:/المهام والنشر/}).click();
-  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("nav-production").click();
+  await page.getByTestId("nav-studio").click();
   expect(await page.getByLabel("رابط فيديو المعاينة").inputValue()).toBe(url);
   await expect(page.getByLabel("وقت اللقطة بالثواني")).toHaveValue("3.125");
   await page.getByTestId("template-name-input").fill("آخر اسم");
@@ -156,7 +156,7 @@ test("return preserves manual source and keyboard saves latest edit",async ({pag
 test("unsaved new template cannot silently be replaced",async ({page})=>{
   await mockApplication(page);
   await page.goto("/");
-  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await page.getByTestId("template-name-input").fill("مسودة مهمة");
   let message="";
   page.once("dialog", async dialog=>{ message=dialog.message(); await dialog.dismiss(); });
@@ -171,9 +171,9 @@ test("opening an unbound clip protects the existing new draft",async ({page})=>{
   await page.getByTestId("row-url-0").fill(url);
   await page.getByTestId("row-from-0").fill("00:01");
   await page.getByTestId("row-to-0").fill("00:04");
-  await page.getByRole("button",{name:"شكل الفيديو"}).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await page.getByTestId("template-name-input").fill("مسودة قبل فتح المقطع");
-  await page.getByRole("button",{name:"الكليبس"}).click();
+  await page.getByTestId("back-to-studio-btn").click();
   page.once("dialog", dialog=>dialog.accept());
   await page.getByTestId("edit-frame-0").click();
   await expect(page.getByRole("button",{name:"استعادة"})).toBeVisible();

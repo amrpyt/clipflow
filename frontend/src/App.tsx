@@ -440,8 +440,8 @@ export default function App() {
                 type="button"
                 data-testid={item.testId}
                 onClick={() => {
+                  if (item.id === "studio" && tab === "studio") setStudioView("clips");
                   setTab(item.id);
-                  if (item.id === "studio") setStudioView("clips");
                 }}
                 className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-semibold transition ${
                   tab === item.id

@@ -26,14 +26,14 @@ test("unsaved editor draft survives tab navigation; isolated local job renders, 
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto("/");
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   const name = page.getByTestId("template-name-input");
   await name.fill("مسودة اختبار التصفح الآمن");
-  await page.getByRole("button", { name: "الكليبس" }).click();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("back-to-studio-btn").click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");
   await page.reload();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(page.getByText("توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟")).toBeVisible();
   await page.getByRole("button", { name: "استعادة" }).click();
   await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");
@@ -58,7 +58,7 @@ test("unsaved editor draft survives tab navigation; isolated local job renders, 
   expect(saved.layers.find((layer: any) => layer.kind === "image")?.opacity).toBe(0.5);
   expect(saved.captions.cues).toEqual([{ startUs: 500000, endUs: 1500000, text: "مرحبا بالعالم" }]);
   await page.reload();
-  await page.getByRole("button", { name: "شكل الفيديو" }).click();
+  await page.getByTestId("open-template-studio-btn").click();
   await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");
   await page.getByTestId("inspector-tab-captions").click();
   await expect(page.getByTestId("caption-cue-text-0")).toHaveValue("مرحبا بالعالم");
@@ -102,7 +102,7 @@ test("unsaved editor draft survives tab navigation; isolated local job renders, 
   expect(replay.ok()).toBeTruthy();
   expect((await replay.json())[0].id).toBe(id);
 
-  await page.getByRole("button", { name: /المهام والنشر/ }).click();
+  await page.getByTestId("nav-production").click();
   await expect(page.getByText("اختبار الفيديو المحلي")).toBeVisible();
   await expect.poll(async () => {
     const jobs = await (await request.get("/api/jobs")).json();

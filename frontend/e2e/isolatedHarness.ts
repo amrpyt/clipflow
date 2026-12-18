@@ -10,6 +10,7 @@ export interface MockOptions {
 
 export async function mockApplication(page: Page, options: MockOptions = {}) {
   const compositions: Record<string, any>[] = [];
+  const profiles: Record<string, any>[] = [];
   const assets: Record<string, any>[] = [];
   const queued: any[] = [];
   const enqueueRequests: any[] = [];
@@ -76,9 +77,34 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
       return json({ clips: [] });
     }
     if (pathname === "/api/template-bindings") return json([]);
+    if (pathname === "/api/profiles" && method === "POST") {
+      const body = route.request().postDataJSON();
+      const saved = {
+        ...body,
+        id: body.id || `profile-${++nextId}`,
+        updatedAt: new Date().toISOString(),
+      };
+      if (saved.isDefault) {
+        for (const p of profiles) p.isDefault = false;
+      }
+      const idx = profiles.findIndex((p) => p.id === saved.id);
+      if (idx >= 0) profiles.splice(idx, 1, saved);
+      else profiles.push(saved);
+      return json(saved);
+    }
+    if (/^\/api\/profiles\/[^/]+$/.test(pathname) && method === "DELETE") {
+      const id = decodeURIComponent(pathname.split("/").pop() || "");
+      const idx = profiles.findIndex((p) => p.id === id);
+      if (idx >= 0) profiles.splice(idx, 1);
+      return route.fulfill({ status: 204 });
+    }
+    if (pathname === "/api/profiles") return json(profiles);
+    if (pathname === "/api/tools/update-ytdlp" && method === "POST") {
+      return json({ ok: true, path: "C:\\isolated\\tools\\yt-dlp.exe" });
+    }
     if (pathname === "/api/accounts") return json(options.accounts ?? []);
     if (pathname === "/api/settings") return json({ cookiesFile: "", outputDir: "C:\\isolated", maxConcurrentDownloads: 2, maxConcurrentRenders: 1, googleClientId: "", googleClientSecret: "" });
     return route.fulfill({ status: 404, body: `Unexpected mocked API ${method} ${pathname}` });
   });
-  return { compositions, assets, queued, enqueueRequests };
+  return { compositions, profiles, assets, queued, enqueueRequests };
 }
