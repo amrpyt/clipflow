@@ -98,6 +98,22 @@ pub fn managed_tools_dir() -> PathBuf {
     app_data_root().join("tools")
 }
 
+pub(crate) fn pick_newer_binary(
+    bundled: Option<PathBuf>,
+    managed: Option<PathBuf>,
+) -> Option<PathBuf> {
+    match (bundled, managed) {
+        (Some(b), Some(m)) => {
+            let b_mod = std::fs::metadata(&b).and_then(|meta| meta.modified()).ok();
+            let m_mod = std::fs::metadata(&m).and_then(|meta| meta.modified()).ok();
+            if m_mod > b_mod { Some(m) } else { Some(b) }
+        }
+        (Some(b), None) => Some(b),
+        (None, Some(m)) => Some(m),
+        (None, None) => None,
+    }
+}
+
 pub fn find_tool(base_name: &str) -> Option<PathBuf> {
     let exe_name = if cfg!(windows) {
         format!("{base_name}.exe")
@@ -105,19 +121,23 @@ pub fn find_tool(base_name: &str) -> Option<PathBuf> {
         base_name.to_string()
     };
 
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        for cand in [dir.join("tools").join(&exe_name), dir.join(&exe_name)] {
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
+        .and_then(|dir| {
+            [dir.join("tools").join(&exe_name), dir.join(&exe_name)]
+                .into_iter()
+                .find(|cand| cand.is_file())
+        });
     let managed = managed_tools_dir().join(&exe_name);
-    if managed.is_file() {
-        return Some(managed);
+    let managed = managed.is_file().then_some(managed);
+
+    if base_name.eq_ignore_ascii_case("yt-dlp") {
+        if let Some(best) = pick_newer_binary(bundled, managed) {
+            return Some(best);
+        }
+    } else if let Some(cand) = bundled.or(managed) {
+        return Some(cand);
     }
 
     if let Ok(path_var) = std::env::var("PATH") {
@@ -311,6 +331,24 @@ mod tests {
         assert_eq!(
             parse_ffmpeg_major_version("ffmpeg version N-118200-g1234567890-20260401"),
             None
+        );
+    }
+
+    #[test]
+    fn prefers_newer_managed_yt_dlp_over_bundled_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = dir.path().join("bundled-yt-dlp.exe");
+        let managed = dir.path().join("managed-yt-dlp.exe");
+        std::fs::write(&bundled, b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        std::fs::write(&managed, b"new").unwrap();
+        assert_eq!(
+            super::pick_newer_binary(Some(bundled.clone()), Some(managed.clone())),
+            Some(managed)
+        );
+        assert_eq!(
+            super::pick_newer_binary(Some(bundled.clone()), None),
+            Some(bundled)
         );
     }
 }

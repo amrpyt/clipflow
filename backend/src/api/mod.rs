@@ -95,6 +95,7 @@ pub fn router(state: AppState) -> Router {
             "/tools/bootstrap",
             get(system::get_bootstrap).post(system::start_bootstrap),
         )
+        .route("/tools/update-ytdlp", post(system::update_ytdlp))
         .route(
             "/settings",
             get(system::get_settings).put(system::save_settings),

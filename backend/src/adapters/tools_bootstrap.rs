@@ -355,6 +355,49 @@ async fn run_bootstrap(
     Ok(())
 }
 
+/// Download and verify the latest `yt-dlp.exe` from GitHub Releases into `%LOCALAPPDATA%\ClipFlow\tools\yt-dlp.exe`
+/// so users can recover immediately whenever YouTube changes its player API.
+pub async fn update_ytdlp_now() -> Result<PathBuf, String> {
+    let tools_dir = managed_tools_dir();
+    std::fs::create_dir_all(&tools_dir).map_err(|e| format!("failed to create tools dir: {e}"))?;
+    let client = reqwest::Client::builder()
+        .user_agent("ClipFlow/3.0")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let asset = resolve_github_asset_with_retry(
+        &client,
+        "yt-dlp",
+        "yt-dlp",
+        ReleaseSelector::Latest,
+        "yt-dlp.exe",
+        "yt-dlp",
+    )
+    .await?;
+    let dest = tools_dir.join("yt-dlp.exe");
+    let dummy_state = Arc::new(Mutex::new(BootstrapState {
+        ready: false,
+        downloading: true,
+        progress: 0.0,
+        step: "تحديث محرك يوتيوب (yt-dlp)...".into(),
+        missing: vec![],
+        error: None,
+    }));
+    download_file_atomic(
+        &client,
+        &asset.url,
+        &dest,
+        b"MZ",
+        &asset.sha256,
+        &dummy_state,
+        0.0,
+        1.0,
+        "تحديث محرك يوتيوب (yt-dlp)...",
+    )
+    .await?;
+    Ok(dest)
+}
+
 /// Stage all verified executables before touching installed versions; roll back
 /// every affected path if any move fails.
 pub(crate) fn install_verified_files(files: &[(PathBuf, PathBuf)]) -> Result<(), String> {

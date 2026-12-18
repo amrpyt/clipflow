@@ -72,6 +72,16 @@ pub(super) async fn start_bootstrap(State(st): State<AppState>) -> Json<Bootstra
     Json(st.bootstrapper.snapshot())
 }
 
+pub(super) async fn update_ytdlp() -> Result<Json<Value>, DomainError> {
+    let path = crate::adapters::tools_bootstrap::update_ytdlp_now()
+        .await
+        .map_err(DomainError::Tool)?;
+    Ok(Json(json!({
+        "ok": true,
+        "path": path.to_string_lossy(),
+    })))
+}
+
 pub(super) async fn get_settings(
     State(st): State<AppState>,
 ) -> Result<Json<PublicAppSettings>, DomainError> {
@@ -278,32 +288,9 @@ pub(super) async fn open_local_folder(
 fn open_native_folder_dialog() -> Result<Option<PathBuf>, DomainError> {
     #[cfg(windows)]
     {
-        let script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-$owner = New-Object System.Windows.Forms.Form
-$owner.TopMost = $true
-$owner.StartPosition = 'CenterScreen'
-$owner.ShowInTaskbar = $false
-$owner.Opacity = 0
-$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = 'اختر مجلد حفظ الفيديوهات — ClipFlow'
-$dlg.ShowNewFolderButton = $true
-if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    Write-Output $dlg.SelectedPath
-}
-$owner.Dispose()
-"#;
-        let out = crate::adapters::tool_locator::bg_command(std::path::Path::new("powershell.exe"))
-            .args(["-NoProfile", "-STA", "-Command", script])
-            .output()
-            .map_err(|e| DomainError::Tool(format!("فشل فتح نافذة اختيار المجلد: {e}")))?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if text.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(PathBuf::from(text)))
-        }
+        Ok(rfd::FileDialog::new()
+            .set_title("اختر مجلد حفظ الفيديوهات — ClipFlow")
+            .pick_folder())
     }
     #[cfg(not(windows))]
     {
@@ -399,33 +386,13 @@ async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>,
 fn open_native_video_dialog() -> Result<Option<PathBuf>, DomainError> {
     #[cfg(windows)]
     {
-        let script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-$owner = New-Object System.Windows.Forms.Form
-$owner.TopMost = $true
-$owner.StartPosition = 'CenterScreen'
-$owner.ShowInTaskbar = $false
-$owner.Opacity = 0
-$dlg = New-Object System.Windows.Forms.OpenFileDialog
-$dlg.Title = 'اختر فيديو من جهازك — ClipFlow'
-$dlg.Filter = 'Video Files (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v)|*.mp4;*.mkv;*.mov;*.webm;*.avi;*.m4v|All Files (*.*)|*.*'
-$dlg.Multiselect = $false
-if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    Write-Output $dlg.FileName
-}
-$owner.Dispose()
-"#;
-        let out = crate::adapters::tool_locator::bg_command(std::path::Path::new("powershell.exe"))
-            .args(["-NoProfile", "-STA", "-Command", script])
-            .output()
-            .map_err(|e| DomainError::Tool(format!("فشل فتح نافذة اختيار الملف: {e}")))?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if text.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(PathBuf::from(text)))
-        }
+        Ok(rfd::FileDialog::new()
+            .set_title("اختر فيديو من جهازك — ClipFlow")
+            .add_filter(
+                "Video Files",
+                &["mp4", "mkv", "mov", "webm", "avi", "m4v", "ts"],
+            )
+            .pick_file())
     }
     #[cfg(not(windows))]
     {
