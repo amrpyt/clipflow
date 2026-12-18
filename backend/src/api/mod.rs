@@ -21,8 +21,11 @@ use rust_embed::Embed;
 use serde_json::json;
 
 use crate::adapters::tools_bootstrap::ToolsBootstrapper;
+use crate::desktop::DesktopCommand;
 use crate::domain::error::DomainError;
 use crate::services::worker_pool::PipelineService;
+
+pub type DesktopCommandCallback = Arc<dyn Fn(DesktopCommand) + Send + Sync>;
 
 #[cfg(test)]
 pub(crate) use jobs::{
@@ -51,6 +54,7 @@ pub struct AppState {
     pub oauth_states: Arc<Mutex<HashMap<String, Instant>>>,
     pub playback_files: Arc<Mutex<VecDeque<(String, PathBuf)>>>,
     pub preview_files: Arc<Mutex<VecDeque<PathBuf>>>,
+    pub desktop_tx: Option<DesktopCommandCallback>,
 }
 
 impl AppState {
@@ -68,7 +72,13 @@ impl AppState {
             oauth_states: Arc::new(Mutex::new(HashMap::new())),
             playback_files: Arc::new(Mutex::new(VecDeque::new())),
             preview_files: Arc::new(Mutex::new(VecDeque::new())),
+            desktop_tx: None,
         }
+    }
+
+    pub fn with_desktop_callback(mut self, cb: DesktopCommandCallback) -> Self {
+        self.desktop_tx = Some(cb);
+        self
     }
 }
 
@@ -91,6 +101,7 @@ pub fn router(state: AppState) -> Router {
             get(system::api_check_update).post(system::api_apply_update),
         )
         .route("/app/shutdown", post(system::api_shutdown))
+        .route("/app/focus", post(system::api_focus))
         .route(
             "/tools/bootstrap",
             get(system::get_bootstrap).post(system::start_bootstrap),

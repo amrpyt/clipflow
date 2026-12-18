@@ -329,6 +329,28 @@ impl PipelineService {
         Ok(())
     }
 
+    pub fn has_active_work(&self) -> bool {
+        let active = self.active_jobs();
+        if !active.renders.is_empty() || !active.uploads.is_empty() || active.updating {
+            return true;
+        }
+        self.store
+            .list_jobs()
+            .map(|jobs| {
+                jobs.iter().any(|job| {
+                    matches!(
+                        job.stage,
+                        JobStage::Queued
+                            | JobStage::Downloading
+                            | JobStage::AnalyzingSilence
+                            | JobStage::Rendering
+                            | JobStage::Uploading
+                    )
+                })
+            })
+            .unwrap_or(false)
+    }
+
     pub fn begin_update(&self) -> AppResult<UpdateLease> {
         let mut active = self.active_jobs();
         Self::check_accepting(&active)?;

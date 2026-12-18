@@ -3,6 +3,7 @@
 
 mod adapters;
 mod api;
+mod desktop;
 mod domain;
 mod ports;
 mod services;
@@ -44,8 +45,11 @@ pub(crate) fn lock_data_root(root: &std::path::Path) -> std::io::Result<std::fs:
     Ok(file)
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
     let root = data_root();
     let db_path = root.join("clipflow.db");
     let assets_dir = root.join("assets");
@@ -58,38 +62,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let addr = format!("127.0.0.1:{port}");
     let url = format!("http://{addr}");
+    let headless = std::env::var_os("CLIPFLOW_NO_OPEN").is_some();
 
     // Smart single-instance & version takeover BEFORE opening clipflow.log (so secondary launches never truncate active logs).
-    let listener = match tokio::net::TcpListener::bind(&addr).await {
-        Ok(l) => l,
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            if should_take_over_running_instance(&url).await {
-                terminate_other_instances(&url).await;
-                let mut bound = None;
-                for _ in 0..60 {
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    if let Ok(l) = tokio::net::TcpListener::bind(&addr).await {
-                        bound = Some(l);
-                        break;
-                    }
-                }
-                match bound {
-                    Some(l) => l,
-                    None => {
-                        if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
-                            open_app_window(&url);
-                        }
-                        return Ok(());
-                    }
-                }
-            } else {
-                if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
-                    open_app_window(&url);
-                }
-                return Ok(());
-            }
-        }
-        Err(e) => return Err(e.into()),
+    let listener = match rt.block_on(bind_or_hand_off(&addr, &url, headless))? {
+        Some(l) => l,
+        None => return Ok(()),
     };
 
     let _data_lock = lock_data_root(&root)?;
@@ -130,6 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tools = ToolPaths::discover();
     let bootstrapper = ToolsBootstrapper::new();
     if !tools.missing().is_empty() {
+        let _guard = rt.enter();
         bootstrapper.ensure_started();
     }
 
@@ -152,7 +131,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         publisher,
         root.join("job-workspaces"),
     )?;
-    let state = AppState::new(pipeline, bootstrapper, assets_dir, port);
 
     let allowed_origins: Vec<HeaderValue> = api::allowed_local_origins(port)
         .into_iter()
@@ -169,14 +147,79 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .allow_headers([header::CONTENT_TYPE, header::ACCEPT, header::RANGE]);
 
-    let app = api::router(state).layer(cors);
-
-    if std::env::var("CLIPFLOW_NO_OPEN").is_err() {
-        open_app_window(&url);
+    #[cfg(windows)]
+    if !headless {
+        let event_loop =
+            tao::event_loop::EventLoopBuilder::<desktop::DesktopCommand>::with_user_event().build();
+        let proxy = event_loop.create_proxy();
+        let state = AppState::new(pipeline.clone(), bootstrapper, assets_dir, port)
+            .with_desktop_callback(Arc::new(move |cmd| {
+                let _ = proxy.send_event(cmd);
+            }));
+        let app = api::router(state).layer(cors);
+        let server_task = rt.spawn(async move {
+            if let Err(err) = axum::serve(listener, app).await {
+                tracing::error!("Axum server terminated with error: {err}");
+            }
+        });
+        desktop::run_desktop_shell(url, port, root, pipeline, rt, server_task, event_loop);
+        return Ok(());
     }
 
-    axum::serve(listener, app).await?;
+    let state = AppState::new(pipeline, bootstrapper, assets_dir, port);
+    let app = api::router(state).layer(cors);
+    if !headless {
+        desktop::open_fallback_browser(&url);
+    }
+    rt.block_on(async move { axum::serve(listener, app).await })?;
     Ok(())
+}
+
+async fn bind_or_hand_off(
+    addr: &str,
+    url: &str,
+    headless: bool,
+) -> Result<Option<tokio::net::TcpListener>, Box<dyn std::error::Error>> {
+    match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => Ok(Some(l)),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            if should_take_over_running_instance(url).await {
+                terminate_other_instances(url).await;
+                for _ in 0..60 {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    if let Ok(l) = tokio::net::TcpListener::bind(addr).await {
+                        return Ok(Some(l));
+                    }
+                }
+            }
+            if !headless && !focus_running_instance(url).await {
+                desktop::open_fallback_browser(url);
+            }
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn focus_running_instance(url: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(resp) = client.post(format!("{url}/api/app/focus")).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|v| v.get("focused").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
 }
 
 /// Check if the instance currently listening on `url` is an older ClipFlow instance
@@ -249,28 +292,4 @@ async fn terminate_other_instances(url: &str) {
         let _ = client.post(format!("{url}/api/app/shutdown")).send().await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-}
-
-/// Open ClipFlow as a clean standalone Desktop App window (Edge/Chrome `--app=` mode) with browser fallback.
-fn open_app_window(url: &str) {
-    #[cfg(windows)]
-    {
-        let edge_candidates = [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        ];
-        for browser in edge_candidates {
-            if std::path::Path::new(browser).is_file()
-                && std::process::Command::new(browser)
-                    .arg(format!("--app={url}"))
-                    .arg("--window-size=1320,860")
-                    .spawn()
-                    .is_ok()
-            {
-                return;
-            }
-        }
-    }
-    let _ = open::that(url);
 }

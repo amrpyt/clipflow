@@ -55,12 +55,24 @@ pub(super) async fn api_apply_update(
 
 pub(super) async fn api_shutdown(State(st): State<AppState>) -> Result<Json<Value>, DomainError> {
     st.pipeline.begin_shutdown()?;
+    let desktop_tx = st.desktop_tx.clone();
     tokio::spawn(async move {
         st.pipeline.await_shutdown().await;
+        if let Some(cb) = desktop_tx {
+            cb(crate::desktop::DesktopCommand::Shutdown);
+        }
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         std::process::exit(0);
     });
     Ok(Json(json!({ "ok": true, "shuttingDown": true })))
+}
+
+pub(super) async fn api_focus(State(st): State<AppState>) -> Json<Value> {
+    if let Some(cb) = &st.desktop_tx {
+        cb(crate::desktop::DesktopCommand::Focus);
+        return Json(json!({ "ok": true, "focused": true }));
+    }
+    Json(json!({ "ok": true, "focused": false }))
 }
 
 pub(super) async fn get_bootstrap(State(st): State<AppState>) -> Json<BootstrapState> {

@@ -130,6 +130,7 @@ struct WatchdogScriptArgs<'a> {
     marker_file: Option<&'a std::path::Path>,
     script_file: &'a std::path::Path,
     parent_pid: Option<u32>,
+    headless: bool,
 }
 
 fn build_update_watchdog_script(config: &WatchdogScriptArgs<'_>) -> String {
@@ -156,6 +157,11 @@ fn build_update_watchdog_script(config: &WatchdogScriptArgs<'_>) -> String {
         .collect::<Vec<_>>()
         .join(",");
     let parent_pid = config.parent_pid.unwrap_or(0);
+    let headless_line = if config.headless {
+        "$env:CLIPFLOW_NO_OPEN = '1'\n"
+    } else {
+        "Remove-Item Env:CLIPFLOW_NO_OPEN -ErrorAction SilentlyContinue\n"
+    };
     format!(
         r#"$ErrorActionPreference = 'Stop'
 $exe = {exe}
@@ -172,8 +178,7 @@ if ($parentPid -ne 0) {{
   if ($null -ne $previous -and -not $previous.WaitForExit(15000)) {{ exit 1 }}
 }}
 $env:CLIPFLOW_UPDATE_WATCHDOG = '1'
-$env:CLIPFLOW_NO_OPEN = '1'
-$env:CLIPFLOW_PORT = '{port}'
+{headless_line}$env:CLIPFLOW_PORT = '{port}'
 $env:CLIPFLOW_WATCHDOG_PORT = '{port}'
 $env:CLIPFLOW_WATCHDOG_MARKER = $markerFile
 $p = $null
@@ -266,6 +271,7 @@ fn spawn_update_watchdog(
         marker_file: None,
         script_file: &script,
         parent_pid: Some(std::process::id()),
+        headless: std::env::var_os("CLIPFLOW_NO_OPEN").is_some(),
     });
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -980,6 +986,7 @@ mod tests {
                 marker_file: None,
                 script_file: &script,
                 parent_pid: Some(old_pid),
+                headless: true,
             });
             std::fs::write(&script, body).unwrap();
             let mut supervisor = Command::new("powershell.exe");
@@ -1253,6 +1260,44 @@ mod tests {
     }
 
     #[test]
+    fn watchdog_script_preserves_headless_flag_only_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("ClipFlow.exe");
+        let old = dir.path().join("ClipFlow.exe.old");
+        let failed = dir.path().join("ClipFlow.exe.failed");
+        let script = dir.path().join("w.ps1");
+        let desktop_body = build_update_watchdog_script(&WatchdogScriptArgs {
+            exe: &exe,
+            old: &old,
+            failed: &failed,
+            port: 3845,
+            expected_version: Some("3.0.0"),
+            args: &[],
+            pid_file: None,
+            marker_file: None,
+            script_file: &script,
+            parent_pid: None,
+            headless: false,
+        });
+        assert!(!desktop_body.contains("CLIPFLOW_NO_OPEN = '1'"));
+        assert!(desktop_body.contains("Remove-Item Env:CLIPFLOW_NO_OPEN"));
+        let headless_body = build_update_watchdog_script(&WatchdogScriptArgs {
+            exe: &exe,
+            old: &old,
+            failed: &failed,
+            port: 3845,
+            expected_version: Some("3.0.0"),
+            args: &[],
+            pid_file: None,
+            marker_file: None,
+            script_file: &script,
+            parent_pid: None,
+            headless: true,
+        });
+        assert!(headless_body.contains("CLIPFLOW_NO_OPEN = '1'"));
+    }
+
+    #[test]
     fn watchdog_child_exit() {}
 
     #[test]
@@ -1289,6 +1334,7 @@ mod tests {
                 marker_file: config.marker,
                 script_file: config.script,
                 parent_pid: None,
+                headless: true,
             });
             std::fs::write(config.script, body).unwrap();
             Command::new("powershell.exe")
