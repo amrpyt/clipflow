@@ -53,7 +53,79 @@ impl YtDlpAdapter {
 }
 
 /// YouTube player clients tried automatically if default client hits bot-check / 403 / empty formats.
-const BOT_FALLBACK_CLIENTS: &[&str] = &["tv_embedded", "mweb", "web_safari", "android_vr"];
+/// `web_embedded` (with Deno JS runtime) is tried first because YouTube's 2026 anti-bot checks allow it
+/// even on VPN/datacenter IPs where `default`, `tv_simply`, and `mweb` require sign-in.
+const BOT_FALLBACK_CLIENTS: &[&str] = &[
+    "web_embedded",
+    "mweb",
+    "tv_simply",
+    "web_safari",
+    "android_vr",
+];
+
+fn build_yt_attempts(cookies: Option<&str>) -> Vec<(Option<&str>, Option<&str>)> {
+    let mut attempts: Vec<(Option<&str>, Option<&str>)> = vec![(cookies, None)];
+    if cookies.is_some() {
+        attempts.push((None, None));
+    }
+    for &client in BOT_FALLBACK_CLIENTS {
+        attempts.push((cookies, Some(client)));
+        if cookies.is_some() && matches!(client, "web_embedded" | "mweb") {
+            attempts.push((None, Some(client)));
+        }
+    }
+    attempts
+}
+
+#[derive(Clone, Debug)]
+struct CachedExtract {
+    cached_at: std::time::Instant,
+    caption_candidates: Vec<(String, String)>,
+    waveform_stream_url: Option<String>,
+}
+
+static EXTRACT_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, CachedExtract>>,
+> = std::sync::OnceLock::new();
+
+fn cache_extract(
+    url: &str,
+    caption_candidates: Vec<(String, String)>,
+    waveform_stream_url: Option<String>,
+) {
+    let map = EXTRACT_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        let now = std::time::Instant::now();
+        guard.retain(|_, v| now.duration_since(v.cached_at) < Duration::from_secs(300));
+        if guard.len() >= 16
+            && let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.cached_at)
+                .map(|(k, _)| k.clone())
+        {
+            guard.remove(&oldest_key);
+        }
+        guard.insert(
+            url.trim().to_string(),
+            CachedExtract {
+                cached_at: now,
+                caption_candidates,
+                waveform_stream_url,
+            },
+        );
+    }
+}
+
+fn get_cached_extract(url: &str) -> Option<CachedExtract> {
+    let map = EXTRACT_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let guard = map.lock().ok()?;
+    let entry = guard.get(url.trim())?;
+    if entry.cached_at.elapsed() < Duration::from_secs(300) {
+        Some(entry.clone())
+    } else {
+        None
+    }
+}
 
 pub fn is_bot_or_format_error(stderr: &str) -> bool {
     let low = stderr.to_lowercase();
@@ -116,18 +188,7 @@ impl MediaSourcePort for YtDlpAdapter {
         let _guard = CancelOnDrop(Some(cancel.clone()));
         tokio::task::spawn_blocking(move || {
             let eff_cookies = effective_cookies(cookies.as_deref());
-            // Attempt sequence: (cookies_opt, player_client_opt)
-            let mut attempts: Vec<(Option<&str>, Option<&str>)> =
-                vec![(eff_cookies.as_deref(), None)];
-            if eff_cookies.is_some() {
-                attempts.push((None, None));
-            }
-            for client in BOT_FALLBACK_CLIENTS {
-                attempts.push((eff_cookies.as_deref(), Some(client)));
-            }
-            if eff_cookies.is_some() {
-                attempts.push((None, Some("tv_embedded")));
-            }
+            let attempts = build_yt_attempts(eff_cookies.as_deref());
 
             let mut last_err = String::new();
             let mut net_retries = 0u32;
@@ -168,10 +229,11 @@ impl MediaSourcePort for YtDlpAdapter {
                 .map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 if (out.status.success() || out.stdout.contains(&b'{'))
-                    && let Ok(meta) = parse_yt_metadata(&url, &out.stdout)
-                    && (meta.duration_sec > 0.0 || meta.is_live)
+                    && let Ok(parsed) = parse_yt_extract(&url, &out.stdout)
+                    && (parsed.meta.duration_sec > 0.0 || parsed.meta.is_live)
                 {
-                    return Ok(meta);
+                    cache_extract(&url, parsed.captions, parsed.wave_url);
+                    return Ok(parsed.meta);
                 }
                 last_err = stderr;
                 if is_transient_network_error(&last_err) && net_retries < 2 {
@@ -204,77 +266,89 @@ impl MediaSourcePort for YtDlpAdapter {
         url: &str,
         cookies_file: Option<&str>,
     ) -> AppResult<Vec<TranscriptSegment>> {
+        let url_trimmed = url.trim().to_string();
+
+        // Fast path: fetch ONE best caption URL directly from the cached/fresh `-J` metadata JSON
+        // (avoids spawning a second yt-dlp process and avoids HTTP 429 from multi-track downloads).
+        let mut cached = get_cached_extract(&url_trimmed);
+        if cached.is_none() {
+            let _ = self.fetch_metadata(&url_trimmed, cookies_file).await;
+            cached = get_cached_extract(&url_trimmed);
+        }
+        if let Some(entry) = cached
+            && !entry.caption_candidates.is_empty()
+            && let Some(segs) = download_caption_candidates(&entry.caption_candidates).await
+        {
+            return Ok(segs);
+        }
+
+        // Fallback path: invoke yt-dlp subtitle download across updated player clients,
+        // trying one language group at a time to avoid YouTube timedtext 429 rate limits.
         let bin = self.yt_dlp()?.to_path_buf();
-        let url = url.trim().to_string();
+        let url = url_trimmed;
         let cookies = cookies_file.map(str::to_string);
 
         tokio::task::spawn_blocking(move || {
             let eff_cookies = effective_cookies(cookies.as_deref());
-            let mut attempts: Vec<(Option<&str>, Option<&str>)> =
-                vec![(eff_cookies.as_deref(), None)];
-            if eff_cookies.is_some() {
-                attempts.push((None, None));
-            }
-            attempts.push((eff_cookies.as_deref(), Some("tv_embedded")));
-            attempts.push((eff_cookies.as_deref(), Some("mweb")));
+            let attempts = build_yt_attempts(eff_cookies.as_deref());
 
             let mut last_stderr = String::new();
             let mut last_ok = true;
             for (c_opt, client_opt) in attempts {
-                let work = crate::adapters::workspace::managed_tempdir(".tmp-sub-")?;
-                let tmp_dir = work.path();
-                let out_tpl = tmp_dir.join("sub");
+                for sub_lang in ["ar-orig,ar", "en-orig,en"] {
+                    let work = crate::adapters::workspace::managed_tempdir(".tmp-sub-")?;
+                    let tmp_dir = work.path();
+                    let out_tpl = tmp_dir.join("sub");
 
-                let mut cmd = bg_command(&bin);
-                cmd.args([
-                    "--skip-download",
-                    "--no-playlist",
-                    "--no-warnings",
-                    "--socket-timeout",
-                    "20",
-                    "--extractor-retries",
-                    "5",
-                    "--retries",
-                    "5",
-                    "--retry-sleep",
-                    "exp=1:10",
-                    "--sleep-subtitles",
-                    "1",
-                    "--write-subs",
-                    "--write-auto-subs",
-                    "--sub-langs",
-                    "ar.*,ar,en.*,en",
-                    "--sub-format",
-                    "json3/vtt/best",
-                    "-o",
-                    &out_tpl.to_string_lossy(),
-                ]);
-                apply_js_runtime(&mut cmd);
-                if let Some(client) = client_opt {
+                    let mut cmd = bg_command(&bin);
                     cmd.args([
-                        "--extractor-args",
-                        &format!("youtube:player_client={client}"),
+                        "--skip-download",
+                        "--no-playlist",
+                        "--ignore-errors",
+                        "--socket-timeout",
+                        "20",
+                        "--extractor-retries",
+                        "4",
+                        "--retries",
+                        "4",
+                        "--retry-sleep",
+                        "exp=1:8",
+                        "--write-subs",
+                        "--write-auto-subs",
+                        "--sub-langs",
+                        sub_lang,
+                        "--sub-format",
+                        "json3/vtt/best",
+                        "-o",
+                        &out_tpl.to_string_lossy(),
                     ]);
-                }
-                if let Some(c) = c_opt {
-                    cmd.args(["--cookies", c]);
-                }
-                cmd.arg(&url);
+                    apply_js_runtime(&mut cmd);
+                    if let Some(client) = client_opt {
+                        cmd.args([
+                            "--extractor-args",
+                            &format!("youtube:player_client={client}"),
+                        ]);
+                    }
+                    if let Some(c) = c_opt {
+                        cmd.args(["--cookies", c]);
+                    }
+                    cmd.arg(&url);
 
-                let out = cmd
-                    .bounded_output(90)
-                    .map_err(|e| DomainError::Tool(format!("yt-dlp transcript failed: {e}")))?;
-                if let Ok(segs) = read_sub_from_dir(tmp_dir)
-                    && !segs.is_empty()
-                {
-                    return Ok(segs);
-                }
-                last_ok = out.status.success();
-                last_stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                if !is_bot_or_format_error(&last_stderr)
-                    && !is_transient_network_error(&last_stderr)
-                {
-                    break;
+                    let out = cmd
+                        .bounded_output(90)
+                        .map_err(|e| DomainError::Tool(format!("yt-dlp transcript failed: {e}")))?;
+                    if let Ok(segs) = read_sub_from_dir(tmp_dir)
+                        && !segs.is_empty()
+                    {
+                        return Ok(segs);
+                    }
+                    last_ok = out.status.success();
+                    last_stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if is_bot_or_format_error(&last_stderr)
+                        || is_transient_network_error(&last_stderr)
+                    {
+                        break;
+                    }
                 }
             }
 
@@ -386,17 +460,7 @@ impl MediaSourcePort for YtDlpAdapter {
                 0.0
             };
 
-            let mut attempts: Vec<(Option<&str>, Option<&str>)> =
-                vec![(eff_cookies.as_deref(), None)];
-            if eff_cookies.is_some() {
-                attempts.push((None, None));
-            }
-            for client in BOT_FALLBACK_CLIENTS {
-                attempts.push((eff_cookies.as_deref(), Some(client)));
-            }
-            if eff_cookies.is_some() {
-                attempts.push((None, Some("tv_embedded")));
-            }
+            let attempts = build_yt_attempts(eff_cookies.as_deref());
 
             let mut last_err = String::from("yt-dlp failed");
             for (attempt_idx, (c_opt, client_opt)) in attempts.into_iter().enumerate() {
@@ -575,16 +639,7 @@ async fn try_parallel_hls_download(
     let resolve_cancel = cancel.clone();
     let mut abandoned = CancelOnDrop(Some(cancel.clone()));
     let stream_urls: Vec<String> = tokio::task::spawn_blocking(move || {
-        let mut attempts: Vec<(Option<&str>, Option<&str>)> = vec![(cookies.as_deref(), None)];
-        if cookies.is_some() {
-            attempts.push((None, None));
-        }
-        attempts.push((cookies.as_deref(), Some("tv_embedded")));
-        if cookies.is_some() {
-            attempts.push((None, Some("tv_embedded")));
-        }
-        attempts.push((cookies.as_deref(), Some("web_safari")));
-        attempts.push((cookies.as_deref(), Some("mweb")));
+        let attempts = build_yt_attempts(cookies.as_deref());
 
         for (c_opt, client_opt) in attempts {
             let mut cmd = bg_command(&yt);
@@ -1061,9 +1116,33 @@ fn parse_yt_progress(line: &str) -> Option<f32> {
     Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
+struct ParsedYtExtract {
+    meta: VideoMetadata,
+    captions: Vec<(String, String)>,
+    wave_url: Option<String>,
+}
+
+fn parse_yt_extract(url: &str, bytes: &[u8]) -> AppResult<ParsedYtExtract> {
+    let v: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| DomainError::Tool(format!("invalid yt-dlp JSON: {e}")))?;
+    let meta = parse_yt_metadata_value(url, &v);
+    let captions = pick_best_caption_urls(&v);
+    let wave_url = pick_lowest_audio_stream_url(&v);
+    Ok(ParsedYtExtract {
+        meta,
+        captions,
+        wave_url,
+    })
+}
+
+#[cfg(test)]
 fn parse_yt_metadata(url: &str, bytes: &[u8]) -> AppResult<VideoMetadata> {
     let v: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|e| DomainError::Tool(format!("invalid yt-dlp JSON: {e}")))?;
+    Ok(parse_yt_metadata_value(url, &v))
+}
+
+fn parse_yt_metadata_value(url: &str, v: &serde_json::Value) -> VideoMetadata {
     let video_id = v["id"].as_str().unwrap_or("").to_string();
     let title = v["title"].as_str().unwrap_or("YouTube Video").to_string();
     let channel = v["channel"]
@@ -1073,8 +1152,8 @@ fn parse_yt_metadata(url: &str, bytes: &[u8]) -> AppResult<VideoMetadata> {
         .to_string();
     let duration_sec = v["duration"].as_f64().unwrap_or_default().max(0.0);
     let thumbnail_url = v["thumbnail"].as_str().map(str::to_string);
-    let stream_url = pick_preview_stream_url(&v);
-    Ok(VideoMetadata {
+    let stream_url = pick_preview_stream_url(v);
+    VideoMetadata {
         url: url.to_string(),
         video_id,
         title,
@@ -1083,52 +1162,404 @@ fn parse_yt_metadata(url: &str, bytes: &[u8]) -> AppResult<VideoMetadata> {
         is_live: v["is_live"] == true || v["live_status"] == "is_live",
         thumbnail_url,
         stream_url,
-    })
+    }
 }
 
-pub async fn timeline_audio(url: String, cookies: String) -> AppResult<tempfile::NamedTempFile> {
+/// Ordered candidate subtitle `(ext, url)` pairs from yt-dlp `-J` JSON:
+/// manual Arabic > manual English > auto Arabic > auto English, `json3` > `vtt`.
+pub(crate) fn pick_best_caption_urls(v: &serde_json::Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut push_from_map = |map_opt: Option<&serde_json::Map<String, serde_json::Value>>| {
+        let Some(map) = map_opt else { return };
+        let mut keys: Vec<&String> = map
+            .keys()
+            .filter(|k| {
+                let low = k.to_ascii_lowercase();
+                low == "ar" || low.starts_with("ar-") || low == "en" || low.starts_with("en-")
+            })
+            .collect();
+        keys.sort_by_key(|k| {
+            let low = k.to_ascii_lowercase();
+            let lang_rank = if low == "ar-orig" {
+                0
+            } else if low == "ar" {
+                1
+            } else if low.starts_with("ar-") {
+                2
+            } else if low == "en-orig" {
+                3
+            } else if low == "en" {
+                4
+            } else {
+                5
+            };
+            (lang_rank, low)
+        });
+        for k in keys {
+            let Some(arr) = map.get(k).and_then(|val| val.as_array()) else {
+                continue;
+            };
+            for wanted_ext in ["json3", "vtt"] {
+                if let Some(u) = arr.iter().find_map(|item| {
+                    let ext = item["ext"].as_str()?;
+                    if ext.eq_ignore_ascii_case(wanted_ext) {
+                        item["url"].as_str()
+                    } else {
+                        None
+                    }
+                }) && !out
+                    .iter()
+                    .any(|(_, existing): &(String, String)| existing == u)
+                {
+                    out.push((wanted_ext.to_string(), u.to_string()));
+                }
+            }
+        }
+    };
+    push_from_map(v["subtitles"].as_object());
+    push_from_map(v["automatic_captions"].as_object());
+    out
+}
+
+async fn download_caption_candidates(
+    candidates: &[(String, String)],
+) -> Option<Vec<TranscriptSegment>> {
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .timeout(Duration::from_secs(20))
+        .build()
+        .ok()?;
+    for (ext, url) in candidates.iter().take(4) {
+        for attempt in 0..2u32 {
+            match client.get(url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(body) = resp.text().await {
+                        let segs = if ext == "json3" {
+                            parse_json3_transcript(&body)
+                        } else {
+                            parse_vtt_transcript(&body)
+                        };
+                        if !segs.is_empty() {
+                            return Some(segs);
+                        }
+                    }
+                    break;
+                }
+                Ok(resp) if resp.status().as_u16() == 429 && attempt == 0 => {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                }
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+/// Pick lowest-bandwidth playable audio-only or muxed stream URL for fast waveform analysis.
+pub(crate) fn pick_lowest_audio_stream_url(v: &serde_json::Value) -> Option<String> {
+    let formats = v["formats"].as_array()?;
+    let mut best: Option<(i32, i64, String)> = None;
+    for f in formats {
+        let Some(u) = f["url"].as_str() else { continue };
+        let proto = f["protocol"].as_str().unwrap_or("");
+        if !matches!(proto, "https" | "http" | "m3u8" | "m3u8_native") {
+            continue;
+        }
+        let acodec = f["acodec"].as_str().unwrap_or("none");
+        if acodec == "none" {
+            continue;
+        }
+        let vcodec = f["vcodec"].as_str().unwrap_or("none");
+        let is_audio_only = vcodec == "none";
+        let is_hls = proto.contains("m3u8") || u.contains("m3u8");
+        let tier = match (is_audio_only, is_hls) {
+            (true, false) => 0,
+            (true, true) => 1,
+            (false, true) => 2,
+            (false, false) => 3,
+        };
+        let tbr = f["tbr"]
+            .as_f64()
+            .or_else(|| f["abr"].as_f64())
+            .map(|x| (x * 100.0) as i64)
+            .unwrap_or(i64::MAX / 2);
+        if best
+            .as_ref()
+            .is_none_or(|(bt, br, _)| (tier, tbr) < (*bt, *br))
+        {
+            best = Some((tier, tbr, u.to_string()));
+        }
+    }
+    best.map(|(_, _, u)| u)
+}
+
+/// Sample up to `max_samples` evenly spaced HLS segments across a long VOD playlist so
+/// 240-bar waveform extraction downloads ~3-5 MB in ~2 seconds instead of 250 MB.
+pub(crate) fn sample_hls_segments(
+    segments: &[crate::adapters::hls::HlsSegment],
+    max_samples: usize,
+) -> Vec<crate::adapters::hls::HlsSegment> {
+    let n = segments.len();
+    if n <= max_samples || max_samples < 2 {
+        return segments.to_vec();
+    }
+    let mut out = Vec::with_capacity(max_samples);
+    let mut prev_idx: Option<usize> = None;
+    for i in 0..max_samples {
+        let idx = (i * (n - 1)) / (max_samples - 1);
+        if prev_idx == Some(idx) {
+            continue;
+        }
+        let mut seg = segments[idx].clone();
+        if let Some(p) = prev_idx
+            && idx > p + 1
+        {
+            seg.discontinuity_before = true;
+        }
+        prev_idx = Some(idx);
+        out.push(seg);
+    }
+    out
+}
+
+pub async fn extract_youtube_waveform(
+    url: String,
+    cookies: String,
+    compositor: Arc<dyn crate::ports::compositor::VideoCompositorPort>,
+    media: Arc<dyn MediaSourcePort>,
+) -> AppResult<(f64, Vec<f32>)> {
+    let url_trimmed = url.trim().to_string();
+    let cookies_opt = (!cookies.trim().is_empty()).then_some(cookies.as_str());
+
+    let mut stream_url = get_cached_extract(&url_trimmed).and_then(|c| c.waveform_stream_url);
+    if stream_url.is_none() {
+        let _ = media.fetch_metadata(&url_trimmed, cookies_opt).await;
+        stream_url = get_cached_extract(&url_trimmed).and_then(|c| c.waveform_stream_url);
+    }
+    if stream_url.is_none() {
+        stream_url = resolve_waveform_stream_url(&url_trimmed, &cookies).await;
+    }
+
+    if let Some(ref s_url) = stream_url
+        && (s_url.contains("m3u8") || s_url.contains("hls"))
+    {
+        match extract_hls_sampled_waveform(s_url, compositor.clone()).await {
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                tracing::warn!("HLS sampled waveform fallback failed: {err}");
+            }
+        }
+    }
+
+    let work = crate::adapters::workspace::managed_tempdir(".tmp-wave-dl-")?;
+    let downloaded = download_waveform_audio_file(&url_trimmed, &cookies, work.path()).await?;
+    let duration = media.probe_duration(&downloaded).await?;
+    let peaks = compositor.extract_waveform_peaks(&downloaded, 240).await?;
+    Ok((duration, peaks))
+}
+
+async fn resolve_waveform_stream_url(url: &str, cookies: &str) -> Option<String> {
+    let url = url.to_string();
+    let cookies = cookies.to_string();
+    tokio::task::spawn_blocking(move || {
+        let bin = find_tool("yt-dlp")?;
+        let eff_cookies = effective_cookies(Some(&cookies));
+        for (c_opt, client_opt) in build_yt_attempts(eff_cookies.as_deref()) {
+            let mut cmd = bg_command(&bin);
+            cmd.args([
+                "--ignore-config",
+                "--no-playlist",
+                "--no-warnings",
+                "--socket-timeout",
+                "20",
+                "--extractor-retries",
+                "3",
+                "--match-filter",
+                "!is_live",
+                "-g",
+                "-f",
+                "worstaudio/worst",
+            ]);
+            apply_js_runtime(&mut cmd);
+            if let Some(client) = client_opt {
+                cmd.args([
+                    "--extractor-args",
+                    &format!("youtube:player_client={client}"),
+                ]);
+            }
+            if let Some(c) = c_opt {
+                cmd.args(["--cookies", c]);
+            }
+            cmd.arg("--").arg(&url);
+            if let Ok(out) = cmd.bounded_output(45)
+                && out.status.success()
+                && let Some(line) = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| l.starts_with("http"))
+            {
+                return Some(line.to_string());
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn extract_hls_sampled_waveform(
+    playlist_url: &str,
+    compositor: Arc<dyn crate::ports::compositor::VideoCompositorPort>,
+) -> AppResult<(f64, Vec<f32>)> {
+    use crate::adapters::hls::{
+        download_init_map, download_segments_with_workers, fetch_playlist, parse_vod_playlist,
+        write_local_m3u8,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(Some(cancel.clone()));
+    let http = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .timeout(Duration::from_secs(25))
+        .build()
+        .map_err(|e| DomainError::Tool(format!("http client error: {e}")))?;
+
+    let (final_url, text) = fetch_playlist(&http, playlist_url, &cancel).await?;
+    let parsed = parse_vod_playlist(&final_url, &text)
+        .map_err(|reason| DomainError::Tool(format!("waveform HLS: {reason}")))?;
+    let total_us: i64 = parsed.segments.iter().map(|s| s.duration_us).sum();
+    let duration_sec = total_us as f64 / 1_000_000.0;
+    if !duration_sec.is_finite() || duration_sec <= 0.0 {
+        return Err(DomainError::Tool("empty HLS waveform playlist".into()));
+    }
+
+    let sampled = sample_hls_segments(&parsed.segments, 60);
+    let work = crate::adapters::workspace::managed_tempdir(".tmp-wave-hls-")?;
+    let seg_dir = work.path().join("seg");
+    std::fs::create_dir_all(&seg_dir)?;
+
+    let init_path = match &parsed.init_map_url {
+        Some(u) => Some(download_init_map(u, &seg_dir.join("init.seg"), &cancel).await?),
+        None => None,
+    };
+    let shared_bytes = Arc::new(AtomicUsize::new(0));
+    let paths = download_segments_with_workers(
+        &sampled,
+        &seg_dir,
+        12,
+        shared_bytes,
+        cancel.clone(),
+        Arc::new(|_, _| {}),
+    )
+    .await?;
+    let m3u8_path = write_local_m3u8(
+        &seg_dir,
+        "sample.m3u8",
+        init_path.as_deref(),
+        &sampled,
+        &paths,
+    )?;
+    let peaks = compositor.extract_waveform_peaks(&m3u8_path, 240).await?;
+    Ok((duration_sec, peaks))
+}
+
+async fn download_waveform_audio_file(
+    url: &str,
+    cookies: &str,
+    work_dir: &Path,
+) -> AppResult<PathBuf> {
+    let url = url.to_string();
+    let cookies = cookies.to_string();
+    let work_dir = work_dir.to_path_buf();
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(Some(cancel.clone()));
     tokio::task::spawn_blocking(move || {
         let bin =
             find_tool("yt-dlp").ok_or_else(|| DomainError::Tool("yt-dlp unavailable".into()))?;
-        let mut cmd = bg_command(&bin);
-        cmd.args([
-            "--ignore-config",
-            "--no-playlist",
-            "--no-progress",
-            "--no-cache-dir",
-            "--socket-timeout",
-            "20",
-            "--extractor-retries",
-            "3",
-            "--retries",
-            "3",
-            "--max-filesize",
-            "192M",
-            "--match-filter",
-            "!is_live",
-            "-f",
-            "worstaudio",
-            "-o",
-            "-",
-        ]);
-        apply_js_runtime(&mut cmd);
-        if let Some(c) = effective_cookies(Some(&cookies)) {
-            cmd.args(["--cookies", &c]);
+        let ffmpeg_dir = find_tool("ffmpeg").and_then(|p| p.parent().map(PathBuf::from));
+        let eff_cookies = effective_cookies(Some(&cookies));
+        let mut last_err = String::from("Timeline audio unavailable");
+
+        for (idx, (c_opt, client_opt)) in build_yt_attempts(eff_cookies.as_deref())
+            .into_iter()
+            .enumerate()
+        {
+            let attempt_dir = work_dir.join(format!("a-{idx}"));
+            std::fs::create_dir_all(&attempt_dir)?;
+            let tpl = attempt_dir.join("wave.%(ext)s");
+            let mut cmd = bg_command(&bin);
+            cmd.args([
+                "--ignore-config",
+                "--no-playlist",
+                "--no-progress",
+                "--no-cache-dir",
+                "--socket-timeout",
+                "20",
+                "--extractor-retries",
+                "3",
+                "--retries",
+                "3",
+                "--max-filesize",
+                "192M",
+                "--match-filter",
+                "!is_live",
+                "-f",
+                "worstaudio/worst",
+                "--print",
+                "after_move:filepath",
+                "-o",
+                &tpl.to_string_lossy(),
+            ]);
+            if let Some(ref ff_dir) = ffmpeg_dir {
+                cmd.args(["--ffmpeg-location", &ff_dir.to_string_lossy()]);
+            }
+            apply_js_runtime(&mut cmd);
+            if let Some(client) = client_opt {
+                cmd.args([
+                    "--extractor-args",
+                    &format!("youtube:player_client={client}"),
+                ]);
+            }
+            if let Some(c) = c_opt {
+                cmd.args(["--cookies", c]);
+            }
+            cmd.arg("--").arg(&url);
+
+            let out = process::output(
+                &mut cmd,
+                Duration::from_secs(180),
+                Some(&cancel),
+                16 * 1024 * 1024,
+            )?;
+            if out.status.success() {
+                if let Some(p) = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| Path::new(l).is_file())
+                {
+                    return Ok(PathBuf::from(p));
+                }
+                if let Ok(entries) = std::fs::read_dir(&attempt_dir)
+                    && let Some(file) = entries
+                        .filter_map(Result::ok)
+                        .map(|e| e.path())
+                        .find(|p| p.is_file() && p.metadata().is_ok_and(|m| m.len() > 0))
+                {
+                    return Ok(file);
+                }
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if !stderr.is_empty() {
+                last_err = stderr;
+            }
+            if !is_bot_or_format_error(&last_err) && !is_transient_network_error(&last_err) {
+                break;
+            }
         }
-        cmd.arg("--").arg(url);
-        let out = process::capture(
-            &mut cmd,
-            Duration::from_secs(300),
-            Some(&cancel),
-            192 * 1024 * 1024,
-            None,
-        )?;
-        if !out.status.success() || out.stdout.as_file().metadata()?.len() == 0 {
-            return Err(DomainError::Tool("Timeline audio unavailable".into()));
-        }
-        Ok(out.stdout)
+        tracing::warn!("Timeline waveform audio failed: {last_err}");
+        Err(DomainError::Tool(last_err))
     })
     .await
     .map_err(|_| DomainError::Tool("Audio task failed".into()))?
@@ -1379,4 +1810,60 @@ fn transient_network_detector_catches_dns_and_transport_blips() {
     assert!(!is_transient_network_error(
         "ERROR: [youtube] abc: Private video"
     ));
+}
+
+#[test]
+fn yt_fallback_clients_include_cookieless_web_embedded_and_exclude_dead_tv_embedded() {
+    let attempts = build_yt_attempts(Some("cookies.txt"));
+    assert!(attempts.iter().all(|(_, c)| *c != Some("tv_embedded")));
+    assert!(attempts.contains(&(Some("cookies.txt"), Some("web_embedded"))));
+    assert!(attempts.contains(&(None, Some("web_embedded"))));
+}
+
+#[test]
+fn caption_and_waveform_selectors_handle_sabr_hls_and_ar_orig_priority() {
+    let v = serde_json::json!({
+        "subtitles": {
+            "live_chat": [{ "ext": "json", "url": "https://yt/chat" }]
+        },
+        "automatic_captions": {
+            "en": [{ "ext": "json3", "url": "https://yt/en.json3" }],
+            "ar-orig": [
+                { "ext": "vtt", "url": "https://yt/ar.vtt" },
+                { "ext": "json3", "url": "https://yt/ar.json3" }
+            ],
+            "ar": [{ "ext": "json3", "url": "https://yt/ar-dup.json3" }]
+        },
+        "formats": [
+            { "format_id": "95", "ext": "mp4", "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "mp4a", "tbr": 2500.0, "url": "https://yt/95.m3u8" },
+            { "format_id": "91", "ext": "mp4", "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "mp4a", "tbr": 152.8, "url": "https://yt/91.m3u8" }
+        ]
+    });
+    let caps = pick_best_caption_urls(&v);
+    assert_eq!(caps[0], ("json3".into(), "https://yt/ar.json3".into()));
+    assert!(!caps.iter().any(|(_, u)| u.contains("chat")));
+    assert_eq!(
+        pick_lowest_audio_stream_url(&v).as_deref(),
+        Some("https://yt/91.m3u8")
+    );
+}
+
+#[test]
+fn hls_waveform_sampler_bounds_long_live_playlists_and_marks_discontinuities() {
+    let segs: Vec<crate::adapters::hls::HlsSegment> = (0..2000)
+        .map(|i| crate::adapters::hls::HlsSegment {
+            sequence: i,
+            url: format!("https://yt/seg-{i}.ts"),
+            start_us: (i as i64) * 5_000_000,
+            duration_us: 5_000_000,
+            discontinuity_before: false,
+            discontinuity_sequence: 0,
+        })
+        .collect();
+    let sampled = sample_hls_segments(&segs, 60);
+    assert_eq!(sampled.len(), 60);
+    assert_eq!(sampled.first().unwrap().sequence, 0);
+    assert_eq!(sampled.last().unwrap().sequence, 1999);
+    assert!(!sampled[0].discontinuity_before);
+    assert!(sampled[1].discontinuity_before);
 }

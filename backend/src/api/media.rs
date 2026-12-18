@@ -74,13 +74,13 @@ pub(super) async fn video_waveform(
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _permit = LIMIT.acquire().await.unwrap();
     let cookies = st.pipeline.store.get_settings()?.cookies_file;
-    let audio = crate::adapters::yt_dlp::timeline_audio(body.url, cookies).await?;
-    let duration = st.pipeline.media.probe_duration(audio.path()).await?;
-    let peaks = st
-        .pipeline
-        .compositor
-        .extract_waveform_peaks(audio.path(), 240)
-        .await?;
+    let (duration, peaks) = crate::adapters::yt_dlp::extract_youtube_waveform(
+        body.url,
+        cookies,
+        st.pipeline.compositor.clone(),
+        st.pipeline.media.clone(),
+    )
+    .await?;
     Ok(Json(json!({"durationSec":duration,"peaks":peaks})))
 }
 

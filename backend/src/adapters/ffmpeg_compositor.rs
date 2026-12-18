@@ -665,7 +665,15 @@ impl VideoCompositorPort for FfmpegCompositor {
 
         tokio::task::spawn_blocking(move || {
             let mut cmd = bg_command(&ffmpeg);
-            cmd.args(["-v", "error", "-i"])
+            cmd.args(["-v", "error"]);
+            if media
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("m3u8"))
+            {
+                cmd.args(["-allowed_extensions", "ALL"]);
+            }
+            cmd.arg("-i")
                 .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(&media))
                 .args(["-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-"]);
             let out = process::capture(
