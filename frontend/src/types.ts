@@ -10,6 +10,7 @@ export interface ToolsStatus {
 export interface HealthResponse {
   ok: boolean;
   version: string;
+  desktop?: boolean;
   encoder: string;
   encoderLabel: string;
   tools: ToolsStatus;

@@ -609,6 +609,9 @@ pub(super) async fn youtube_auth_callback(
                     "<h2>Failed to save connected YouTube account. Please retry.</h2>".into(),
                 );
             }
+            if let Some(cb) = &st.desktop_tx {
+                cb(crate::desktop::DesktopCommand::Focus);
+            }
             let safe_title = escape_html(&acc.channel_title);
             Html(format!(
                 "<html><body style='background:#f8fafc;color:#0f172a;font-family:\"Google Sans\",\"Noto Sans Arabic\",sans-serif;text-align:center;padding:60px'>\

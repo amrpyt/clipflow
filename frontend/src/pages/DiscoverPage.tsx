@@ -155,17 +155,24 @@ export const DiscoverPage: React.FC<Props> = ({
   const [selectedProfileId, setSelectedProfileId] = useState<string>(defaultProfile?.id ?? "");
   const [dragOverStudio, setDragOverStudio] = useState(false);
 
-  const makeDefaultRow = (url = "", indexOffset = 0): ClipRow => {
+  const makeDefaultRow = (url = "", indexOffset = 0, nowMs = Date.now()): ClipRow => {
     const activeProfile =
       profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile;
     if (activeProfile) {
-      const applied = applyProfileToDraft(activeProfile, indexOffset);
+      const applied = applyProfileToDraft(activeProfile, indexOffset, nowMs, accounts[0]?.id ?? "");
       return {
         ...makeRow(url, applied.templateId, applied.targetAccountId),
         ...applied,
       };
     }
     return makeRow(url, defaultTplId, defaultAccId);
+  };
+
+  const countChannelScheduledRows = (existingRows: ClipRow[], channelKey: string): number => {
+    const fallback = accounts[0]?.id ?? "";
+    return existingRows.filter(
+      (r) => r.autoPublish.enabled && r.autoPublish.scheduleEnabled && (r.targetAccountId || fallback) === channelKey,
+    ).length;
   };
 
   const [rows, setRows] = useState<ClipRow[]>(() => [makeRow("", defaultTplId, defaultAccId)]);
@@ -320,7 +327,7 @@ export const DiscoverPage: React.FC<Props> = ({
     setSilenceModeId(defaultProfile.silencePreset);
     setRows((prev) => {
       if (prev.length !== 1 || prev[0].url.trim() || prev[0].localFilePath.trim()) return prev;
-      const applied = applyProfileToDraft(defaultProfile, 0);
+      const applied = applyProfileToDraft(defaultProfile, 0, Date.now(), accounts[0]?.id ?? "");
       return [{ ...prev[0], ...applied }];
     });
   }, [defaultProfile]);
@@ -337,10 +344,11 @@ export const DiscoverPage: React.FC<Props> = ({
     setQuality(profile.quality);
     setSilenceModeId(profile.silencePreset);
     const nowMs = Date.now();
+    const fallbackAcc = accounts[0]?.id ?? "";
     setRows((prev) =>
       prev.map((r, i) => ({
         ...r,
-        ...applyProfileToDraft(profile, i, nowMs),
+        ...applyProfileToDraft(profile, i, nowMs, fallbackAcc),
       })),
     );
     onNotify(`تم تطبيق بروفايل «${profile.name}» على كل المقاطع ✓`);
@@ -357,27 +365,35 @@ export const DiscoverPage: React.FC<Props> = ({
     if (droppedText) {
       const smart = parseSmartClipLines(droppedText);
       if (smart.length > 0) {
-        const mapped = smart.map((item, idx) => ({
-          ...makeDefaultRow(item.url || "", idx),
-          mode: "range" as const,
-          fromText: item.fromText,
-          toText: item.toText,
-          title: item.title,
-        }));
+        const nowMs = Date.now();
+        const activeProfile = profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile;
+        const channelKey = activeProfile?.accountId || accounts[0]?.id || "";
         setRows((prev) => {
           const emptyOnly = prev.length === 1 && !prev[0].url.trim() && !prev[0].localFilePath.trim();
+          const baseOffset = emptyOnly ? 0 : countChannelScheduledRows(prev, channelKey);
+          const mapped = smart.map((item, idx) => ({
+            ...makeDefaultRow(item.url || "", baseOffset + idx, nowMs),
+            mode: "range" as const,
+            fromText: item.fromText,
+            toText: item.toText,
+            title: item.title,
+          }));
           return emptyOnly ? mapped : [...prev, ...mapped];
         });
-        onNotify(`تم استيراد ${mapped.length} مقطع من السحب والإفلات ✓`);
+        onNotify(`تم استيراد ${smart.length} مقطع من السحب والإفلات ✓`);
         return;
       }
       if (/^https?:\/\//i.test(droppedText)) {
+        const nowMs = Date.now();
+        const activeProfile = profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile;
+        const channelKey = activeProfile?.accountId || accounts[0]?.id || "";
         setRows((prev) => {
           const emptyIdx = prev.findIndex((r) => r.sourceKind === "youtube" && !r.url.trim());
           if (emptyIdx !== -1) {
             return prev.map((r, i) => (i === emptyIdx ? { ...r, url: droppedText } : r));
           }
-          return [...prev, makeDefaultRow(droppedText, prev.length)];
+          const offset = countChannelScheduledRows(prev, channelKey);
+          return [...prev, makeDefaultRow(droppedText, offset, nowMs)];
         });
         onNotify("تم إضافة الرابط تلقائياً ✓");
         return;
@@ -389,7 +405,10 @@ export const DiscoverPage: React.FC<Props> = ({
   }
 
   function addNewVideoRow() {
-    setRows((prev) => [...prev, makeDefaultRow("", prev.length)]);
+    const nowMs = Date.now();
+    const activeProfile = profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile;
+    const channelKey = activeProfile?.accountId || accounts[0]?.id || "";
+    setRows((prev) => [...prev, makeDefaultRow("", countChannelScheduledRows(prev, channelKey), nowMs)]);
   }
 
   function addClipFromSameVideo(source: ClipRow) {
@@ -403,6 +422,9 @@ export const DiscoverPage: React.FC<Props> = ({
         localDurationSec: source.localDurationSec,
         localPeaks: source.localPeaks,
         localPreviewId: source.localPreviewId,
+        templateSource: source.templateSource,
+        hookIntro: { ...source.hookIntro, moments: [] },
+        autoPublish: { ...source.autoPublish },
         timelineOpen: source.sourceKind === "local" && source.localDurationSec > 0,
         meta: source.meta ?? null,
         segments: source.segments,
@@ -548,22 +570,26 @@ export const DiscoverPage: React.FC<Props> = ({
         return;
       }
       const fallbackUrl = rows.find((r) => r.sourceKind === "youtube" && r.url.trim())?.url.trim() ?? "";
-      const importedRows: ClipRow[] = parsed.map((c) => ({
-        ...makeRow(c.url || fallbackUrl, defaultTplId, defaultAccId),
-        mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
-        fromText: c.endSec > c.startSec ? fmtClipTime(c.startSec) : "",
-        toText: c.endSec > c.startSec ? fmtClipTime(c.endSec) : "",
-        title: c.title,
-      }));
+      const nowMs = Date.now();
+      const activeProfile = profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile;
+      const channelKey = activeProfile?.accountId || accounts[0]?.id || "";
       setRows((prev) => {
         const hasOnlyEmptyFirst =
           prev.length === 1 && !prev[0].url.trim() && !prev[0].localFilePath.trim();
+        const baseOffset = hasOnlyEmptyFirst ? 0 : countChannelScheduledRows(prev, channelKey);
+        const importedRows: ClipRow[] = parsed.map((c, idx) => ({
+          ...makeDefaultRow(c.url || fallbackUrl, baseOffset + idx, nowMs),
+          mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
+          fromText: c.endSec > c.startSec ? fmtClipTime(c.startSec) : "",
+          toText: c.endSec > c.startSec ? fmtClipTime(c.endSec) : "",
+          title: c.title,
+        }));
         return hasOnlyEmptyFirst ? importedRows : [...prev, ...importedRows];
       });
       setImportText("");
       setImportOpen(false);
       setError(null);
-      onNotify(`تم استيراد ${importedRows.length} مقطع كبطاقات جاهزة!`);
+      onNotify(`تم استيراد ${parsed.length} مقطع كبطاقات جاهزة!`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذر تحليل النص الملصوق");
     }
@@ -715,13 +741,12 @@ export const DiscoverPage: React.FC<Props> = ({
         pendingEnqueueRef.current = pending;
       }
       await api.enqueueBulk(pending.clips, quality, null, silenceOverride, pending.requestId);
-      // Advance per-channel dailySlot cursor only after backend confirms enqueue.
-      for (const row of rows) {
-        if (row.autoPublish.enabled && row.autoPublish.scheduleEnabled && row.autoPublish.scheduleLocal) {
-          const scheduledMs = new Date(row.autoPublish.scheduleLocal).getTime();
-          const channelId = row.targetAccountId || accounts[0]?.id || "";
+      // Advance per-channel dailySlot cursor ONLY for clips actually enqueued with a schedule.
+      for (const clip of pending.clips) {
+        if (clip.autoPublish?.publishAt) {
+          const scheduledMs = Date.parse(clip.autoPublish.publishAt);
           if (Number.isFinite(scheduledMs)) {
-            advanceChannelScheduledMs(channelId, scheduledMs);
+            advanceChannelScheduledMs(clip.autoPublish.accountId, scheduledMs);
           }
         }
       }

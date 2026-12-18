@@ -112,6 +112,7 @@ pub fn run_desktop_shell(
         Ok(w) => w,
         Err(err) => {
             tracing::error!("Native window creation failed ({err}); falling back to browser");
+            drop(event_loop);
             open_fallback_browser(&url);
             let _ = rt.block_on(server_task);
             return;
@@ -149,6 +150,7 @@ pub fn run_desktop_shell(
                 "WebView2 initialization failed ({err}); falling back to system browser"
             );
             drop(window);
+            drop(event_loop);
             open_fallback_browser(&url);
             let _ = rt.block_on(server_task);
             return;
@@ -242,6 +244,7 @@ pub fn run_desktop_shell(
         });
     }
     server_task.abort();
+    rt.shutdown_timeout(std::time::Duration::from_secs(2));
 }
 
 #[cfg(test)]

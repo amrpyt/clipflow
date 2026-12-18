@@ -28,6 +28,7 @@ pub(super) async fn health(State(st): State<AppState>) -> Json<Value> {
         "app": "clipflow",
         "pid": std::process::id(),
         "version": APP_VERSION,
+        "desktop": st.desktop_tx.is_some(),
         "exe": exe,
         "encoder": enc,
         "encoderLabel": enc.label(),
@@ -47,6 +48,12 @@ pub(super) async fn api_apply_update(
     let info = apply_latest_update(st.port).await?;
     if info.update_available {
         lease.commit();
+        if let Some(cb) = st.desktop_tx.clone() {
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                cb(crate::desktop::DesktopCommand::Shutdown);
+            });
+        }
     }
     Ok(Json(
         json!({ "restarting": info.update_available, "latestVersion": info.latest_version }),
@@ -69,8 +76,8 @@ pub(super) async fn api_shutdown(State(st): State<AppState>) -> Result<Json<Valu
 
 pub(super) async fn api_focus(State(st): State<AppState>) -> Json<Value> {
     if let Some(cb) = &st.desktop_tx {
-        cb(crate::desktop::DesktopCommand::Focus);
-        return Json(json!({ "ok": true, "focused": true }));
+        let focused = cb(crate::desktop::DesktopCommand::Focus);
+        return Json(json!({ "ok": true, "focused": focused }));
     }
     Json(json!({ "ok": true, "focused": false }))
 }

@@ -305,5 +305,10 @@ test("daily_slot_staggering_is_isolated_per_channel", () => {
     const bStillFirst = computeDailySlotForChannel("chanB", "20:00", 0, baseNow);
     expect(aNext).not.toBe(a0);
     expect(bStillFirst).toBe(a0);
+
+    // Midnight rollover: at 23:59:30 with dailyHour 00:00, slot must be > nowMs + 60s
+    const lateNight = Date.parse("2026-12-18T23:59:30");
+    const midnightSlot = computeDailySlotForChannel("chanC", "00:00", 0, lateNight);
+    expect(new Date(midnightSlot).getTime()).toBeGreaterThan(lateNight + 60_000);
   });
 });

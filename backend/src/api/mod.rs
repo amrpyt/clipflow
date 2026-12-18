@@ -25,7 +25,7 @@ use crate::desktop::DesktopCommand;
 use crate::domain::error::DomainError;
 use crate::services::worker_pool::PipelineService;
 
-pub type DesktopCommandCallback = Arc<dyn Fn(DesktopCommand) + Send + Sync>;
+pub type DesktopCommandCallback = Arc<dyn Fn(DesktopCommand) -> bool + Send + Sync>;
 
 #[cfg(test)]
 pub(crate) use jobs::{

@@ -58,7 +58,7 @@ export function computeDailySlotForChannel(
   const floorMs = Math.max(nowMs + 60_000, lastMs);
   const base = new Date(Math.max(nowMs, lastMs));
   base.setHours(hour, minute, 0, 0);
-  if (base.getTime() <= floorMs) {
+  while (base.getTime() <= floorMs) {
     base.setDate(base.getDate() + 1);
   }
   const offset = Math.max(0, Math.floor(indexOffset));
@@ -85,8 +85,10 @@ export function applyProfileToDraft(
   profile: AutomationProfile,
   indexOffset: number,
   nowMs = Date.now(),
+  fallbackAccountId = "",
 ): AppliedProfileDraft {
   const targetAccountId = profile.accountId ?? "";
+  const scheduleChannelKey = targetAccountId || fallbackAccountId;
   const isDailySlot = profile.autoPublish.scheduleMode === "dailySlot";
   return {
     targetAccountId,
@@ -101,7 +103,7 @@ export function applyProfileToDraft(
       privacyStatus: profile.autoPublish.privacyStatus,
       scheduleEnabled: isDailySlot,
       scheduleLocal: isDailySlot
-        ? computeDailySlotForChannel(targetAccountId, profile.autoPublish.dailyHour, indexOffset, nowMs)
+        ? computeDailySlotForChannel(scheduleChannelKey, profile.autoPublish.dailyHour, indexOffset, nowMs)
         : "",
       description: profile.autoPublish.defaultDescription,
       tagsRaw: profile.autoPublish.defaultTags.join(", "),

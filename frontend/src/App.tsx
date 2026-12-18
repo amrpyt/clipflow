@@ -106,6 +106,7 @@ export default function App() {
     canReload?: boolean;
   } | null>(null);
   const [appVersion, setAppVersion] = useState<string>("");
+  const [isDesktop, setIsDesktop] = useState<boolean>(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
   const unmountedRef = useRef(false);
@@ -150,6 +151,7 @@ export default function App() {
   useEffect(() => {
     api.health().then((h) => {
       if (h?.version) setAppVersion(h.version);
+      if (typeof h?.desktop === "boolean") setIsDesktop(h.desktop);
     }).catch(() => {});
     api.checkUpdate().then(setUpdateInfo).catch(() => {});
   }, []);
@@ -351,9 +353,12 @@ export default function App() {
     try {
       const { url } = await api.getYoutubeAuthUrl();
       const popup = window.open(url, "_blank", "width=560,height=700");
-      if (!popup) {
+      if (!popup && !isDesktop) {
         notify("المتصفح منع فتح نافذة Google — اسمح بالنوافذ المنبثقة وحاول تاني.", "error");
         return;
+      }
+      if (!popup && isDesktop) {
+        notify("تم فتح تسجيل الدخول في متصفحك — أكمل ربط القناة هناك وسنحدث قائمتك تلقائياً.");
       }
       const deadline = Date.now() + 90_000;
       const beforeSig = accounts.map((a) => `${a.id}:${a.channelTitle}`).join("|");
@@ -371,7 +376,7 @@ export default function App() {
             break;
           }
         }
-        if (popup.closed) break;
+        if (popup?.closed) break;
       }
       if (!linked && !unmountedRef.current) {
         const fresh = await api.listAccounts().catch(() => null);

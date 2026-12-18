@@ -153,9 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tao::event_loop::EventLoopBuilder::<desktop::DesktopCommand>::with_user_event().build();
         let proxy = event_loop.create_proxy();
         let state = AppState::new(pipeline.clone(), bootstrapper, assets_dir, port)
-            .with_desktop_callback(Arc::new(move |cmd| {
-                let _ = proxy.send_event(cmd);
-            }));
+            .with_desktop_callback(Arc::new(move |cmd| proxy.send_event(cmd).is_ok()));
         let app = api::router(state).layer(cors);
         let server_task = rt.spawn(async move {
             if let Err(err) = axum::serve(listener, app).await {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   Loader2,
@@ -83,8 +83,15 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const wasOpenRef = useRef(false);
+  const lastEditIdRef = useRef<string | null | undefined>(undefined);
+
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    const editTargetChanged = open && initialEditId !== lastEditIdRef.current;
+    wasOpenRef.current = open;
+    lastEditIdRef.current = initialEditId;
+    if (!justOpened && !editTargetChanged) return;
     setFormError(null);
     if (initialEditId) {
       const found = profiles.find((p) => p.id === initialEditId);

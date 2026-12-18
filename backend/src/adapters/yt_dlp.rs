@@ -24,10 +24,8 @@ impl YtDlpAdapter {
     }
 
     fn yt_dlp(&self) -> AppResult<PathBuf> {
-        self.tools
-            .yt_dlp
-            .clone()
-            .or_else(|| find_tool("yt-dlp"))
+        find_tool("yt-dlp")
+            .or_else(|| self.tools.yt_dlp.clone())
             .ok_or_else(|| {
                 DomainError::Tool("yt-dlp.exe not found yet — wait for first-run setup".into())
             })
