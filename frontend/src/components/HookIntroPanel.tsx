@@ -288,7 +288,7 @@ export const HookIntroPanel: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2">
               <AiLaunchButtons
                 compact
-                labelPrefix="هوكات بـ"
+                label="نسخ برومبت الهوك"
                 onNotify={onNotify}
                 getPrompt={async () => {
                   const segs = await ensureSegments();
@@ -318,7 +318,7 @@ export const HookIntroPanel: React.FC<Props> = ({
           {/* Step 2: Paste AI reply */}
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
             <Textarea
-              label="2. الصق رد DeepSeek أو ChatGPT أو Gemini هنا"
+              label="2. الصق رد الذكاء الاصطناعي هنا"
               rows={2}
               resize="none"
               data-testid="hook-ai-paste-input"

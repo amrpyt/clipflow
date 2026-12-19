@@ -7,7 +7,6 @@ import {
 } from "@remixicon/react";
 import { api } from "@/api";
 import { AiLaunchButtons } from "@/components/AiLaunchButtons";
-import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { Input } from "@/components/base/input/input";
@@ -40,9 +39,9 @@ const DURATION_PLACEHOLDERS: Record<PromptVideoFormat, string> = {
 };
 
 /**
- * All-in-One Dynamic AI Prompt Studio ("الزتونة"):
+ * All-in-One Dynamic AI Prompt Studio:
  * Configures Long/Shorts/Mixed format, duration, hooks-per-clip, and SEO in one place,
- * launches DeepSeek / ChatGPT / Gemini, and parses the full structured reply back into ready cards.
+ * copies the prompt in 1 click, and parses the structured reply back into ready cards.
  */
 export const AiPromptStudio: React.FC<Props> = ({
   videoTitle,
@@ -84,7 +83,7 @@ export const AiPromptStudio: React.FC<Props> = ({
 
   async function handleApplyAiReply() {
     if (!aiReply.trim()) {
-      onNotify("الصق رد DeepSeek أو ChatGPT أو Gemini أولاً.");
+      onNotify("الصق رد الذكاء الاصطناعي أولاً.");
       return;
     }
     setParsing(true);
@@ -115,21 +114,15 @@ export const AiPromptStudio: React.FC<Props> = ({
             برومبت استخراج المقاطع والهوكس (خطوة واحدة)
           </h4>
         </div>
-        <div className="flex items-center gap-2">
-          <Chip variant="caption" color="purple">
-            {options.includeHooks ? "مقاطع + هوكس" : "مقاطع فقط"}
-            {options.includeSeo ? " + SEO" : ""}
-          </Chip>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            leadingIcon={previewPrompt !== null ? RiEyeOffLine : RiEyeLine}
-            onClick={togglePreview}
-          >
-            {previewPrompt !== null ? "إخفاء المعاينة" : "معاينة البرومبت"}
-          </Button>
-        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          leadingIcon={previewPrompt !== null ? RiEyeOffLine : RiEyeLine}
+          onClick={togglePreview}
+        >
+          {previewPrompt !== null ? "إخفاء المعاينة" : "معاينة البرومبت"}
+        </Button>
       </div>
 
       {/* Format Selector: Long vs Shorts vs Mixed */}
@@ -216,10 +209,10 @@ export const AiPromptStudio: React.FC<Props> = ({
         onChange={(val) => setOptions((prev) => ({ ...prev, extraNotes: val }))}
       />
 
-      {/* Step 1: Launch DeepSeek / ChatGPT / Gemini */}
-      <div className="space-y-2">
+      {/* Step 1: Copy Prompt */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-caption-1-semibold text-text-secondary">
-          1. انسخ البرومبت وافتح المساعد المفضل:
+          1. انسخ البرومبت وأرسله لأي أداة ذكاء اصطناعي:
         </p>
         <AiLaunchButtons
           compact

@@ -800,7 +800,8 @@ export const QueuePage: React.FC<Props> = ({
                     {(job.stage === "ready" || job.stage === "done") && (
                       <AiLaunchButtons
                         compact
-                        labelPrefix="SEO"
+                        variant="secondary"
+                        label="نسخ برومبت SEO"
                         onNotify={onNotify}
                         getPrompt={async () => {
                           const { prompt } = await api.buildSeoPrompt(
@@ -912,7 +913,7 @@ export const QueuePage: React.FC<Props> = ({
                 resize="none"
                 value={description}
                 onChange={(val) => setDescription(val)}
-                placeholder="الصق وصف DeepSeek أو ChatGPT أو Gemini هنا"
+                placeholder="أدخل وصف الفيديو هنا"
               />
 
               <Input

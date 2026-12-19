@@ -364,7 +364,7 @@ test("MOCKED v3 automation profile: create profile, apply in 1 click, enqueue st
   await expect(page.getByText("مقطع بروفايل v3")).toBeVisible();
 });
 
-test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + DeepSeek + one-shot import with hooks & SEO", async ({ page }) => {
+test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + copy prompt + one-shot import with hooks & SEO", async ({ page }) => {
   const backend = await mockApplication(page, {
     accounts: [{ id: "acc-seo", channelId: "UC_SEO", channelTitle: "قناة الشورتس" }],
     onParseBulk: (route) =>
@@ -389,13 +389,6 @@ test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + DeepSeek + on
         }),
       }),
   });
-  await page.addInitScript(() => {
-    (window as any).__openedUrls = [];
-    window.open = ((u?: string | URL) => {
-      (window as any).__openedUrls.push(String(u ?? ""));
-      return {} as Window;
-    }) as typeof window.open;
-  });
 
   await page.goto("/");
   await page.getByTestId("row-url-0").fill(videoUrl);
@@ -407,8 +400,8 @@ test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + DeepSeek + on
   await page.getByTestId("prompt-duration-input").fill("35-50 ثانية");
   await page.getByTestId("prompt-goal-input").fill("أقوى الردود السريعة");
 
-  // Click DeepSeek launch button
-  await page.getByTestId("open-deepseek-btn").click();
+  // Click single Copy Prompt button (no third-party AI launch clutter)
+  await page.getByTestId("copy-prompt-btn").click();
   await expect.poll(() => backend.promptRequests.length).toBe(1);
   expect(backend.promptRequests[0].options).toMatchObject({
     videoFormat: "shorts",
@@ -416,8 +409,6 @@ test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + DeepSeek + on
     includeHooks: true,
     includeSeo: true,
   });
-  const openedUrls = await page.evaluate(() => (window as any).__openedUrls as string[]);
-  expect(openedUrls.some((u) => u.includes("chat.deepseek.com"))).toBe(true);
 
   // Paste structured AI reply and apply in one shot -> new card gets hooks + SEO pre-filled
   await page.getByTestId("ai-reply-paste-textarea").fill("=== CLIP 1 ===\nCLIP: 00:01 - 00:11.5 | شورتس الرد الحاسم\nHOOK: 00:02 - 00:05 | السؤال الصادم");

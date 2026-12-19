@@ -897,24 +897,19 @@ export const DiscoverPage: React.FC<Props> = ({
         <div>
           <h1 className="text-title-1-semibold text-text-primary">استوديو المقاطع والأوتوميشن</h1>
           <p className="text-body-2-regular text-text-secondary">
-            اختر بروفايل أوتوميشن جاهزاً أو أضف روابط يوتيوب وملفات جهازك، ثم حدد التوقيت وابدأ.
+            أضف روابط يوتيوب أو ملفات جهازك، حدد التوقيت، وابدأ.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            size="small"
-            leadingIcon={RiPaletteLine}
-            data-testid="open-template-studio-btn"
-            onClick={onOpenTemplateStudio}
-          >
-            تصميم القوالب ({compositions.length})
-          </Button>
-          <Chip variant="bold" color="purple" className="tabular-nums">
-            {rows.length} {rows.length === 1 ? "مقطع" : "مقاطع"}
-          </Chip>
-        </div>
+        <Button
+          type="button"
+          variant="secondary"
+          size="small"
+          leadingIcon={RiPaletteLine}
+          data-testid="open-template-studio-btn"
+          onClick={onOpenTemplateStudio}
+        >
+          تصميم القوالب ({compositions.length})
+        </Button>
       </div>
 
       {/* Automation Profile Strip */}
@@ -1624,14 +1619,14 @@ export const DiscoverPage: React.FC<Props> = ({
           onClick={() => setImportOpen((v) => !v)}
           className="h-11 w-full"
         >
-          لصق توقيتات وهوكس جاهزة (DeepSeek / ChatGPT / Gemini)
+          لصق توقيتات وهوكس جاهزة
         </Button>
       </div>
 
       {importOpen && (
         <div className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-xs">
           <Textarea
-            label="الصق سطراً واحداً أو بلوك كامل من DeepSeek / ChatGPT / Gemini"
+            label="الصق سطراً واحداً أو قائمة توقيتات جاهزة"
             rows={4}
             resize="none"
             dir="auto"
