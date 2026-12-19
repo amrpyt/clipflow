@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "clipflow"
-version = "3.3.0"
+version = "3.3.1"
 dependencies = [
  "async-trait",
  "axum",
