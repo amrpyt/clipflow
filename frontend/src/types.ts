@@ -227,6 +227,13 @@ export interface HookMoment {
 export type CornerPosition = "topRight" | "topLeft" | "bottomRight" | "bottomLeft";
 export type HookVisualFilter = "cinematicContrast" | "monochrome" | "dramaticNoir" | "warmHighlight" | "none";
 export type HookTransition = "whiteFlash" | "fastDipToBlack" | "crossfade" | "glitch" | "lightPulse" | "smoothLeft";
+export type HookBackgroundAudioPreset = "none" | "clockTick" | "heartbeat" | "suspenseDrone" | "tensionPulse" | "custom";
+
+export interface HookBackgroundAudioConfig {
+  preset: HookBackgroundAudioPreset;
+  volume: number;
+  assetId?: string | null;
+}
 
 export interface HookIntroConfig {
   enabled: boolean;
@@ -237,6 +244,7 @@ export interface HookIntroConfig {
   transition: HookTransition;
   openingImpact?: boolean;
   silence: SilenceConfig;
+  backgroundAudio?: HookBackgroundAudioConfig;
 }
 
 export interface BulkJob {

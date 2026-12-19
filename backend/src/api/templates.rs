@@ -165,6 +165,8 @@ pub(super) async fn upload_asset(
                 }
                 let max_bytes = if kind == "video" {
                     150 * 1024 * 1024
+                } else if kind == "audio" {
+                    25 * 1024 * 1024
                 } else {
                     15 * 1024 * 1024
                 };
@@ -174,12 +176,17 @@ pub(super) async fn upload_asset(
         }
     }
 
-    if !matches!(kind.as_str(), "logo" | "background" | "thumbnail" | "video") {
+    if !matches!(
+        kind.as_str(),
+        "logo" | "background" | "thumbnail" | "video" | "audio"
+    ) {
         return Err(DomainError::InvalidInput("unsupported asset kind".into()));
     }
     let data = bytes.ok_or_else(|| DomainError::InvalidInput("missing `file` field".into()))?;
     let ext = if kind == "video" {
         validate_uploaded_video_bytes(&data)?
+    } else if kind == "audio" {
+        validate_uploaded_audio_bytes(&data)?
     } else {
         validate_uploaded_image(&data)?
     };
@@ -187,7 +194,8 @@ pub(super) async fn upload_asset(
     let id = uuid::Uuid::new_v4().to_string();
     let dest = st.assets_dir.join(format!("{id}.{ext}"));
     std::fs::write(&dest, data)?;
-    if kind == "video" {
+    if kind == "video" || kind == "audio" {
+        let stream_sel = if kind == "video" { "v:0" } else { "a:0" };
         let probe_ok = crate::adapters::tool_locator::find_tool("ffprobe")
             .and_then(|fp| {
                 use crate::adapters::process::BoundedCommand;
@@ -196,7 +204,7 @@ pub(super) async fn upload_asset(
                         "-v",
                         "error",
                         "-select_streams",
-                        "v:0",
+                        stream_sel,
                         "-show_entries",
                         "stream=codec_type",
                         "-of",
@@ -211,9 +219,11 @@ pub(super) async fn upload_asset(
             });
         if !probe_ok {
             let _ = std::fs::remove_file(&dest);
-            return Err(DomainError::InvalidInput(
-                "uploaded file does not contain a valid video stream".into(),
-            ));
+            return Err(DomainError::InvalidInput(if kind == "video" {
+                "uploaded file does not contain a valid video stream".into()
+            } else {
+                "uploaded file does not contain a valid audio stream".into()
+            }));
         }
     }
 
@@ -226,6 +236,37 @@ pub(super) async fn upload_asset(
     };
     st.pipeline.store.insert_asset(&asset)?;
     Ok(Json(asset))
+}
+
+pub(crate) fn validate_uploaded_audio_bytes(data: &[u8]) -> Result<&'static str, DomainError> {
+    if data.len() < 12 {
+        return Err(DomainError::InvalidInput(
+            "uploaded file is too small to be an audio clip".into(),
+        ));
+    }
+    if data.len() > 25 * 1024 * 1024 {
+        return Err(DomainError::InvalidInput(
+            "audio file exceeds 25 MB limit".into(),
+        ));
+    }
+    if data.starts_with(b"RIFF") && &data[8..12] == b"WAVE" {
+        return Ok("wav");
+    }
+    if data.starts_with(b"ID3") || (data[0] == 0xFF && (data[1] & 0xE0) == 0xE0) {
+        return Ok("mp3");
+    }
+    if &data[4..8] == b"ftyp" {
+        return Ok("m4a");
+    }
+    if data.starts_with(b"OggS") {
+        return Ok("ogg");
+    }
+    if data.starts_with(b"fLaC") {
+        return Ok("flac");
+    }
+    Err(DomainError::InvalidInput(
+        "only MP3, WAV, M4A, OGG, and FLAC audio files are supported".into(),
+    ))
 }
 
 pub(crate) fn validate_uploaded_video_bytes(data: &[u8]) -> Result<&'static str, DomainError> {

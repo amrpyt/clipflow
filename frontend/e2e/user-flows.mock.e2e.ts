@@ -94,12 +94,14 @@ test("MOCKED hook editor: drag timing, preview only the selected YouTube interva
   expect(backend.enqueueRequests).toHaveLength(0);
 
   await selectBoardOption(page, "hook-silence-mode", /تلقائي/);
+  await selectBoardOption(page, "hook-bg-audio-preset", /دقات ساعة/);
   await page.getByTestId("row-from-0").fill("00:00");
   await page.getByTestId("row-to-0").fill("00:12.5");
   await page.getByTestId("start-bulk-btn").click();
   await expect.poll(() => backend.enqueueRequests.length).toBe(1);
   const hookConfig = backend.enqueueRequests[0].clips[0].hookIntro;
   expect(hookConfig.silence.enabled).toBe(true);
+  expect(hookConfig.backgroundAudio?.preset).toBe("clockTick");
   expect(hookConfig.moments[0].startSec).toBe(9);
   expect(hookConfig.moments[0].endSec).toBe(12.5);
 });
@@ -395,12 +397,17 @@ test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + copy prompt +
   await page.getByTestId("row-timeline-btn-0").click();
   await expect(page.getByTestId("ai-prompt-studio")).toBeVisible();
 
-  // Switch format to Shorts 9:16 and fill dynamic controls
+  // Open the 3-step AI Prompt Wizard modal
+  await page.getByTestId("open-prompt-wizard-btn").click();
+  await expect(page.getByTestId("ai-prompt-wizard-modal")).toBeVisible();
+
+  // Step 1: Switch format to Shorts 9:16 and fill dynamic controls
   await page.getByRole("radio", { name: "شورتس 9:16" }).click();
   await page.getByTestId("prompt-duration-input").fill("35-50 ثانية");
   await page.getByTestId("prompt-goal-input").fill("أقوى الردود السريعة");
+  await page.getByTestId("wizard-next-step-btn").click();
 
-  // Click single Copy Prompt button (no third-party AI launch clutter)
+  // Step 2: Copy prompt
   await page.getByTestId("copy-prompt-btn").click();
   await expect.poll(() => backend.promptRequests.length).toBe(1);
   expect(backend.promptRequests[0].options).toMatchObject({
@@ -409,8 +416,9 @@ test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + copy prompt +
     includeHooks: true,
     includeSeo: true,
   });
+  await page.getByTestId("wizard-next-step-btn").click();
 
-  // Paste structured AI reply and apply in one shot -> new card gets hooks + SEO pre-filled
+  // Step 3: Paste structured AI reply and apply in one shot -> new card gets hooks + SEO pre-filled
   await page.getByTestId("ai-reply-paste-textarea").fill("=== CLIP 1 ===\nCLIP: 00:01 - 00:11.5 | شورتس الرد الحاسم\nHOOK: 00:02 - 00:05 | السؤال الصادم");
   await page.getByTestId("apply-ai-reply-btn").click();
 

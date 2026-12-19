@@ -7,7 +7,9 @@ import {
   RiExternalLinkLine,
   RiFlashlightLine,
   RiMagicLine,
+  RiMusic2Line,
   RiPlayFill,
+  RiUpload2Line,
 } from "@remixicon/react";
 import { api } from "@/api";
 import { AiLaunchButtons } from "@/components/AiLaunchButtons";
@@ -30,6 +32,8 @@ import { detectSilencePresetId, SILENCE_PRESET_CONFIGS } from "@/editor/silenceP
 import {
   fmtTime,
   type CornerPosition,
+  type HookBackgroundAudioConfig,
+  type HookBackgroundAudioPreset,
   type HookIntroConfig,
   type HookTransition,
   type HookVisualFilter,
@@ -79,6 +83,31 @@ export const HookIntroPanel: React.FC<Props> = ({
   const [aiPasteText, setAiPasteText] = useState("");
   const [parsing, setParsing] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
+  const [uploadingAudio, setUploadingAudio] = useState(false);
+  const [customAudioName, setCustomAudioName] = useState<string | null>(null);
+  const audioFileRef = useRef<HTMLInputElement | null>(null);
+  const bgAudio: HookBackgroundAudioConfig = config.backgroundAudio ?? {
+    preset: "none",
+    volume: 0.24,
+    assetId: null,
+  };
+
+  async function handleUploadCustomAudio(file: File) {
+    setUploadingAudio(true);
+    try {
+      const asset = await api.uploadAsset("audio", file);
+      setCustomAudioName(asset.name);
+      onChange({
+        ...config,
+        backgroundAudio: { ...bgAudio, preset: "custom", assetId: asset.id },
+      });
+      onNotify(`تم رفع موسيقى التشويق "${asset.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "تعذر رفع الملف الصوتي.");
+    } finally {
+      setUploadingAudio(false);
+    }
+  }
   const [previewMomentIndex, setPreviewMomentIndex] = useState<number | null>(null);
   const [fullPreview, setFullPreview] = useState<string | null>(null);
   const [rendered, setRendered] = useState<string | null>(null);
@@ -774,11 +803,11 @@ export const HookIntroPanel: React.FC<Props> = ({
               value={config.visualFilter}
               onChange={(val) => onChange({ ...config, visualFilter: val as HookVisualFilter })}
               options={[
-                { value: "monochrome", label: "أبيض وأسود مع عنوان أصفر" },
-                { value: "cinematicContrast", label: "سينمائي حاد" },
-                { value: "dramaticNoir", label: "درامي غامق" },
-                { value: "warmHighlight", label: "دافئ ذهبي" },
-                { value: "none", label: "بدون فلتر" },
+                { value: "cinematicContrast", label: "سينمائي احترافي (Teal & Orange)" },
+                { value: "monochrome", label: "وثائقي أبيض وأسود + Grain" },
+                { value: "dramaticNoir", label: "تشويق درامي غامق" },
+                { value: "warmHighlight", label: "ذهبي سينمائي دافئ" },
+                { value: "none", label: "ألوان القالب الأصلية" },
               ]}
             />
 
@@ -787,11 +816,11 @@ export const HookIntroPanel: React.FC<Props> = ({
               value={config.transition}
               onChange={(val) => onChange({ ...config, transition: val as HookTransition })}
               options={[
-                { value: "glitch", label: "جليتش سريع" },
-                { value: "lightPulse", label: "ومضة ضوئية" },
-                { value: "smoothLeft", label: "انزلاق ناعم لليسار" },
-                { value: "whiteFlash", label: "فلاش أبيض" },
-                { value: "fastDipToBlack", label: "ومضة سوداء سريعة" },
+                { value: "whiteFlash", label: "فلاش أبيض + ووش" },
+                { value: "glitch", label: "جليتش RGB سريع + ووش" },
+                { value: "smoothLeft", label: "سحب جانبي + ووش" },
+                { value: "lightPulse", label: "ومضة ضوئية + ووش" },
+                { value: "fastDipToBlack", label: "تعتيم درامي + ووش" },
                 { value: "crossfade", label: "تلاشي ناعم" },
               ]}
             />
@@ -824,6 +853,107 @@ export const HookIntroPanel: React.FC<Props> = ({
                 </Switch>
               </div>
             </div>
+          </div>
+
+          <Divider />
+
+          {/* Tension Background Audio Bed for the full duration of the Hook */}
+          <div className="space-y-3 rounded-xl border border-separator-border bg-background-primary-default p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
+                <RiMusic2Line className="size-4 text-accent-600" aria-hidden />
+                <span>موسيقى التشويق الخلفية (طوال مدة الهوك)</span>
+              </div>
+              <span className="text-[11px] text-text-secondary">
+                تخفت تلقائياً أثناء كلام المتحدث (Auto-Ducking)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FormSelect
+                label="نوع الصوت الخلفي"
+                data-testid="hook-bg-audio-preset"
+                value={bgAudio.preset}
+                onChange={(val) => {
+                  const preset = val as HookBackgroundAudioPreset;
+                  onChange({
+                    ...config,
+                    backgroundAudio: { ...bgAudio, preset },
+                  });
+                }}
+                options={[
+                  { value: "none", label: "بدون موسيقى خلفية" },
+                  { value: "clockTick", label: "دقات ساعة متصاعدة" },
+                  { value: "heartbeat", label: "دقات قلب متوترة" },
+                  { value: "suspenseDrone", label: "همهمة تشويق سينمائية" },
+                  { value: "tensionPulse", label: "إيقاع تشويق مدمج (ساعة + نبض)" },
+                  { value: "custom", label: "ملف صوتي مخصص من جهازك" },
+                ]}
+              />
+
+              {bgAudio.preset !== "none" && (
+                <div className="flex flex-col justify-end gap-1.5">
+                  <div className="flex items-center justify-between text-caption-1-semibold text-text-secondary">
+                    <span>مستوى صوت الخلفية</span>
+                    <span dir="ltr" className="font-mono tabular-nums text-text-primary">
+                      {Math.round(bgAudio.volume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={45}
+                    step={1}
+                    data-testid="hook-bg-audio-volume"
+                    value={Math.round(bgAudio.volume * 100)}
+                    onChange={(e) =>
+                      onChange({
+                        ...config,
+                        backgroundAudio: {
+                          ...bgAudio,
+                          volume: Number(e.target.value) / 100,
+                        },
+                      })
+                    }
+                    className="h-2 w-full cursor-pointer accent-accent-600"
+                  />
+                </div>
+              )}
+            </div>
+
+            {bgAudio.preset === "custom" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border-button-default bg-background-secondary-default px-3 py-2">
+                <span className="truncate text-caption-1-regular text-text-secondary">
+                  {customAudioName
+                    ? `الملف المختار: ${customAudioName}`
+                    : bgAudio.assetId
+                      ? "تم ربط ملف صوتي مخصص"
+                      : "ارفع ملف MP3 / WAV / M4A ليعمل كخلفية للهوك"}
+                </span>
+                <input
+                  ref={audioFileRef}
+                  type="file"
+                  accept="audio/mpeg,audio/wav,audio/mp4,audio/ogg,audio/flac,.mp3,.wav,.m4a,.ogg,.flac"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadCustomAudio(f);
+                    e.target.value = "";
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  leadingIcon={uploadingAudio ? undefined : RiUpload2Line}
+                  disabled={uploadingAudio}
+                  onClick={() => audioFileRef.current?.click()}
+                >
+                  {uploadingAudio && <Spinner size="xs" />}
+                  {uploadingAudio ? "جاري الرفع…" : "رفع ملف صوتي"}
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       )}

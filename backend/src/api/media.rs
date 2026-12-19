@@ -421,12 +421,27 @@ pub(super) async fn preview_hook_clip(
             let ffprobe = crate::adapters::tool_locator::find_tool("ffprobe")
                 .ok_or_else(|| DomainError::Tool("ffprobe not found".into()))?;
             cfg.enabled = true;
+            let custom_audio = cfg.background_audio.asset_id.as_deref().and_then(|id| {
+                st.pipeline
+                    .store
+                    .list_assets()
+                    .ok()
+                    .and_then(|list| list.into_iter().find(|a| a.id == id))
+                    .map(|a| std::path::PathBuf::from(a.file_path))
+            });
             let inputs: Vec<_> = sections
                 .iter()
                 .map(|(path, s, e)| (path.as_path(), *s, *e))
                 .collect();
-            crate::adapters::hook_compiler::render_hook_sections(
-                &ffmpeg, &ffprobe, &inputs, &out_clone, &cfg, &cancel, true,
+            crate::adapters::hook_compiler::render_hook_sections_with_audio(
+                &ffmpeg,
+                &ffprobe,
+                &inputs,
+                &out_clone,
+                &cfg,
+                custom_audio.as_deref(),
+                &cancel,
+                true,
             )?;
         }
         Ok::<(), DomainError>(())

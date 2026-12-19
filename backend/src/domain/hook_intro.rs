@@ -51,20 +51,64 @@ pub enum HookVisualFilter {
 }
 
 impl HookVisualFilter {
-    /// FFmpeg video filter expression applied ONLY to the hook intro clips.
+    /// Broadcast-grade FFmpeg video color grading applied ONLY to hook intro clips.
+    /// Fast native filters (curves/colorbalance/unsharp/vignette) — zero slow per-pixel `geq`.
     pub fn ffmpeg_filter(self) -> Option<&'static str> {
         match self {
-            Self::CinematicContrast => {
-                Some("eq=contrast=1.18:saturation=1.22:brightness=-0.03,vignette=PI/5")
-            }
-            Self::Monochrome => Some("hue=s=0,eq=contrast=1.13:brightness=-0.015"),
-            Self::DramaticNoir => {
-                Some("hue=s=0.35,eq=contrast=1.28:brightness=-0.04,vignette=PI/4")
-            }
-            Self::WarmHighlight => {
-                Some("eq=contrast=1.12:saturation=1.18:gamma_r=1.08:gamma_b=0.92,vignette=PI/6")
-            }
+            // Cinematic Teal/Orange grade: cool deep shadows, warm skin highlights, subtle crispness & vignette
+            Self::CinematicContrast => Some(
+                "curves=r='0/0 0.25/0.22 0.75/0.80 1/1':g='0/0 0.5/0.50 1/1':b='0/0.03 0.25/0.27 0.75/0.71 1/0.96',colorbalance=rs=-0.03:bs=0.06:rh=0.05:bh=-0.04,eq=contrast=1.08:saturation=1.14,unsharp=5:5:0.45:5:5:0.0,vignette=PI/5.2",
+            ),
+            // Documentary B&W: punchy S-curve monochrome + subtle film grain + vignette
+            Self::Monochrome => Some(
+                "hue=s=0,curves=all='0/0 0.22/0.16 0.5/0.50 0.78/0.85 1/1',unsharp=5:5:0.4:5:5:0.0,noise=alls=5:allf=t+u,vignette=PI/4.6",
+            ),
+            // Dramatic Tension: moody low-key exposure, cool desaturated shadows, deep contrast
+            Self::DramaticNoir => Some(
+                "hue=s=0.52,curves=all='0/0 0.25/0.17 0.55/0.50 0.85/0.86 1/0.96',colorbalance=rs=-0.04:gs=-0.01:bs=0.07,unsharp=5:5:0.35:5:5:0.0,vignette=PI/4.0",
+            ),
+            // Warm Cinema: balanced golden warmth without blowing out skin tones
+            Self::WarmHighlight => Some(
+                "colorbalance=rm=0.05:gm=0.01:bm=-0.05:rh=0.06:bh=-0.05,eq=contrast=1.07:saturation=1.10,unsharp=5:5:0.35:5:5:0.0,vignette=PI/5.5",
+            ),
             Self::None => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HookBackgroundAudioPreset {
+    #[default]
+    None,
+    ClockTick,
+    Heartbeat,
+    SuspenseDrone,
+    TensionPulse,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookBackgroundAudioConfig {
+    #[serde(default)]
+    pub preset: HookBackgroundAudioPreset,
+    #[serde(default = "default_bg_audio_volume")]
+    pub volume: f64,
+    #[serde(default)]
+    pub asset_id: Option<String>,
+}
+
+fn default_bg_audio_volume() -> f64 {
+    0.24
+}
+
+impl Default for HookBackgroundAudioConfig {
+    fn default() -> Self {
+        Self {
+            preset: HookBackgroundAudioPreset::None,
+            volume: default_bg_audio_volume(),
+            asset_id: None,
         }
     }
 }
@@ -100,6 +144,8 @@ pub struct HookIntroConfig {
     pub opening_impact: bool,
     #[serde(default = "default_hook_silence")]
     pub silence: SilenceConfig,
+    #[serde(default)]
+    pub background_audio: HookBackgroundAudioConfig,
 }
 
 fn default_badge_text() -> String {
@@ -124,6 +170,7 @@ impl Default for HookIntroConfig {
             transition: HookTransition::WhiteFlash,
             opening_impact: false,
             silence: default_hook_silence(),
+            background_audio: HookBackgroundAudioConfig::default(),
         }
     }
 }

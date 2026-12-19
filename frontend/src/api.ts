@@ -254,7 +254,7 @@ export const api = {
     request<void>(`/api/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   listAssets: () => request<MediaAsset[]>("/api/assets"),
-  uploadAsset: async (kind: "logo" | "background" | "thumbnail" | "video", file: File): Promise<MediaAsset> => {
+  uploadAsset: async (kind: "logo" | "background" | "thumbnail" | "video" | "audio", file: File): Promise<MediaAsset> => {
     const fd = new FormData();
     fd.append("kind", kind);
     fd.append("file", file);

@@ -10,7 +10,9 @@ use crate::adapters::ffmpeg_compositor::parse_fps_fraction;
 use crate::adapters::tool_locator::bg_command;
 use crate::domain::edit_plan::RationalFps;
 use crate::domain::error::{AppResult, DomainError};
-use crate::domain::hook_intro::{CornerPosition, HookIntroConfig, HookTransition};
+use crate::domain::hook_intro::{
+    CornerPosition, HookBackgroundAudioPreset, HookIntroConfig, HookTransition,
+};
 use crate::domain::template::SilenceConfig;
 
 fn probe_has_audio(ffprobe: &Path, media: &Path) -> bool {
@@ -225,23 +227,13 @@ fn build_hook_badge_ass(
         escaped_text
     };
 
-    // Smooth pulsing broadcast glow/flash animation every 0.65s (bright -> soft dim -> bright)
-    let mut pulse_tags = String::from("\\fad(180,180)");
-    let total_ms = (dur * 1000.0) as u64;
-    let mut t = 300u64;
-    while t + 650 <= total_ms {
-        let mid = t + 325;
-        let end = t + 650;
-        pulse_tags.push_str(&format!(
-            "\\t({t},{mid},\\alpha&H68&)\\t({mid},{end},\\alpha&H00&)"
-        ));
-        t = end;
-    }
+    // Sleek broadcast pill fade-in / fade-out (no distracting 0.65s blinking)
+    let fade_tags = "\\fad(220,220)";
 
-    let (primary_color, outline_color) = if monochrome {
-        ("&H0030E8FF", "&H20000000")
+    let (primary_color, outline_color, back_color) = if monochrome {
+        ("&H0038E8FF", "&H5509090B", "&H7809090B")
     } else {
-        ("&H00FFFFFF", "&H207C3AED")
+        ("&H00FFFFFF", "&H5509090B", "&H7809090B")
     };
     format!(
         "[Script Info]\n\
@@ -251,10 +243,10 @@ fn build_hook_badge_ass(
         ScaledBorderAndShadow: yes\n\n\
         [V4+ Styles]\n\
         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-        Style: HookBadge,Segoe UI,{font_size},{primary_color},&H000000FF,{outline_color},&HC00F0A1E,1,0,0,0,100,100,0,0,3,12,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
+        Style: HookBadge,Tahoma,{font_size},{primary_color},&H000000FF,{outline_color},{back_color},1,0,0,0,100,100,0,0,3,8,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
         [Events]\n\
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
-        Dialogue: 0,0:00:00.00,{end_ts},HookBadge,,0,0,0,,{{{pulse_tags}}}{safe_text}\n"
+        Dialogue: 0,0:00:00.00,{end_ts},HookBadge,,0,0,0,,{{{fade_tags}}}{safe_text}\n"
     )
 }
 
@@ -269,13 +261,15 @@ fn fmt_ass_time(sec: f64) -> String {
 
 /// Render the configured Hook Intro from `raw_source` (offset by `media_origin_sec`) and prepend it
 /// onto `main_video` via lossless concat, replacing `main_video` atomically on success.
-pub fn render_hook_intro_and_prepend(
+#[allow(clippy::too_many_arguments)]
+pub fn render_hook_intro_and_prepend_with_audio(
     ffmpeg: &Path,
     ffprobe: &Path,
     raw_source: &Path,
     media_origin_sec: f64,
     main_video: &Path,
     cfg: &HookIntroConfig,
+    custom_audio_path: Option<&Path>,
     cancel: &AtomicBool,
 ) -> AppResult<()> {
     if cancel.load(Ordering::Relaxed) {
@@ -308,16 +302,27 @@ pub fn render_hook_intro_and_prepend(
         .map(|(s, e)| (raw_source, s, e))
         .collect();
     moments.sort_by(|a, b| a.1.total_cmp(&b.1));
-    render_hook_sections(ffmpeg, ffprobe, &moments, main_video, cfg, cancel, false)
+    render_hook_sections_with_audio(
+        ffmpeg,
+        ffprobe,
+        &moments,
+        main_video,
+        cfg,
+        custom_audio_path,
+        cancel,
+        false,
+    )
 }
 
 /// Preview sections have independent source clocks. Seek each one without decoding gaps.
-pub fn render_hook_sections(
+#[allow(clippy::too_many_arguments)]
+pub fn render_hook_sections_with_audio(
     ffmpeg: &Path,
     ffprobe: &Path,
     sections: &[(&Path, f64, f64)],
     main_video: &Path,
     cfg: &HookIntroConfig,
+    custom_audio_path: Option<&Path>,
     cancel: &AtomicBool,
     independent: bool,
 ) -> AppResult<()> {
@@ -423,15 +428,16 @@ pub fn render_hook_sections(
     }
 
     if cfg.transition == HookTransition::Glitch {
-        // Tear horizontal bands for a few frames at each editorial cut, never at silence trims.
-        pulse_times.push(total_hook_dur - 0.075);
+        // Fast broadcast RGB chromatic split at each editorial cut (replaces slow per-pixel geq)
+        pulse_times.push((total_hook_dur - 0.08).max(0.0));
         let windows = pulse_times
             .drain(..)
-            .map(|t| format!("between(t,{:.3},{:.3})", t - 0.085, t + 0.065))
+            .map(|t| format!("between(t,{:.3},{:.3})", (t - 0.09).max(0.0), t + 0.07))
             .collect::<Vec<_>>()
             .join("+");
-        let shift = "W*0.055*sin(13*floor(Y*18/H)+7*N)*gt(sin(29*floor(Y*18/H)+N),0.32)";
-        filters.push(format!("{v_cur}geq=lum='lum(clip(X+{shift},0,W-1),Y)+12*eq(mod(Y,4),0)':cb='cb(clip(X+{shift},0,W-1),Y)':cr='cr(clip(X+{shift},0,W-1),Y)':enable='{windows}'[glitch]"));
+        filters.push(format!(
+            "{v_cur}format=gbrp,rgbashift=rh=9:bh=-9:rv=-3:bv=3:edge=smear:enable='{windows}',format=yuv420p[glitch]"
+        ));
         v_cur = "[glitch]".into();
     }
     for (i, time) in pulse_times.iter().enumerate() {
@@ -470,12 +476,96 @@ pub fn render_hook_sections(
     filters.push(format!("[{main_input}:v]trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1,fps={fps},scale={cw}:{ch},setsar=1,format=yuv444p[right]"));
     filters.push(format!("[left][right]xfade=transition={transition}:duration={duration}:offset={offset:.3},trim=duration={total_hook_dur:.3},format=yuv420p[h_final]"));
 
-    let mut audio = "[h_a0]";
-    if has_audio && cfg.opening_impact {
-        filters.push("aevalsrc='(0.27*sin(2*PI*(68*t+6*(1-exp(-30*t))))+0.11*sin(2*PI*146*t))*exp(-13*t)+0.085*sin(2*PI*(410*t+43*(1-exp(-34*t))))*exp(-24*t)':s=48000:d=0.55[hit]".into());
-        filters.push("anoisesrc=color=white:amplitude=0.31:duration=0.24:sample_rate=48000:seed=73,highpass=f=900,lowpass=f=6800,afade=t=in:d=0.004,afade=t=out:st=0.012:d=0.22:curve=qua,volume=volume=0.15:enable=between(t\\,0.043\\,0.071)[air]".into());
-        filters.push("[h_a0][hit][air]amix=inputs=3:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[mix]".into());
-        audio = "[mix]";
+    let custom_audio_file = custom_audio_path.filter(|p| {
+        cfg.background_audio.preset == HookBackgroundAudioPreset::Custom && p.is_file()
+    });
+    let custom_audio_input = main_input + 1;
+
+    let mut audio_out = "[h_a0]".to_string();
+    if has_audio {
+        let mut mix_inputs: Vec<String> = Vec::new();
+        let dur_s = total_hook_dur.max(0.5);
+        let bg_preset = cfg.background_audio.preset;
+        let bg_vol = cfg.background_audio.volume.clamp(0.05, 0.50);
+        let has_bg_bed = match bg_preset {
+            HookBackgroundAudioPreset::None => false,
+            HookBackgroundAudioPreset::Custom => custom_audio_file.is_some(),
+            _ => true,
+        };
+
+        if has_bg_bed {
+            // Split speaker audio so one branch drives sidechain auto-ducking and the other goes to final mix.
+            filters.push("[h_a0]asplit=2[h_voice][h_sc]".into());
+            mix_inputs.push("[h_voice]".into());
+
+            let fade_out_st = (dur_s - 0.45).max(0.0);
+            match bg_preset {
+                HookBackgroundAudioPreset::ClockTick => {
+                    // Crisp mechanical clock tick-tock every 0.5s (alternating pitch) + subtle room echo
+                    filters.push(format!(
+                        "aevalsrc='(sin(2*PI*(2400-550*mod(floor(t*2),2))*t)*exp(-55*mod(t,0.5))+0.35*sin(2*PI*180*t)*exp(-28*mod(t,0.5)))*(0.85+0.25*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},highpass=f=120,lowpass=f=6500,aecho=0.8:0.7:65:0.22,volume={bg_vol:.3},afade=t=in:d=0.2,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]"
+                    ));
+                }
+                HookBackgroundAudioPreset::Heartbeat => {
+                    // Realistic low-frequency lub-dub heartbeat every 0.85s (sits cleanly below human voice!)
+                    filters.push(format!(
+                        "aevalsrc='(sin(2*PI*56*t)*exp(-22*mod(t,0.85))+0.72*sin(2*PI*44*t)*exp(-26*mod(t+0.63,0.85)))*(0.9+0.2*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},lowpass=f=160,volume={vol:.3},afade=t=in:d=0.25,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]",
+                        vol = (bg_vol * 1.45).min(0.65)
+                    ));
+                }
+                HookBackgroundAudioPreset::SuspenseDrone => {
+                    // Dark cinematic sub-bass drone with slow beating + gentle tension swell
+                    filters.push(format!(
+                        "aevalsrc='(0.45*sin(2*PI*55*t)+0.30*sin(2*PI*82.41*t)+0.20*sin(2*PI*110.35*t))*(0.72+0.28*sin(2*PI*0.35*t))*(0.80+0.35*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},lowpass=f=420,volume={bg_vol:.3},afade=t=in:d=0.35,afade=t=out:st={fade_out_st:.3}:d=0.50[bg_raw]"
+                    ));
+                }
+                HookBackgroundAudioPreset::TensionPulse => {
+                    // Hybrid clock tick + low cinematic pulse every 0.5s
+                    filters.push(format!(
+                        "aevalsrc='(0.65*sin(2*PI*(2200-450*mod(floor(t*2),2))*t)*exp(-52*mod(t,0.5))+0.55*sin(2*PI*58*t)*exp(-14*mod(t,0.5)))*(0.85+0.25*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},lowpass=f=5500,aecho=0.8:0.65:55:0.18,volume={bg_vol:.3},afade=t=in:d=0.25,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]"
+                    ));
+                }
+                HookBackgroundAudioPreset::Custom => {
+                    filters.push(format!(
+                        "[{custom_audio_input}:a]atrim=0:{dur_s:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={bg_vol:.3},afade=t=in:d=0.25,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]"
+                    ));
+                }
+                HookBackgroundAudioPreset::None => {}
+            }
+            // Sidechain auto-ducking: tension bed dips smoothly whenever the speaker talks!
+            filters.push(
+                "[bg_raw][h_sc]sidechaincompress=threshold=0.04:ratio=3.5:attack=25:release=260:makeup=1[bg_duck]"
+                    .into(),
+            );
+            mix_inputs.push("[bg_duck]".into());
+        } else {
+            mix_inputs.push("[h_a0]".into());
+        }
+
+        if cfg.opening_impact {
+            filters.push("aevalsrc='(0.27*sin(2*PI*(68*t+6*(1-exp(-30*t))))+0.11*sin(2*PI*146*t))*exp(-13*t)+0.085*sin(2*PI*(410*t+43*(1-exp(-34*t))))*exp(-24*t)':s=48000:c=stereo:d=0.55[hit]".into());
+            filters.push("anoisesrc=color=white:amplitude=0.31:duration=0.24:sample_rate=48000:seed=73,highpass=f=900,lowpass=f=6800,afade=t=in:d=0.004,afade=t=out:st=0.012:d=0.22:curve=qua,volume=volume=0.15:enable=between(t\\,0.043\\,0.071),aformat=channel_layouts=stereo[air]".into());
+            mix_inputs.push("[hit]".into());
+            mix_inputs.push("[air]".into());
+        }
+
+        // Synchronized transition Whoosh SFX right as the hook transitions into the main video
+        if cfg.transition != HookTransition::Crossfade && dur_s >= 0.45 {
+            let whoosh_delay_ms = ((offset - 0.12).max(0.0) * 1000.0).round() as u64;
+            filters.push(format!(
+                "anoisesrc=color=pink:amplitude=0.24:duration=0.32:sample_rate=48000:seed=19,bandpass=f=1200:w=900,afade=t=in:d=0.14:curve=qsin,afade=t=out:st=0.14:d=0.18:curve=exp,aformat=channel_layouts=stereo,adelay={whoosh_delay_ms}|{whoosh_delay_ms}[whoosh]"
+            ));
+            mix_inputs.push("[whoosh]".into());
+        }
+
+        if mix_inputs.len() > 1 {
+            let joined = mix_inputs.join("");
+            let cnt = mix_inputs.len();
+            filters.push(format!(
+                "{joined}amix=inputs={cnt}:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[mix]"
+            ));
+            audio_out = "[mix]".into();
+        }
     }
 
     let script_path = tmp_dir.join("hook.ffscript");
@@ -506,11 +596,15 @@ pub fn render_hook_sections(
         .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
             main_video,
         ));
+    if let Some(ca) = custom_audio_file {
+        cmd.args(["-stream_loop", "-1", "-i"])
+            .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(ca));
+    }
     crate::adapters::tool_locator::apply_filter_complex_script(&mut cmd, &script_path);
     cmd.args(["-map", "[h_final]"]);
     if has_audio {
         cmd.args([
-            "-map", audio, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-map", &audio_out, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
         ]);
     }
     cmd.args([
@@ -676,20 +770,37 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        for transition in [
-            HookTransition::Glitch,
-            HookTransition::LightPulse,
-            HookTransition::SmoothLeft,
-            HookTransition::Crossfade,
-            HookTransition::WhiteFlash,
-            HookTransition::FastDipToBlack,
+        for (transition, bg_preset) in [
+            (HookTransition::Glitch, HookBackgroundAudioPreset::ClockTick),
+            (
+                HookTransition::LightPulse,
+                HookBackgroundAudioPreset::Heartbeat,
+            ),
+            (
+                HookTransition::SmoothLeft,
+                HookBackgroundAudioPreset::SuspenseDrone,
+            ),
+            (
+                HookTransition::Crossfade,
+                HookBackgroundAudioPreset::TensionPulse,
+            ),
+            (HookTransition::WhiteFlash, HookBackgroundAudioPreset::None),
+            (
+                HookTransition::FastDipToBlack,
+                HookBackgroundAudioPreset::ClockTick,
+            ),
         ] {
             std::fs::copy(&raw, &main).unwrap();
             let cfg = HookIntroConfig {
                 enabled: true,
                 opening_impact: true,
                 transition,
-                visual_filter: HookVisualFilter::Monochrome,
+                visual_filter: HookVisualFilter::CinematicContrast,
+                background_audio: crate::domain::hook_intro::HookBackgroundAudioConfig {
+                    preset: bg_preset,
+                    volume: 0.24,
+                    asset_id: None,
+                },
                 moments: [0.1, 1.1]
                     .map(|start_sec| HookMoment {
                         start_sec,
@@ -699,13 +810,14 @@ mod tests {
                     .to_vec(),
                 ..Default::default()
             };
-            render_hook_intro_and_prepend(
+            render_hook_intro_and_prepend_with_audio(
                 ffmpeg,
                 probe,
                 &raw,
                 0.0,
                 &main,
                 &cfg,
+                None,
                 &AtomicBool::new(false),
             )
             .unwrap();
