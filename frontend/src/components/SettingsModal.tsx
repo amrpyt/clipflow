@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import {
+  RiCpuLine,
   RiDeleteBinLine,
   RiFolderOpenLine,
+  RiHardDrive2Line,
   RiRefreshLine,
   RiRestartLine,
   RiSaveLine,
@@ -13,18 +15,14 @@ import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { Input } from "@/components/base/input/input";
-import {
-  Modal,
-  ModalBody,
-  ModalFooter,
-  ModalHeader,
-} from "@/components/base/modal/modal";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal";
 import { Notification } from "@/components/base/notification/notification";
 import {
   SegmentedControl,
   SegmentedControlItem,
 } from "@/components/base/segmented-control/segmented-control";
 import { Spinner } from "@/components/base/spinner/spinner";
+import { Tab, TabList, TabPanel, Tabs } from "@/components/base/tabs/tabs";
 import type { AppSettings, PublicYoutubeAccount } from "@/types";
 import { localizeError } from "@/utils/errorLocalization";
 
@@ -71,6 +69,15 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }, [open, settings?.outputDir]);
 
+  useEffect(() => {
+    if (!open) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && !busy) onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, busy, onClose]);
+
   function reportErr(err: unknown, fallback: string) {
     const raw = err instanceof Error ? err.message : fallback;
     onSettingsMsg({ text: localizeError(raw).friendly, tone: "error" });
@@ -82,14 +89,14 @@ export const SettingsModal: React.FC<Props> = ({
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !busy) onClose();
       }}
-      size="md"
+      size="lg"
       aria-label="الإعدادات والحسابات"
     >
       <ModalHeader
         title="الإعدادات والحسابات"
         description="إدارة قنوات يوتيوب ومجلد الحفظ وسرعة التحميل ومحرك يوتيوب."
       />
-      <ModalBody className="space-y-5 overscroll-contain">
+      <ModalBody className="space-y-4 overscroll-contain">
         {!settings ? (
           loadError ? (
             <Notification
@@ -99,7 +106,7 @@ export const SettingsModal: React.FC<Props> = ({
               actions={[{ label: "إعادة المحاولة", onClick: onRetryLoad, variant: "primary" }]}
             />
           ) : (
-            <div className="flex items-center justify-center gap-2.5 py-10 text-body-2-regular text-text-secondary">
+            <div className="flex items-center justify-center gap-2.5 py-12 text-body-2-regular text-text-secondary">
               <Spinner size="sm" />
               <span>جاري تحميل الإعدادات…</span>
             </div>
@@ -115,296 +122,337 @@ export const SettingsModal: React.FC<Props> = ({
               />
             )}
 
-            {/* Connected YouTube Channels */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-body-2-semibold text-text-primary">قنوات يوتيوب المربوطة</h3>
-                <Chip variant="caption" color={accounts.length > 0 ? "lime" : "neutral"}>
-                  {accounts.length} {accounts.length === 1 ? "قناة" : "قنوات"}
-                </Chip>
-              </div>
-              {accounts.length === 0 ? (
-                <p className="text-caption-1-regular text-text-tertiary">
-                  لا توجد قنوات مربوطة بعد. اربط قناتك للنشر المباشر أو المجدول.
-                </p>
-              ) : (
-                <div className="space-y-1.5">
-                  {accounts.map((acc) => (
-                    <div
-                      key={acc.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-border-button-default bg-background-secondary-default px-3 py-2"
-                    >
-                      <span className="min-w-0 truncate text-body-2-medium text-text-primary">
-                        {acc.channelTitle}
-                      </span>
+            <Tabs defaultSelectedKey="channels">
+              <TabList aria-label="أقسام الإعدادات">
+                <Tab id="channels" icon={RiYoutubeLine} count={accounts.length}>
+                  القنوات
+                </Tab>
+                <Tab id="storage" icon={RiHardDrive2Line}>
+                  الحفظ والتحميل
+                </Tab>
+                <Tab id="engine" icon={RiCpuLine}>
+                  المحرك والكوكيز
+                </Tab>
+              </TabList>
+
+              {/* Tab 1: Connected YouTube Channels */}
+              <TabPanel id="channels" className="space-y-4 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-body-medium text-text-primary">قنوات يوتيوب المربوطة</h3>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      اربط قناتك للنشر المباشر أو المجدول تلقائياً بعد التجهيز.
+                    </p>
+                  </div>
+                  <Chip variant="caption" color={accounts.length > 0 ? "lime" : "neutral"}>
+                    {accounts.length} {accounts.length === 1 ? "قناة" : "قنوات"}
+                  </Chip>
+                </div>
+
+                {accounts.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border-button-default bg-background-secondary-default p-5 text-center text-body-2-regular text-text-tertiary">
+                    لا توجد قنوات مربوطة حتى الآن.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {accounts.map((acc) => (
+                      <div
+                        key={acc.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-border-button-default bg-background-secondary-default px-3.5 py-2.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <RiYoutubeLine className="size-4 shrink-0 text-status-rose-text" aria-hidden />
+                          <span className="truncate text-body-2-medium text-text-primary">
+                            {acc.channelTitle}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          leadingIcon={RiDeleteBinLine}
+                          aria-label={`فصل قناة ${acc.channelTitle}`}
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await api.deleteAccount(acc.id);
+                              onAccountRemoved(acc.id);
+                            } catch (err) {
+                              reportErr(err, "تعذر فصل القناة. حاول مرة أخرى.");
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="medium"
+                  leadingIcon={RiYoutubeLine}
+                  disabled={connecting || busy}
+                  onClick={onConnectYoutube}
+                  className="w-full"
+                >
+                  {connecting ? "جاري فتح صفحة Google…" : "ربط قناة يوتيوب جديدة"}
+                </Button>
+              </TabPanel>
+
+              {/* Tab 2: Output Directory & Parallel Downloads */}
+              <TabPanel id="storage" className="space-y-5 pt-1">
+                <section className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-body-medium text-text-primary">مجلد حفظ المقاطع</h3>
+                      <p className="text-caption-1-regular text-text-secondary">
+                        تُحفظ الفيديوهات النهائية داخل هذا المسار تلقائياً.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
                       <Button
                         type="button"
-                        variant="ghost"
-                        size="xs"
-                        iconOnly
-                        leadingIcon={RiDeleteBinLine}
-                        aria-label={`فصل قناة ${acc.channelTitle}`}
+                        variant="secondary"
+                        size="small"
+                        leadingIcon={RiFolderOpenLine}
                         disabled={busy}
                         onClick={async () => {
                           setBusy(true);
                           try {
-                            await api.deleteAccount(acc.id);
-                            onAccountRemoved(acc.id);
+                            const res = await api.pickLocalFolder();
+                            if (!res.cancelled && res.path) {
+                              const saved = await api.saveSettings({
+                                ...settings,
+                                outputDir: res.path,
+                              });
+                              onSettingsChange(saved);
+                              setOutputDirDraft(saved.outputDir);
+                              onSettingsMsg({ text: "تم تحديث مجلد الحفظ.", tone: "success" });
+                            }
                           } catch (err) {
-                            reportErr(err, "تعذر فصل القناة. حاول مرة أخرى.");
+                            reportErr(err, "تعذر اختيار المجلد.");
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        اختيار مجلد
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="small"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await api.openLocalFolder(settings.outputDir);
+                          } catch (err) {
+                            reportErr(err, "تعذر فتح المجلد.");
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        فتح المجلد
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <Input
+                      aria-label="مسار مجلد الحفظ"
+                      inputDir="ltr"
+                      value={outputDirDraft}
+                      onChange={(val) => setOutputDirDraft(val)}
+                      className="min-w-0 flex-1 font-mono"
+                    />
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="medium"
+                      leadingIcon={RiSaveLine}
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const saved = await api.saveSettings({
+                            ...settings,
+                            outputDir: outputDirDraft,
+                          });
+                          onSettingsChange(saved);
+                          setOutputDirDraft(saved.outputDir);
+                          onSettingsMsg({ text: "تم حفظ مسار المجلد.", tone: "success" });
+                        } catch (err) {
+                          reportErr(err, "تعذر حفظ المسار.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      حفظ
+                    </Button>
+                  </div>
+                </section>
+
+                <Divider />
+
+                <section className="space-y-2.5">
+                  <div>
+                    <h3 className="text-body-medium text-text-primary">التحميل المتوازي</h3>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      عدد المقاطع التي تُحمَّل في وقت واحد حسب سرعة اتصالك.
+                    </p>
+                  </div>
+                  <SegmentedControl
+                    aria-label="عدد التحميلات المتوازية"
+                    selectedKeys={[String(settings.maxConcurrentDownloads)]}
+                    onSelectionChange={async (keys) => {
+                      const next = Number([...(keys as Set<string>)][0]);
+                      if (!Number.isFinite(next) || next === settings.maxConcurrentDownloads) return;
+                      setBusy(true);
+                      try {
+                        const saved = await api.saveSettings({
+                          ...settings,
+                          maxConcurrentDownloads: next,
+                        });
+                        onSettingsChange(saved);
+                        onSettingsMsg({
+                          text: `تم ضبط التحميل المتوازي على ${next} مقاطع.`,
+                          tone: "success",
+                        });
+                      } catch (err) {
+                        reportErr(err, "تعذر حفظ الإعداد.");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    <SegmentedControlItem id="2">2 (متوازن)</SegmentedControlItem>
+                    <SegmentedControlItem id="3">3 (موصى به)</SegmentedControlItem>
+                    <SegmentedControlItem id="5">5 (سريع)</SegmentedControlItem>
+                  </SegmentedControl>
+                </section>
+              </TabPanel>
+
+              {/* Tab 3: yt-dlp Engine & Cookies */}
+              <TabPanel id="engine" className="space-y-5 pt-1">
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-body-medium text-text-primary">كوكيز يوتيوب</h3>
+                      <p className="text-caption-1-regular text-text-secondary">
+                        مطلوب فقط إذا طلب يوتيوب تأكيد تسجيل الدخول على شبكتك.
+                      </p>
+                    </div>
+                    <Chip variant="caption" color={settings.cookiesFile ? "lime" : "neutral"}>
+                      {settings.cookiesFile ? "مفعّل" : "اختياري"}
+                    </Chip>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="small"
+                      leadingIcon={RiRestartLine}
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const res = await api.autoImportCookies();
+                          if (res.found && res.settings) {
+                            onSettingsChange(res.settings);
+                            onSettingsMsg({
+                              text: "تم استيراد ملف الكوكيز من مجلد التنزيلات.",
+                              tone: "success",
+                            });
+                          } else {
+                            onSettingsMsg({
+                              text: "صدّر ملف cookies.txt من إضافة Get cookies.txt LOCALLY أولاً ثم أعد المحاولة.",
+                              tone: "error",
+                            });
+                          }
+                        } catch (err) {
+                          reportErr(err, "تعذر استيراد ملف الكوكيز.");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      استيراد من مجلد التنزيلات
+                    </Button>
+                    <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-primary transition-colors hover:bg-background-primary-hover">
+                      <RiUpload2Line className="size-4 shrink-0" aria-hidden />
+                      <span>اختيار ملف يدوياً</span>
+                      <input
+                        type="file"
+                        accept=".txt"
+                        disabled={busy}
+                        className="hidden"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!f) return;
+                          setBusy(true);
+                          try {
+                            const updated = await api.uploadCookies(f);
+                            onSettingsChange(updated);
+                            onSettingsMsg({ text: "تم حفظ ملف الكوكيز.", tone: "success" });
+                          } catch (err) {
+                            reportErr(err, "تعذر رفع ملف الكوكيز.");
                           } finally {
                             setBusy(false);
                           }
                         }}
                       />
-                    </div>
-                  ))}
-                </div>
-              )}
-              <Button
-                type="button"
-                variant="primary"
-                size="small"
-                leadingIcon={RiYoutubeLine}
-                disabled={connecting || busy}
-                onClick={onConnectYoutube}
-                className="w-full"
-              >
-                {connecting ? "جاري فتح صفحة Google…" : "ربط قناة يوتيوب"}
-              </Button>
-            </section>
+                    </label>
+                  </div>
+                </section>
 
-            <Divider />
+                <Divider />
 
-            {/* Output Directory */}
-            <section className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-body-2-semibold text-text-primary">مجلد حفظ المقاطع</h3>
-                <div className="flex items-center gap-1.5">
+                <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border-button-default bg-background-secondary-default p-4">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <h3 className="text-body-medium text-text-primary">محرك يوتيوب (yt-dlp)</h3>
+                    <p className="text-caption-1-regular text-text-secondary">
+                      جميع المحركات مدمجة مسبقاً. حدّث المحرك عند تغيّر قيود يوتيوب ويعمل فوراً بدون إعادة تشغيل.
+                    </p>
+                  </div>
                   <Button
                     type="button"
                     variant="secondary"
-                    size="xs"
-                    leadingIcon={RiFolderOpenLine}
+                    size="small"
+                    leadingIcon={RiRefreshLine}
+                    data-testid="update-ytdlp-btn"
                     disabled={busy}
                     onClick={async () => {
                       setBusy(true);
                       try {
-                        const res = await api.pickLocalFolder();
-                        if (!res.cancelled && res.path) {
-                          const saved = await api.saveSettings({ ...settings, outputDir: res.path });
-                          onSettingsChange(saved);
-                          setOutputDirDraft(saved.outputDir);
-                          onSettingsMsg({ text: "تم تحديث مجلد الحفظ.", tone: "success" });
-                        }
-                      } catch (err) {
-                        reportErr(err, "تعذر اختيار المجلد.");
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    اختيار مجلد
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await api.openLocalFolder(settings.outputDir);
-                      } catch (err) {
-                        reportErr(err, "تعذر فتح المجلد.");
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    فتح المجلد
-                  </Button>
-                </div>
-              </div>
-              <div className="flex items-end gap-2">
-                <Input
-                  aria-label="مسار مجلد الحفظ"
-                  inputDir="ltr"
-                  value={outputDirDraft}
-                  onChange={(val) => setOutputDirDraft(val)}
-                  className="min-w-0 flex-1 font-mono"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="medium"
-                  leadingIcon={RiSaveLine}
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const saved = await api.saveSettings({ ...settings, outputDir: outputDirDraft });
-                      onSettingsChange(saved);
-                      setOutputDirDraft(saved.outputDir);
-                      onSettingsMsg({ text: "تم حفظ مسار المجلد.", tone: "success" });
-                    } catch (err) {
-                      reportErr(err, "تعذر حفظ المسار.");
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  حفظ
-                </Button>
-              </div>
-            </section>
-
-            <Divider />
-
-            {/* Parallel Downloads */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-body-2-semibold text-text-primary">التحميل المتوازي</h3>
-                <span className="text-caption-1-regular text-text-tertiary">
-                  عدد المقاطع في وقت واحد
-                </span>
-              </div>
-              <SegmentedControl
-                aria-label="عدد التحميلات المتوازية"
-                selectedKeys={[String(settings.maxConcurrentDownloads)]}
-                onSelectionChange={async (keys) => {
-                  const next = Number([...(keys as Set<string>)][0]);
-                  if (!Number.isFinite(next) || next === settings.maxConcurrentDownloads) return;
-                  setBusy(true);
-                  try {
-                    const saved = await api.saveSettings({ ...settings, maxConcurrentDownloads: next });
-                    onSettingsChange(saved);
-                    onSettingsMsg({
-                      text: `تم ضبط التحميل المتوازي على ${next} مقاطع.`,
-                      tone: "success",
-                    });
-                  } catch (err) {
-                    reportErr(err, "تعذر حفظ الإعداد.");
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <SegmentedControlItem id="2">2 (متوازن)</SegmentedControlItem>
-                <SegmentedControlItem id="3">3 (موصى به)</SegmentedControlItem>
-                <SegmentedControlItem id="5">5 (سريع)</SegmentedControlItem>
-              </SegmentedControl>
-            </section>
-
-            <Divider />
-
-            {/* YouTube Cookies */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-body-2-semibold text-text-primary">كوكيز يوتيوب</h3>
-                <Chip variant="caption" color={settings.cookiesFile ? "lime" : "neutral"}>
-                  {settings.cookiesFile ? "مفعّل" : "اختياري"}
-                </Chip>
-              </div>
-              <p className="text-caption-1-regular text-text-tertiary">
-                مطلوب فقط إذا طلب يوتيوب تأكيد تسجيل الدخول على شبكتك.
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="small"
-                  leadingIcon={RiRestartLine}
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const res = await api.autoImportCookies();
-                      if (res.found && res.settings) {
-                        onSettingsChange(res.settings);
-                        onSettingsMsg({ text: "تم استيراد ملف الكوكيز من Downloads.", tone: "success" });
-                      } else {
+                        await api.updateYtDlp();
                         onSettingsMsg({
-                          text: "صدّر ملف cookies.txt من إضافة Get cookies.txt LOCALLY أولاً ثم أعد المحاولة.",
-                          tone: "error",
+                          text: "تم تحديث محرك يوتيوب (yt-dlp) ويعمل فوراً.",
+                          tone: "success",
                         });
-                      }
-                    } catch (err) {
-                      reportErr(err, "تعذر استيراد ملف الكوكيز.");
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  استيراد من Downloads
-                </Button>
-                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-secondary transition-colors hover:bg-background-secondary-default hover:text-text-primary">
-                  <RiUpload2Line className="size-4 shrink-0" aria-hidden />
-                  <span>اختيار ملف</span>
-                  <input
-                    type="file"
-                    accept=".txt"
-                    disabled={busy}
-                    className="hidden"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (!f) return;
-                      setBusy(true);
-                      try {
-                        const updated = await api.uploadCookies(f);
-                        onSettingsChange(updated);
-                        onSettingsMsg({ text: "تم حفظ ملف الكوكيز.", tone: "success" });
                       } catch (err) {
-                        reportErr(err, "تعذر رفع ملف الكوكيز.");
+                        reportErr(err, "تعذر تحديث محرك يوتيوب.");
                       } finally {
                         setBusy(false);
                       }
                     }}
-                  />
-                </label>
-              </div>
-            </section>
-
-            <Divider />
-
-            {/* Embedded yt-dlp engine updater */}
-            <section className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <h3 className="text-body-2-semibold text-text-primary">محرك يوتيوب (yt-dlp)</h3>
-                <p className="text-caption-1-regular text-text-tertiary">
-                  جميع المحركات مدمجة مسبقاً. حدّث yt-dlp عند تغيّر قيود يوتيوب ويعمل فوراً بدون إعادة تشغيل.
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="small"
-                leadingIcon={RiRefreshLine}
-                data-testid="update-ytdlp-btn"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await api.updateYtDlp();
-                    onSettingsMsg({
-                      text: "تم تحديث محرك يوتيوب (yt-dlp) ويعمل فوراً.",
-                      tone: "success",
-                    });
-                  } catch (err) {
-                    reportErr(err, "تعذر تحديث محرك يوتيوب.");
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                تحديث المحرك
-              </Button>
-            </section>
+                  >
+                    تحديث المحرك
+                  </Button>
+                </section>
+              </TabPanel>
+            </Tabs>
           </>
         )}
       </ModalBody>
-      <ModalFooter>
+      <ModalFooter className="border-t border-separator-border pt-3">
         <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
           إغلاق
         </Button>

@@ -16,6 +16,7 @@ import {
   RiPlayCircleLine,
   RiRestartLine,
   RiScissorsLine,
+  RiSparklingLine,
   RiStackLine,
   RiUploadCloud2Line,
   RiYoutubeLine,
@@ -23,6 +24,7 @@ import {
 import { api } from "@/api";
 import { AiLaunchButtons } from "@/components/AiLaunchButtons";
 import { CookiesRecoveryCard } from "@/components/CookiesRecoveryCard";
+import { FormSelect } from "@/components/FormSelect";
 import { VideoPreviewPlayer } from "@/components/VideoPreviewPlayer";
 import { StatCards } from "@/components/application/dashboard/stat-cards";
 import { Chip, type ChipColor } from "@/components/base/badges/chip";
@@ -50,6 +52,7 @@ interface Props {
   onNotify: (msg: string) => void;
   onConnectYoutube: () => void;
   onRefresh: () => void;
+  onGoToStudio?: () => void;
   loadState: "loading" | "ready" | "error";
 }
 
@@ -72,9 +75,6 @@ const PIPELINE_STEPS: { key: JobStage; label: string; Icon: typeof RiDownloadLin
   { key: "rendering", label: "القالب والرندر", Icon: RiFilmLine },
   { key: "ready", label: "جاهز للنشر", Icon: RiCheckboxCircleLine },
 ];
-
-const SELECT_CLS =
-  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-primary outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring disabled:opacity-50";
 
 function Elapsed({ createdAt }: { createdAt: string }) {
   const [now, setNow] = useState(Date.now);
@@ -99,6 +99,7 @@ export const QueuePage: React.FC<Props> = ({
   onNotify,
   onConnectYoutube,
   onRefresh,
+  onGoToStudio,
 }) => {
   const publishOnceRef = useRef(singleFlight());
   const [page, setPage] = useState(0);
@@ -394,29 +395,29 @@ export const QueuePage: React.FC<Props> = ({
             icon: RiStackLine,
             label: "إجمالي المقاطع",
             value: String(jobs.length),
-            delta: `${activeCount} نشط`,
+            delta: jobs.length > 0 ? `${jobs.length} مقطع` : "فارغ",
             deltaColor: "neutral",
           },
           {
             icon: RiFlashlightLine,
             label: "قيد التنفيذ",
             value: String(activeCount),
-            delta: activeCount > 0 ? "مباشر" : "خامل",
+            delta: activeCount > 0 ? "مباشر الآن" : "لا يوجد",
             deltaColor: activeCount > 0 ? "lime" : "neutral",
           },
           {
             icon: RiCheckboxCircleLine,
             label: "جاهز للنشر",
             value: String(readyCount),
-            delta: readyCount > 0 ? "جاهز" : "0",
+            delta: readyCount > 0 ? "بانتظار النشر" : "لا يوجد",
             deltaColor: readyCount > 0 ? "lime" : "neutral",
           },
           {
             icon: RiYoutubeLine,
             label: "تم النشر",
             value: String(doneCount),
-            delta: failedCount > 0 ? `${failedCount} فشل` : "مستقر",
-            deltaColor: failedCount > 0 ? "rose" : "lime",
+            delta: failedCount > 0 ? `${failedCount} فشل` : doneCount > 0 ? "مكتمل" : "لا يوجد",
+            deltaColor: failedCount > 0 ? "rose" : doneCount > 0 ? "lime" : "neutral",
           },
         ]}
       />
@@ -503,11 +504,24 @@ export const QueuePage: React.FC<Props> = ({
             <RiStackLine className="size-6" aria-hidden />
           </div>
           <p className="text-body-medium text-text-primary">
-            {jobs.length === 0 ? "مفيش فيديوهات قيد التجهيز دلوقتي" : "لا توجد مهام في هذا التصنيف"}
+            {jobs.length === 0 ? "لا توجد مقاطع قيد التجهيز حالياً" : "لا توجد مهام في هذا التصنيف"}
           </p>
           <p className="mt-1 max-w-md text-body-2-regular text-text-secondary">
             أضف رابط فيديو أو ملفاً من «الاستوديو» وستتابع التجهيز والرندر والنشر هنا لحظة بلحظة.
           </p>
+          {jobs.length === 0 && onGoToStudio && (
+            <div className="mt-4">
+              <Button
+                type="button"
+                variant="primary"
+                size="medium"
+                leadingIcon={RiSparklingLine}
+                onClick={onGoToStudio}
+              >
+                الذهاب إلى الاستوديو
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-4">
@@ -873,20 +887,13 @@ export const QueuePage: React.FC<Props> = ({
           ) : (
             <form id="publish-video-form" onSubmit={handlePublishSubmit} className="space-y-3.5">
               {accounts.length > 1 && (
-                <label className="block space-y-1 text-caption-1-semibold text-text-secondary">
-                  <span>القناة</span>
-                  <select
-                    value={accountId || accounts[0].id}
-                    onChange={(e) => setAccountId(e.target.value)}
-                    className={SELECT_CLS}
-                  >
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.channelTitle}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <FormSelect
+                  label="القناة"
+                  size="sm"
+                  value={accountId || accounts[0].id}
+                  onChange={setAccountId}
+                  options={accounts.map((a) => ({ value: a.id, label: a.channelTitle }))}
+                />
               )}
 
               <Input
@@ -902,6 +909,7 @@ export const QueuePage: React.FC<Props> = ({
               <Textarea
                 label="الوصف (اختياري)"
                 rows={3}
+                resize="none"
                 value={description}
                 onChange={(val) => setDescription(val)}
                 placeholder="الصق وصف DeepSeek أو ChatGPT أو Gemini هنا"
@@ -949,21 +957,18 @@ export const QueuePage: React.FC<Props> = ({
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-caption-1-semibold text-text-secondary">
-                  <span>الخصوصية</span>
-                  <select
-                    value={privacyStatus}
-                    disabled={scheduleEnabled}
-                    onChange={(e) =>
-                      setPrivacyStatus(e.target.value as "unlisted" | "private" | "public")
-                    }
-                    className={SELECT_CLS}
-                  >
-                    <option value="unlisted">غير مدرج (Unlisted)</option>
-                    <option value="private">خاص (Private)</option>
-                    <option value="public">علني (Public)</option>
-                  </select>
-                </label>
+                <FormSelect
+                  label="الخصوصية"
+                  size="sm"
+                  value={privacyStatus}
+                  disabled={scheduleEnabled}
+                  onChange={(val) => setPrivacyStatus(val as "unlisted" | "private" | "public")}
+                  options={[
+                    { value: "unlisted", label: "غير مدرج (Unlisted)" },
+                    { value: "private", label: "خاص (Private)" },
+                    { value: "public", label: "علني (Public)" },
+                  ]}
+                />
 
                 <div className="flex items-end">
                   <div className="flex h-9 w-full items-center rounded-lg border border-border-button-default bg-background-secondary-default px-3">
@@ -1013,13 +1018,15 @@ export const QueuePage: React.FC<Props> = ({
                       </Button>
                     </div>
                   </div>
-                  <input
+                  <Input
+                    aria-label="موعد النشر المجدول"
                     type="datetime-local"
                     dir="ltr"
-                    required
+                    size="small"
+                    isRequired
                     value={scheduleLocal}
-                    onChange={(e) => setScheduleLocal(e.target.value)}
-                    className={`${SELECT_CLS} font-mono tabular-nums`}
+                    onChange={setScheduleLocal}
+                    inputClassName="font-mono tabular-nums"
                   />
                 </div>
               )}
@@ -1101,11 +1108,12 @@ export const QueuePage: React.FC<Props> = ({
           <Textarea
             aria-label="نص الترانسكريبت"
             isReadOnly
+            resize="none"
             rows={12}
             value={transcriptModal?.text ?? ""}
           />
         </ModalBody>
-        <ModalFooter>
+        <ModalFooter className="border-t border-separator-border pt-3">
           <Button type="button" variant="secondary" onClick={() => setTranscriptModal(null)}>
             إغلاق
           </Button>

@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import type { ReactNode, Ref } from "react";
 import {
   Button as AriaButton,
@@ -27,8 +27,8 @@ import {
 import { Label } from "@/components/base/input/label";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { ChevronDownSmall } from "@/components/foundations/icons/chevrons";
+import { useDirection } from "@/components/foundations/direction/direction";
 import { cx } from "@/utils/cx";
-import { useDismissOnOutsidePress, useTriggerToggle } from "@/utils/use-dismiss-on-outside-press";
 
 /**
  * Figma source: Board UI → dashboard 1 dropdown triggers ("All prices" filter
@@ -82,6 +82,8 @@ export interface SelectProps<T extends object>
   size?: SelectSize;
   /** The open menu's density: `compact` (default) or the roomier `comfortable`. */
   variant?: SelectVariant;
+  "data-testid"?: string;
+  "data-value"?: string;
   children: ReactNode;
   items?: Iterable<T>;
   /** Customise the trigger's rendered value (e.g. a compact flag + dial code).
@@ -97,41 +99,29 @@ export function Select<T extends object>({
   popoverClassName,
   size = "md",
   variant = "compact",
+  "data-testid": dataTestId,
+  "data-value": dataValue,
   children,
   items,
   renderValue,
   ref,
   ...props
 }: SelectProps<T>) {
-  // The popover is `isNonModal`: react-aria's modal scroll lock puts
-  // `overflow: hidden` on <html>, which — with this app's `h-full` root —
-  // collapses the page scroll position and visibly yanks the sticky
-  // sidebar upward every time a select opens. Non-modal skips the lock,
-  // but also disables react-aria's outside-press dismissal (`isDismissable`
-  // is hard-coupled to `!isNonModal` in usePopover), so open state is
-  // controlled here and dismissal restored manually — the same fix as the
-  // date-picker family (see utils/use-dismiss-on-outside-press.ts).
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLElement>(null);
-  const [isOpen, setIsOpen] = useState(false);
-  useDismissOnOutsidePress(isOpen, () => setIsOpen(false), [triggerRef, popoverRef]);
-  // Pressing the trigger while open closes the popover instead of reopening
-  const allowOpenChange = useTriggerToggle(isOpen, triggerRef);
+  const direction = useDirection();
   const compact = variant === "compact";
 
   return (
     <AriaSelect
       ref={ref}
       {...props}
-      isOpen={isOpen}
-      onOpenChange={(o) => allowOpenChange(o) && setIsOpen(o)}
       className={cx("group flex flex-col", label ? "gap-1" : undefined, className)}
     >
       {({ isOpen, isRequired }) => (
         <>
           {label ? <Label isRequired={isRequired}>{label}</Label> : null}
           <AriaButton
-            ref={triggerRef}
+            data-testid={dataTestId}
+            data-value={dataValue}
             className={cx(
               "flex w-full cursor-pointer items-center justify-between rounded-2lg",
               "border border-border-button-default bg-background-primary-default shadow-xs",
@@ -163,8 +153,7 @@ export function Select<T extends object>({
             />
           </AriaButton>
           <AriaPopover
-            ref={popoverRef}
-            isNonModal
+            dir={direction}
             offset={4}
             className={cx(
               MENU_POPOVER_SURFACE,

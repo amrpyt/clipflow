@@ -1,21 +1,24 @@
 import React, { useRef } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
-  Copy,
-  Eye,
-  EyeOff,
-  Film,
-  Image as ImageIcon,
-  Layers,
-  Lock,
-  Plus,
-  Trash2,
-  Unlock,
-  Upload,
-} from "lucide-react";
-import { api } from "../api";
-import type { LayerSpec, MediaAsset } from "../types";
+  RiAddLine,
+  RiArrowDownLine,
+  RiArrowUpLine,
+  RiDeleteBinLine,
+  RiEyeLine,
+  RiEyeOffLine,
+  RiFileCopyLine,
+  RiFilmLine,
+  RiImageLine,
+  RiLockLine,
+  RiLockUnlockLine,
+  RiStackLine,
+  RiUpload2Line,
+} from "@remixicon/react";
+import { api } from "@/api";
+import { Chip } from "@/components/base/badges/chip";
+import { Button } from "@/components/base/buttons/button";
+import type { LayerSpec, MediaAsset } from "@/types";
+import { cx } from "@/utils/cx";
 import { opacityToPct } from "./geometry";
 
 interface Props {
@@ -54,22 +57,23 @@ export const LayerPanel: React.FC<Props> = ({
   const displayLayers = [...layers].reverse();
 
   return (
-    <aside className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
-          <Layers className="h-4 w-4 text-indigo-600" />
-          الطبقات ({layers.length})
+    <aside className="flex flex-col gap-3 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-body-2-semibold text-text-primary">
+          <RiStackLine className="size-4 text-accent-600" aria-hidden />
+          <span>الطبقات ({layers.length})</span>
         </div>
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="xs"
           data-testid="upload-logo-btn"
           disabled={uploading}
+          leadingIcon={RiUpload2Line}
           onClick={() => logoUploadRef.current?.click()}
-          className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
         >
-          <Upload className="h-3.5 w-3.5" />
           رفع لوجو
-        </button>
+        </Button>
         <input
           ref={logoUploadRef}
           data-testid="upload-logo-input"
@@ -97,97 +101,107 @@ export const LayerPanel: React.FC<Props> = ({
               key={layer.id}
               data-testid={`layer-item-${layer.id}`}
               onClick={() => onSelectLayer(layer.id)}
-              className={`group flex cursor-pointer flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition ${
+              className={cx(
+                "group flex cursor-pointer flex-col gap-1.5 rounded-xl border px-2.5 py-2 transition-colors",
                 isSelected
-                  ? "border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-200"
-                  : "border-slate-200 bg-slate-50/60 hover:bg-slate-50"
-              }`}
+                  ? "border-accent-500 bg-accent-50/50 dark:bg-accent-950/30"
+                  : "border-border-button-default bg-background-secondary-default hover:bg-background-primary-hover",
+              )}
             >
               <div className="flex min-w-0 items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   {isSource ? (
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
-                      <Film className="h-3.5 w-3.5" />
+                    <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent-600 text-white">
+                      <RiFilmLine className="size-3.5" aria-hidden />
                     </div>
                   ) : asset ? (
                     <img
                       src={api.assetFileUrl(asset.id)}
                       alt={asset.name}
-                      className="h-7 w-7 shrink-0 rounded-lg border border-slate-200 bg-[repeating-conic-gradient(#e2e8f0_0%_25%,#ffffff_0%_50%)] bg-[length:8px_8px] object-contain p-0.5"
+                      className="size-7 shrink-0 rounded-lg border border-border-button-default bg-background-primary-default object-contain p-0.5"
                     />
                   ) : (
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
-                      <ImageIcon className="h-3.5 w-3.5" />
+                    <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-status-purple-background text-status-purple-text">
+                      <RiImageLine className="size-3.5" aria-hidden />
                     </div>
                   )}
-                  <div className="min-w-0 truncate text-xs font-semibold text-slate-900">
+                  <div className="min-w-0 truncate text-caption-1-semibold text-text-primary">
                     {isSource ? "الفيديو الأساسي" : asset?.name ?? "لوجو PNG"}
                   </div>
                 </div>
-                <span
-                  dir="ltr"
-                  className="shrink-0 rounded-md bg-white/90 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 ring-1 ring-slate-200"
-                >
+                <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
                   {pct}%
-                </span>
+                </Chip>
               </div>
 
               <div
-                className="flex items-center justify-end gap-0.5 border-t border-slate-200/60 pt-1"
+                className="flex items-center justify-end gap-0.5 border-t border-separator-border pt-1"
                 onClick={(e) => e.stopPropagation()}
               >
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  aria-label="تحريك للأعلى"
                   title="تحريك للأعلى"
+                  leadingIcon={RiArrowUpLine}
                   onClick={() => onReorderLayer(layer.id, "up")}
-                  className="rounded p-1 text-slate-500 hover:bg-white hover:text-slate-800"
-                >
-                  <ArrowUp className="h-3.5 w-3.5" />
-                </button>
-                <button
+                />
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  aria-label="تحريك للأسفل"
                   title="تحريك للأسفل"
+                  leadingIcon={RiArrowDownLine}
                   onClick={() => onReorderLayer(layer.id, "down")}
-                  className="rounded p-1 text-slate-500 hover:bg-white hover:text-slate-800"
-                >
-                  <ArrowDown className="h-3.5 w-3.5" />
-                </button>
-                <button
+                />
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  aria-label={layer.visible ? "إخفاء" : "إظهار"}
                   title={layer.visible ? "إخفاء" : "إظهار"}
+                  leadingIcon={layer.visible ? RiEyeLine : RiEyeOffLine}
                   onClick={() => onToggleVisible(layer.id, !layer.visible)}
-                  className="rounded p-1 text-slate-500 hover:bg-white hover:text-slate-800"
-                >
-                  {layer.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                </button>
-                <button
+                />
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
+                  iconOnly
+                  aria-label={layer.locked ? "فك القفل" : "قفل الطبقة"}
                   title={layer.locked ? "فك القفل" : "قفل الطبقة"}
+                  leadingIcon={layer.locked ? RiLockLine : RiLockUnlockLine}
                   onClick={() => onToggleLocked(layer.id, !layer.locked)}
-                  className={`rounded p-1 hover:bg-white ${
-                    layer.locked ? "text-amber-600" : "text-slate-500 hover:text-slate-800"
-                  }`}
-                >
-                  {layer.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-                </button>
+                  className={layer.locked ? "text-status-yellow-text" : undefined}
+                />
                 {!isSource && (
                   <>
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="xs"
+                      iconOnly
+                      aria-label="نسخ الطبقة"
                       title="نسخ الطبقة"
+                      leadingIcon={RiFileCopyLine}
                       onClick={() => onDuplicateLayer(layer.id)}
-                      className="rounded p-1 text-slate-500 hover:bg-white hover:text-slate-800"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
-                    <button
+                    />
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="xs"
+                      iconOnly
+                      aria-label="حذف الطبقة"
                       title="حذف الطبقة"
+                      leadingIcon={RiDeleteBinLine}
                       onClick={() => onDeleteLayer(layer.id)}
-                      className="rounded p-1 text-rose-500 hover:bg-rose-50"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      className="text-status-rose-text hover:bg-status-rose-background"
+                    />
                   </>
                 )}
               </div>
@@ -198,8 +212,10 @@ export const LayerPanel: React.FC<Props> = ({
 
       {/* Library of uploaded logos for quick add */}
       {logoAssets.length > 0 && (
-        <div className="border-t border-slate-100 pt-3">
-          <div className="mb-2 text-xs font-semibold text-slate-600">مكتبة اللوجوهات (اضغط للإضافة)</div>
+        <div className="border-t border-separator-border pt-3">
+          <div className="mb-2 text-caption-1-semibold text-text-secondary">
+            مكتبة اللوجوهات (اضغط للإضافة)
+          </div>
           <div className="grid grid-cols-3 gap-1.5">
             {logoAssets.map((a) => (
               <button
@@ -208,15 +224,15 @@ export const LayerPanel: React.FC<Props> = ({
                 data-testid={`add-asset-${a.id}`}
                 onClick={() => onAddImageAsset(a.id)}
                 title={`إضافة ${a.name}`}
-                className="group relative flex flex-col items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1.5 hover:border-indigo-400 hover:bg-indigo-50/40"
+                className="group relative flex cursor-pointer flex-col items-center gap-1 rounded-xl border border-border-button-default bg-background-secondary-default p-1.5 transition-colors hover:border-accent-500 hover:bg-background-primary-hover"
               >
                 <img
                   src={api.assetFileUrl(a.id)}
                   alt={a.name}
                   className="h-8 w-full object-contain"
                 />
-                <span className="flex items-center gap-0.5 truncate text-[10px] font-medium text-slate-700">
-                  <Plus className="h-2.5 w-2.5" />
+                <span className="flex items-center gap-0.5 truncate text-[10px] font-medium text-text-secondary">
+                  <RiAddLine className="size-3" aria-hidden />
                   إضافة
                 </span>
               </button>

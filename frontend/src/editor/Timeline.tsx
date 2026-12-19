@@ -1,5 +1,6 @@
 import React, { useMemo, useRef } from "react";
-import { fmtClipTime, fmtTime } from "../types";
+import { Chip } from "@/components/base/badges/chip";
+import { fmtClipTime, fmtTime } from "@/types";
 import { clamp } from "./geometry";
 
 interface Props {
@@ -16,7 +17,9 @@ export const Timeline: React.FC<Props> = ({
   durationSec,
   startSec,
   endSec,
-  peaks, position, onSeek,
+  peaks,
+  position,
+  onSeek,
   onChangeRange,
 }) => {
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -24,8 +27,6 @@ export const Timeline: React.FC<Props> = ({
   const justDraggedRef = useRef(false);
 
   const safeDur = Math.max(0.001, durationSec);
-  // Backend accepts subsecond clips. Never inflate the user's 0..0.75s cut
-  // into a 1s selection just because the graphical handles step by seconds.
   const minCutSec = 0.001;
   const clampedStart = clamp(startSec, 0, safeDur);
   const clampedEnd = clamp(Math.max(endSec, clampedStart + minCutSec), 0, safeDur);
@@ -73,24 +74,27 @@ export const Timeline: React.FC<Props> = ({
     <div
       data-testid="interactive-timeline"
       dir="ltr"
-      className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5"
+      className="flex flex-col gap-2 rounded-2xl border border-separator-border bg-background-secondary-default p-3.5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-3 font-mono font-semibold text-slate-700">
-          <span className="rounded-lg bg-white px-2 py-0.5 ring-1 ring-slate-200">
-            IN: <span className="text-indigo-700">{fmtClipTime(clampedStart)}</span>
-          </span>
-          <span className="rounded-lg bg-white px-2 py-0.5 ring-1 ring-slate-200">
-            OUT: <span className="text-indigo-700">{fmtClipTime(clampedEnd)}</span>
-          </span>
-          <span className="text-slate-500">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-caption-1-medium">
+        <div className="flex items-center gap-2 font-mono tabular-nums">
+          <Chip variant="caption" color="purple" className="gap-1 font-mono tabular-nums">
+            <span>IN:</span>
+            <span>{fmtClipTime(clampedStart)}</span>
+          </Chip>
+          <Chip variant="caption" color="purple" className="gap-1 font-mono tabular-nums">
+            <span>OUT:</span>
+            <span>{fmtClipTime(clampedEnd)}</span>
+          </Chip>
+          <span className="text-text-secondary">
             المدة: {fmtClipTime(clampedEnd - clampedStart)}
           </span>
         </div>
-        <div className="text-[11px] font-medium text-slate-500">
+        <div className="text-[11px] font-medium text-text-tertiary">
           اسحب المقبضين لتحديد بداية ونهاية الكليب بدقة
         </div>
       </div>
+
       <div
         ref={trackRef}
         data-testid="waveform-track"
@@ -99,7 +103,7 @@ export const Timeline: React.FC<Props> = ({
           const sec = clientXToSec(e.clientX);
           onSeek(sec);
         }}
-        className="relative h-20 w-full cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-white px-1 py-2 select-none"
+        className="relative h-20 w-full cursor-pointer overflow-hidden rounded-xl border border-border-button-default bg-background-primary-default px-1 py-2 select-none"
       >
         <div className="flex h-full w-full items-center gap-[1px]">
           {peaks.map((p, idx) => {
@@ -108,20 +112,26 @@ export const Timeline: React.FC<Props> = ({
             const hPct = Math.max(0, Math.round(clamp(p, 0, 1) * 100));
             return (
               <div
-                key={idx} data-testid="waveform-bar"
+                key={idx}
+                data-testid="waveform-bar"
                 style={{ height: `${hPct}%` }}
                 className={`flex-1 rounded-full transition-colors ${
-                  inRange ? "bg-indigo-500" : "bg-slate-200"
+                  inRange ? "bg-accent-500" : "bg-background-tertiary-default"
                 }`}
               />
             );
           })}
         </div>
 
-        <div data-testid="playhead" data-second={position} className="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-rose-500" style={{left:clamp(position / safeDur * 100,0,100)+"%"}} />
+        <div
+          data-testid="playhead"
+          data-second={position}
+          className="pointer-events-none absolute inset-y-0 z-30 w-0.5 bg-status-rose-text"
+          style={{ left: `${clamp((position / safeDur) * 100, 0, 100)}%` }}
+        />
         <div
           style={{ left: `${startPct}%`, width: `${Math.max(0.5, endPct - startPct)}%` }}
-          className="pointer-events-none absolute top-0 bottom-0 border-y-2 border-indigo-500 bg-indigo-500/10"
+          className="pointer-events-none absolute top-0 bottom-0 border-y-2 border-accent-500 bg-accent-500/12"
         />
         <div
           role="slider"
@@ -141,9 +151,10 @@ export const Timeline: React.FC<Props> = ({
             if (e.key.startsWith("Arrow")) e.preventDefault();
             const step = e.altKey ? 0.1 : e.shiftKey ? 10 : 1;
             if (e.key === "ArrowLeft") onChangeRange(Math.max(0, clampedStart - step), clampedEnd);
-            if (e.key === "ArrowRight") onChangeRange(Math.min(clampedEnd - minCutSec, clampedStart + step), clampedEnd);
+            if (e.key === "ArrowRight")
+              onChangeRange(Math.min(clampedEnd - minCutSec, clampedStart + step), clampedEnd);
           }}
-          className="absolute top-0 bottom-0 z-20 flex w-3.5 touch-none cursor-ew-resize items-center justify-center rounded-l-md bg-indigo-600 shadow"
+          className="absolute top-0 bottom-0 z-20 flex w-3.5 touch-none cursor-ew-resize items-center justify-center rounded-l-md bg-accent-600 shadow"
         >
           <span className="h-6 w-0.5 rounded-full bg-white" />
         </div>
@@ -164,15 +175,18 @@ export const Timeline: React.FC<Props> = ({
           onKeyDown={(e) => {
             if (e.key.startsWith("Arrow")) e.preventDefault();
             const step = e.altKey ? 0.1 : e.shiftKey ? 10 : 1;
-            if (e.key === "ArrowLeft") onChangeRange(clampedStart, Math.max(clampedStart + minCutSec, clampedEnd - step));
-            if (e.key === "ArrowRight") onChangeRange(clampedStart, Math.min(safeDur, clampedEnd + step));
+            if (e.key === "ArrowLeft")
+              onChangeRange(clampedStart, Math.max(clampedStart + minCutSec, clampedEnd - step));
+            if (e.key === "ArrowRight")
+              onChangeRange(clampedStart, Math.min(safeDur, clampedEnd + step));
           }}
-          className="absolute top-0 bottom-0 z-20 flex w-3.5 touch-none cursor-ew-resize items-center justify-center rounded-r-md bg-indigo-600 shadow"
+          className="absolute top-0 bottom-0 z-20 flex w-3.5 touch-none cursor-ew-resize items-center justify-center rounded-r-md bg-accent-600 shadow"
         >
           <span className="h-6 w-0.5 rounded-full bg-white" />
         </div>
       </div>
-      <div className="flex justify-between font-mono text-[10px] text-slate-400">
+
+      <div className="flex justify-between font-mono text-[10px] text-text-tertiary tabular-nums">
         {ticks.map((t, i) => (
           <span key={i}>{safeDur < 6 ? fmtClipTime(t) : fmtTime(t)}</span>
         ))}

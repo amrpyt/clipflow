@@ -85,15 +85,17 @@ test("PUBLIC opt-in real YouTube analysis, 0..2.75s logo 50% render and preview,
   await page.screenshot({ path: info.outputPath("public-video-logo-saved.png"), fullPage: true });
 
   // User flow: actual public video analysis; no API interception, no credentials.
-  await page.getByRole("button", { name: "الكليبس" }).click();
+  await page.getByTestId("back-to-studio-btn").click();
   await page.getByTestId("row-url-0").fill(publicVideo);
   await page.getByTestId("row-timeline-btn-0").click();
   await expect(page.getByTestId("interactive-timeline")).toBeVisible({ timeout: 120_000 });
   await page.getByTestId("row-from-0").fill("00:00");
   await page.getByTestId("row-to-0").fill("00:02.75");
-  await page.getByTestId("row-template-0").selectOption(saved.templateId);
+  await page.getByTestId("row-template-0").click();
+  await page.getByRole("option", { name: new RegExp(saved.name) }).first().click();
   // Validate raw clip duration separately from intentional silence removal.
-  await page.getByTestId("silence-mode-select").selectOption("off");
+  await page.getByTestId("silence-mode-select").click();
+  await page.getByRole("option", { name: /بدون قص/ }).first().click();
   await expect(page.getByTestId("auto-publish-toggle")).not.toBeChecked();
   await page.getByTestId("row-title-0").fill("Public video isolated 2.75 sec QA");
   await page.screenshot({ path: info.outputPath("public-video-analysis.png"), fullPage: true });

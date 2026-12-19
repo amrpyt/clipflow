@@ -114,3 +114,8 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
   });
   return { compositions, profiles, assets, queued, enqueueRequests, promptRequests };
 }
+
+export async function selectBoardOption(page: Page, testId: string, optionLabel: string | RegExp) {
+  await page.getByTestId(testId).click();
+  await page.getByRole("option", { name: optionLabel }).first().click();
+}

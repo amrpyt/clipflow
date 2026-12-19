@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Eye, Grid, ZoomIn, ZoomOut } from "lucide-react";
-import { api } from "../api";
-import type { CompositionDocument, LayerSpec } from "../types";
+import { RiEyeLine, RiGridLine, RiZoomInLine, RiZoomOutLine } from "@remixicon/react";
+import { api } from "@/api";
+import { Chip } from "@/components/base/badges/chip";
+import { Button } from "@/components/base/buttons/button";
+import type { CompositionDocument, LayerSpec } from "@/types";
+import { cx } from "@/utils/cx";
 import {
   canvasToViewport,
   clamp,
@@ -26,7 +29,7 @@ interface Props {
 function frameBox(layer: Extract<LayerSpec, { kind: "sourceVideo" }>, aspect: number, width: number, height: number) {
   const { crop, transform } = layer;
   if (transform.fit === "fill") return { width, height };
-  const ratio = aspect * (1 - crop.left - crop.right) / (1 - crop.top - crop.bottom);
+  const ratio = (aspect * (1 - crop.left - crop.right)) / (1 - crop.top - crop.bottom);
   const fitWidth = (ratio > width / height) !== (transform.fit === "cover");
   return fitWidth ? { width, height: width / ratio } : { width: height * ratio, height };
 }
@@ -130,17 +133,20 @@ export const EditorCanvas: React.FC<Props> = ({
   const bg = doc.canvas.background;
 
   return (
-    <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+    <section className="flex flex-col gap-3 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-xs">
       {/* Stage header: Live vs Authoritative toggle + editor-only zoom */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+        <div className="flex items-center gap-1 rounded-xl border border-separator-border bg-background-secondary-default p-0.5">
           <button
             type="button"
             data-testid="view-live-btn"
             onClick={() => onToggleAuthoritative(false)}
-            className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-              !showAuthoritative ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
-            }`}
+            className={cx(
+              "cursor-pointer rounded-lg px-2.5 py-1 text-caption-1-semibold transition-colors",
+              !showAuthoritative
+                ? "bg-background-primary-default text-text-primary shadow-xs"
+                : "text-text-secondary hover:text-text-primary",
+            )}
           >
             المحرر التفاعلي
           </button>
@@ -149,54 +155,61 @@ export const EditorCanvas: React.FC<Props> = ({
             data-testid="view-ffmpeg-btn"
             disabled={!authoritativePreviewUrl}
             onClick={() => onToggleAuthoritative(true)}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition disabled:opacity-40 ${
-              showAuthoritative ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600"
-            }`}
+            className={cx(
+              "inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-caption-1-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+              showAuthoritative
+                ? "bg-background-primary-default text-accent-600 shadow-xs"
+                : "text-text-secondary hover:text-text-primary",
+            )}
           >
-            <Eye className="h-3.5 w-3.5" />
+            <RiEyeLine className="size-3.5" aria-hidden />
             النتيجة النهائية
           </button>
         </div>
 
         <div className="flex items-center gap-1.5" dir="ltr">
-          <button
+          <Button
             type="button"
+            variant={showGuides ? "primary" : "secondary"}
+            size="xs"
+            iconOnly
+            aria-label="خطوط الأمان"
+            title="خطوط المنطقة الآمنة"
+            leadingIcon={RiGridLine}
             onClick={() => setShowGuides((v) => !v)}
-            title="Safe area guides"
-            className={`rounded-lg border px-2 py-1 text-xs font-medium ${
-              showGuides
-                ? "border-indigo-200 bg-indigo-50 text-indigo-700"
-                : "border-slate-200 bg-white text-slate-500"
-            }`}
-          >
-            <Grid className="h-3.5 w-3.5" />
-          </button>
-          <button
+          />
+          <Button
             type="button"
+            variant="secondary"
+            size="xs"
+            iconOnly
+            aria-label="تصغير"
+            title="تصغير"
+            leadingIcon={RiZoomOutLine}
             onClick={() => setZoom((z) => clamp(Number((z - 0.15).toFixed(2)), 0.5, 1.5))}
-            className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="w-11 text-center text-xs font-semibold text-slate-700">
+          />
+          <span className="w-11 text-center font-mono text-caption-1-semibold text-text-secondary tabular-nums">
             {Math.round(zoom * 100)}%
           </span>
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="xs"
+            iconOnly
+            aria-label="تكبير"
+            title="تكبير"
+            leadingIcon={RiZoomInLine}
             onClick={() => setZoom((z) => clamp(Number((z + 0.15).toFixed(2)), 0.5, 1.5))}
-            className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <span className="ml-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+          />
+          <Chip variant="caption" color="soft" className="ms-1 font-mono tabular-nums">
             {doc.canvas.width}×{doc.canvas.height}
-          </span>
+          </Chip>
         </div>
       </div>
 
       {/* Stage viewport */}
       <div
-        className="relative flex min-h-[380px] items-center justify-center overflow-auto rounded-xl border border-slate-200 bg-slate-100/80 p-4"
+        className="relative flex min-h-[380px] items-center justify-center overflow-auto rounded-xl border border-separator-border bg-background-secondary-default p-4"
         onClick={() => onSelectLayer(null)}
       >
         {showAuthoritative && authoritativePreviewUrl ? (
@@ -205,7 +218,7 @@ export const EditorCanvas: React.FC<Props> = ({
             src={authoritativePreviewUrl}
             alt="FFmpeg Preview"
             style={{ transform: `scale(${zoom})`, transformOrigin: "center" }}
-            className="max-h-[460px] max-w-full rounded-lg border border-slate-300 shadow-md"
+            className="max-h-[460px] max-w-full rounded-lg border border-border-button-default shadow-md"
           />
         ) : (
           <div
@@ -221,7 +234,7 @@ export const EditorCanvas: React.FC<Props> = ({
               transformOrigin: "center",
               backgroundColor: bg.kind === "solid" ? bg.color : "#101018",
             }}
-            className="relative overflow-hidden rounded-lg shadow-lg ring-1 ring-slate-300 select-none"
+            className="relative overflow-hidden rounded-lg shadow-lg ring-1 ring-border-button-default select-none"
           >
             {/* Background image, looping video, or blurred source */}
             {bg.kind === "image" && (
@@ -246,8 +259,9 @@ export const EditorCanvas: React.FC<Props> = ({
               <div
                 className="pointer-events-none absolute inset-0"
                 style={{
-                  background: frameUrl ? `center / cover url("${frameUrl}")` :
-                    "radial-gradient(circle at 30% 30%, #3b4f8c, #18203c 65%, #0e1222)",
+                  background: frameUrl
+                    ? `center / cover url("${frameUrl}")`
+                    : "radial-gradient(circle at 30% 30%, #3b4f8c, #18203c 65%, #0e1222)",
                   filter: `blur(${Math.min(24, bg.sigma / 2)}px)`,
                 }}
               />
@@ -310,9 +324,11 @@ export const EditorCanvas: React.FC<Props> = ({
                     zIndex: idx + 1,
                     transform: `rotate(${rot}deg) scale(${sx}, ${sy})`,
                   }}
-                  className={`absolute ${layer.locked ? "cursor-not-allowed" : "cursor-move"} ${
-                    isSelected ? "ring-2 ring-indigo-500" : ""
-                  }`}
+                  className={cx(
+                    "absolute",
+                    layer.locked ? "cursor-not-allowed" : "cursor-move",
+                    isSelected && "ring-2 ring-accent-500",
+                  )}
                 >
                   {layer.kind === "sourceVideo" ? (
                     <div
@@ -321,30 +337,47 @@ export const EditorCanvas: React.FC<Props> = ({
                         borderRadius: `${
                           layer.cornerRadius * Math.min(stageSize.width, stageSize.height)
                         }px`,
-                        clipPath: frameUrl ? undefined : `inset(${layer.crop.top * 100}% ${layer.crop.right * 100}% ${
-                          layer.crop.bottom * 100
-                        }% ${layer.crop.left * 100}%)`,
-                        background: frameUrl ? "#000" :
-                          "linear-gradient(135deg, #25365e 0%, #37568a 50%, #4b739c 100%)",
+                        clipPath: frameUrl
+                          ? undefined
+                          : `inset(${layer.crop.top * 100}% ${layer.crop.right * 100}% ${
+                              layer.crop.bottom * 100
+                            }% ${layer.crop.left * 100}%)`,
+                        background: frameUrl
+                          ? "#000"
+                          : "linear-gradient(135deg, #25365e 0%, #37568a 50%, #4b739c 100%)",
                       }}
                       className="flex h-full w-full items-center justify-center overflow-hidden text-white/80 shadow-inner"
                     >
                       {frameUrl ? (
-                        <div className="relative shrink-0 overflow-hidden" style={frameBox(layer, frameAspect, rect.width, rect.height)}>
-                          <img data-testid="source-frame" alt="لقطة من الفيديو" draggable={false}
-                            onLoad={e => setFrameAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
-                            src={frameUrl} className="pointer-events-none absolute max-w-none"
+                        <div
+                          className="relative shrink-0 overflow-hidden"
+                          style={frameBox(layer, frameAspect, rect.width, rect.height)}
+                        >
+                          <img
+                            data-testid="source-frame"
+                            alt="لقطة من الفيديو"
+                            draggable={false}
+                            onLoad={(e) =>
+                              setFrameAspect(
+                                e.currentTarget.naturalWidth / e.currentTarget.naturalHeight,
+                              )
+                            }
+                            src={frameUrl}
+                            className="pointer-events-none absolute max-w-none"
                             style={{
-                              width: 100 / (1 - layer.crop.left - layer.crop.right) + "%",
-                              height: 100 / (1 - layer.crop.top - layer.crop.bottom) + "%",
+                              width: `${100 / (1 - layer.crop.left - layer.crop.right)}%`,
+                              height: `${100 / (1 - layer.crop.top - layer.crop.bottom)}%`,
                               transform: `translate(${-100 * layer.crop.left}%, ${-100 * layer.crop.top}%)`,
-                              top: 0, left: 0,
-                            }} />
+                              top: 0,
+                              left: 0,
+                            }}
+                          />
                         </div>
-                      ) :
-                      <span className="rounded-full bg-black/35 px-3 py-1 text-xs font-medium backdrop-blur-sm">
-                        صورة تجريبية
-                      </span>}
+                      ) : (
+                        <span className="rounded-full bg-black/35 px-3 py-1 text-caption-1-medium backdrop-blur-sm">
+                          صورة تجريبية
+                        </span>
+                      )}
                     </div>
                   ) : (
                     <img
@@ -373,7 +406,7 @@ export const EditorCanvas: React.FC<Props> = ({
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerUp}
                       onPointerCancel={handlePointerUp}
-                      className="absolute -right-1.5 -bottom-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-indigo-600 shadow"
+                      className="absolute -right-1.5 -bottom-1.5 size-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-accent-600 shadow"
                     />
                   )}
                 </div>
@@ -388,12 +421,21 @@ export const EditorCanvas: React.FC<Props> = ({
                 style={{
                   top: `${clamp(doc.captions.positionY, 0.1, 0.94) * 100}%`,
                   transform: "translate(-50%, -50%)",
-                  fontSize: `${Math.max(12, Math.round((doc.captions.fontSize / doc.canvas.height) * stageSize.height))}px`,
+                  fontSize: `${Math.max(
+                    12,
+                    Math.round((doc.captions.fontSize / doc.canvas.height) * stageSize.height),
+                  )}px`,
                   color: doc.captions.textColor,
                   backgroundColor: (() => {
                     const raw = (doc.captions.bgColor || "#000000").trim();
                     const hex = raw.replace(/^#/, "");
-                    const full = hex.length === 3 ? hex.split("").map((c) => c + c).join("") : hex.slice(0, 6);
+                    const full =
+                      hex.length === 3
+                        ? hex
+                            .split("")
+                            .map((c) => c + c)
+                            .join("")
+                        : hex.slice(0, 6);
                     const safeHex = /^[0-9a-fA-F]{6}$/.test(full) ? full : "000000";
                     const alphaHex = Math.round(clamp(doc.captions.bgOpacity, 0, 1) * 255)
                       .toString(16)
@@ -403,9 +445,9 @@ export const EditorCanvas: React.FC<Props> = ({
                 }}
                 className="pointer-events-none absolute left-1/2 z-40 max-w-[86%] rounded-lg px-3 py-1 text-center font-bold shadow-sm"
               >
-                {doc.captions.cues?.find((cue) => cue.text.trim())?.text
-                  || doc.captions.sampleText?.trim()
-                  || "معاينة شكل الترجمة"}
+                {doc.captions.cues?.find((cue) => cue.text.trim())?.text ||
+                  doc.captions.sampleText?.trim() ||
+                  "معاينة شكل الترجمة"}
               </div>
             )}
           </div>

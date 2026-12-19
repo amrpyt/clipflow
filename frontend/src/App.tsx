@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   RiAddLine,
-  RiArrowRightLine,
+  RiArrowDownLine,
+  RiArrowUpLine,
   RiCheckboxCircleLine,
   RiCommandLine,
+  RiCornerDownLeftLine,
   RiDeleteBinLine,
   RiDownloadLine,
-  RiExternalLinkLine,
+  RiEqualizerLine,
   RiFlashlightLine,
+  RiMoonLine,
+  RiMore2Fill,
   RiPaletteLine,
   RiRefreshLine,
   RiSettings3Line,
   RiShutDownLine,
-  RiEqualizerLine,
   RiSparkling2Line,
   RiStackLine,
+  RiSunLine,
   RiYoutubeLine,
 } from "@remixicon/react";
 import { api, type BootstrapState, type UpdateInfo } from "@/api";
@@ -25,20 +29,22 @@ import { SettingsModal, type SettingsFeedback } from "@/components/SettingsModal
 import { ThemeToggle, applyTheme, useThemeMode } from "@/components/application/theme/theme-toggle";
 import { Chip } from "@/components/base/badges/chip";
 import { Counter } from "@/components/base/badges/counter";
-import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcrumb";
 import { Button } from "@/components/base/buttons/button";
 import {
   CommandPalette,
   CommandPaletteItem,
   CommandPaletteSection,
 } from "@/components/base/command-palette/command-palette";
+import {
+  Dropdown,
+  DropdownGroup,
+  DropdownItem,
+  DropdownPopover,
+  DropdownTrigger,
+} from "@/components/base/dropdown/dropdown";
 import { Kbd } from "@/components/base/kbd/kbd";
 import { Notification } from "@/components/base/notification/notification";
-import {
-  Popover,
-  PopoverHeader,
-  PopoverTrigger,
-} from "@/components/base/popover/popover";
+import { Popover, PopoverHeader, PopoverTrigger } from "@/components/base/popover/popover";
 import { ProgressBar } from "@/components/base/progress/progress";
 import { Spinner } from "@/components/base/spinner/spinner";
 import { toast } from "@/components/base/toast/toast";
@@ -96,6 +102,7 @@ export default function App() {
   const [accounts, setAccounts] = useState<PublicYoutubeAccount[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [channelsMenuOpen, setChannelsMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -464,101 +471,73 @@ export default function App() {
     },
   ];
 
+  const showingClips = tab === "studio" && studioView === "clips";
+  const showingTemplate = tab === "studio" && studioView === "template";
+
   return (
     <div className="min-h-screen bg-background-full text-text-primary">
       <header className="sticky top-0 z-30 border-b border-separator-border bg-background-primary-default/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5">
-            <BrandLogo size={34} className="shrink-0" />
-            <div className="flex items-center gap-2">
-              <span className="text-title-2-semibold text-text-primary">ClipFlow</span>
-              {appVersion && (
-                <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
-                  v{appVersion}
-                </Chip>
-              )}
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5">
+          {/* Start: Brand + Primary 2-workspace navigation */}
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2.5">
+              <BrandLogo size={32} className="shrink-0" />
+              <div className="flex items-center gap-2">
+                <span className="text-title-2-semibold text-text-primary">ClipFlow</span>
+                {appVersion && (
+                  <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
+                    v{appVersion}
+                  </Chip>
+                )}
+              </div>
             </div>
+
+            <nav
+              aria-label="التنقل الرئيسي"
+              className="flex items-center gap-1 rounded-2lg bg-segmented-control-background p-1"
+            >
+              {navItems.map((item) => {
+                const selected = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={item.testId}
+                    aria-current={selected ? "page" : undefined}
+                    onClick={() => {
+                      if (item.id === "studio" && tab === "studio") setStudioView("clips");
+                      setTab(item.id);
+                    }}
+                    className={cx(
+                      "inline-flex cursor-pointer items-center gap-2 rounded-md px-3.5 py-1.5 text-body-medium transition-colors outline-none",
+                      "focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                      selected
+                        ? "bg-segmented-control-selected-background text-text-primary shadow-2xs"
+                        : "text-text-secondary hover:text-text-primary",
+                    )}
+                  >
+                    <item.Icon
+                      className={cx(
+                        "size-4 shrink-0",
+                        selected ? "text-accent-600" : "text-foreground-icon-secondary",
+                      )}
+                      aria-hidden
+                    />
+                    <span>{item.label}</span>
+                    {item.badge !== undefined && (
+                      <Counter color={selected ? "primary" : "neutral"} className="tabular-nums">
+                        {item.badge}
+                      </Counter>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
           </div>
 
-          {/* Primary 2-workspace navigation */}
-          <nav
-            aria-label="التنقل الرئيسي"
-            className="flex items-center gap-1 rounded-2lg bg-segmented-control-background p-1"
-          >
-            {navItems.map((item) => {
-              const selected = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={item.testId}
-                  aria-current={selected ? "page" : undefined}
-                  onClick={() => {
-                    if (item.id === "studio" && tab === "studio") setStudioView("clips");
-                    setTab(item.id);
-                  }}
-                  className={cx(
-                    "inline-flex cursor-pointer items-center gap-2 rounded-md px-3.5 py-1.5 text-body-medium transition-colors outline-none",
-                    "focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-                    selected
-                      ? "bg-segmented-control-selected-background text-text-primary shadow-2xs"
-                      : "text-text-secondary hover:text-text-primary",
-                  )}
-                >
-                  <item.Icon
-                    className={cx(
-                      "size-4 shrink-0",
-                      selected ? "text-accent-600" : "text-foreground-icon-secondary",
-                    )}
-                    aria-hidden
-                  />
-                  <span>{item.label}</span>
-                  {item.badge !== undefined && (
-                    <Counter color={selected ? "primary" : "neutral"} className="tabular-nums">
-                      {item.badge}
-                    </Counter>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Header Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="small"
-              leadingIcon={RiCommandLine}
-              onClick={() => setPaletteOpen(true)}
-              aria-label="فتح لوحة الأوامر السريعة"
-              className="hidden lg:inline-flex"
-            >
-              <span>أوامر</span>
-              <Kbd dir="ltr">Ctrl+K</Kbd>
-            </Button>
-
-            <Button
-              type="button"
-              variant="secondary"
-              size="small"
-              leadingIcon={RiEqualizerLine}
-              data-testid="open-profiles-btn"
-              onClick={() => {
-                setEditingProfileId(null);
-                setProfilesDrawerOpen(true);
-              }}
-            >
-              <span className="hidden md:inline">البروفايلات</span>
-              {profiles.length > 0 && (
-                <Counter color="primary" className="tabular-nums">
-                  {profiles.length}
-                </Counter>
-              )}
-            </Button>
-
-            {updateInfo?.updateAvailable ? (
+          {/* End: Focused utility bar (6 clean controls max) */}
+          <div className="flex items-center gap-2">
+            {updateInfo?.updateAvailable && (
               <Button
                 type="button"
                 variant="primary"
@@ -570,23 +549,6 @@ export default function App() {
               >
                 {updatingApp && <Spinner size="xs" className="text-current" />}
                 {updatingApp ? "جاري التحديث…" : `تحديث v${updateInfo.latestVersion}`}
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="secondary"
-                size="small"
-                leadingIcon={RiRefreshLine}
-                data-testid="check-update-btn"
-                disabled={checkingUpdate}
-                onClick={() => handleCheckUpdate(true)}
-                title={
-                  updateInfo
-                    ? `الإصدار الحالي v${updateInfo.currentVersion} — فحص التحديثات`
-                    : "فحص التحديثات"
-                }
-              >
-                <span className="hidden sm:inline">تحديث</span>
               </Button>
             )}
 
@@ -603,7 +565,19 @@ export default function App() {
               </Button>
             )}
 
-            {/* Connected YouTube Channels Popover */}
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              leadingIcon={RiCommandLine}
+              onClick={() => setPaletteOpen(true)}
+              aria-label="فتح لوحة الأوامر السريعة"
+              className="hidden md:inline-flex"
+            >
+              <Kbd dir="ltr">Ctrl+K</Kbd>
+            </Button>
+
+            {/* Connected YouTube Channels Popover — anchored cleanly below trigger */}
             <PopoverTrigger isOpen={channelsMenuOpen} onOpenChange={setChannelsMenuOpen}>
               <Button
                 type="button"
@@ -634,7 +608,10 @@ export default function App() {
                           className="flex items-center justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-2"
                         >
                           <div className="flex min-w-0 items-center gap-2">
-                            <RiYoutubeLine className="size-4 shrink-0 text-status-rose-text" aria-hidden />
+                            <RiYoutubeLine
+                              className="size-4 shrink-0 text-status-rose-text"
+                              aria-hidden
+                            />
                             <span className="truncate text-body-2-medium text-text-primary">
                               {acc.channelTitle}
                             </span>
@@ -690,7 +667,6 @@ export default function App() {
               </Popover>
             </PopoverTrigger>
 
-            {/* BoardUI Light / Dark Mode Switch */}
             <ThemeToggle appearance="segmented" size="small" />
 
             <Button
@@ -704,22 +680,64 @@ export default function App() {
               onClick={openSettingsModal}
             />
 
-            <Button
-              type="button"
-              variant="secondary"
-              size="small"
-              iconOnly
-              leadingIcon={RiShutDownLine}
-              data-testid="quit-app-btn"
-              aria-label="إغلاق البرنامج"
-              title="إغلاق ClipFlow من الخلفية"
-              onClick={handleShutdownApp}
-            />
+            {/* Secondary app actions tucked cleanly into BoardUI Dropdown */}
+            <Dropdown isOpen={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+              <DropdownTrigger
+                data-testid="header-more-btn"
+                aria-label="المزيد من الخيارات"
+                className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-border-button-default bg-background-primary-default text-text-secondary shadow-xs transition-colors hover:bg-background-primary-hover hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+              >
+                <RiMore2Fill className="size-4" aria-hidden />
+              </DropdownTrigger>
+              <DropdownPopover aria-label="خيارات التطبيق" placement="bottom end" className="w-56 p-1.5">
+                <DropdownGroup>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      setEditingProfileId(null);
+                      setProfilesDrawerOpen(true);
+                    }}
+                  >
+                    <RiEqualizerLine className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
+                    <span className="flex-1 text-body-2-medium text-text-primary">إدارة البروفايلات</span>
+                    {profiles.length > 0 && (
+                      <Counter color="neutral" className="tabular-nums">
+                        {profiles.length}
+                      </Counter>
+                    )}
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      void handleCheckUpdate(true);
+                    }}
+                  >
+                    <RiRefreshLine
+                      className={cx(
+                        "size-4 shrink-0 text-foreground-icon-secondary",
+                        checkingUpdate && "animate-spin",
+                      )}
+                      aria-hidden
+                    />
+                    <span className="flex-1 text-body-2-medium text-text-primary">فحص التحديثات</span>
+                  </DropdownItem>
+                  <DropdownItem
+                    onSelect={() => {
+                      setMoreMenuOpen(false);
+                      void handleShutdownApp();
+                    }}
+                  >
+                    <RiShutDownLine className="size-4 shrink-0 text-status-rose-text" aria-hidden />
+                    <span className="flex-1 text-body-2-medium text-status-rose-text">إغلاق ClipFlow</span>
+                  </DropdownItem>
+                </DropdownGroup>
+              </DropdownPopover>
+            </Dropdown>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6">
+      <main className="mx-auto max-w-7xl px-4 py-5">
         {updateBanner && (
           <div className="mb-5">
             <Notification
@@ -729,7 +747,13 @@ export default function App() {
               onDismiss={() => setUpdateBanner(null)}
               actions={[
                 ...(updateBanner.canReload
-                  ? [{ label: "إعادة تحميل الصفحة", onClick: () => window.location.reload(), variant: "primary" as const }]
+                  ? [
+                      {
+                        label: "إعادة تحميل الصفحة",
+                        onClick: () => window.location.reload(),
+                        variant: "primary" as const,
+                      },
+                    ]
                   : []),
                 ...(updateBanner.tone === "error" && updateInfo?.releaseUrl
                   ? [
@@ -864,10 +888,7 @@ export default function App() {
             );
           })()}
 
-        <div
-          className={tab === "studio" && studioView === "clips" ? undefined : "hidden"}
-          aria-hidden={tab !== "studio" || studioView !== "clips"}
-        >
+        <div className={showingClips ? undefined : "hidden"} aria-hidden={!showingClips}>
           <DiscoverPage
             compositions={compositions}
             bindings={bindings}
@@ -902,40 +923,16 @@ export default function App() {
         </div>
 
         {studio && (
-          <div hidden={!(tab === "studio" && studioView === "template")}>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border-button-default bg-background-primary-default px-4 py-2.5 shadow-xs">
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="small"
-                  leadingIcon={RiArrowRightLine}
-                  data-testid="back-to-studio-btn"
-                  onClick={() => setStudioView("clips")}
-                >
-                  رجوع للاستوديو
-                </Button>
-                <Breadcrumb aria-label="مسار الاستوديو" className="w-auto">
-                  <BreadcrumbItem icon={RiSparkling2Line} onClick={() => setStudioView("clips")}>
-                    الاستوديو
-                  </BreadcrumbItem>
-                  <BreadcrumbItem icon={RiPaletteLine} current>
-                    محرر القوالب المرئي
-                  </BreadcrumbItem>
-                </Breadcrumb>
-              </div>
-              <span className="text-caption-1-medium text-text-tertiary">
-                بطاقات المقاطع محفوظة في الاستوديو كما تركتها
-              </span>
-            </div>
+          <div className={showingTemplate ? undefined : "hidden"} aria-hidden={!showingTemplate}>
             <TemplateStudioPage
               key={studio.key}
-              active={tab === "studio" && studioView === "template"}
+              active={showingTemplate}
               dirtyRef={editorDirty}
               sources={sources}
               sourceId={studio.sourceId}
               compositions={compositions}
               assets={assets}
+              onBackToStudio={() => setStudioView("clips")}
               onNotify={notify}
               onRefresh={loadAll}
             />
@@ -947,6 +944,10 @@ export default function App() {
             jobs={jobs}
             loadState={jobLoad}
             accounts={accounts}
+            onGoToStudio={() => {
+              setTab("studio");
+              setStudioView("clips");
+            }}
             onNotify={notify}
             onConnectYoutube={handleConnectYoutube}
             onRefresh={refreshJobs}
@@ -958,13 +959,32 @@ export default function App() {
         <LiveProductionDock jobs={jobs} onOpenProduction={() => setTab("production")} />
       )}
 
-      {/* BoardUI Command Palette (Ctrl+K) */}
+      {/* BoardUI Command Palette (Ctrl+K) — 100% Arabic including footer */}
       <CommandPalette
         isOpen={paletteOpen}
         onOpenChange={setPaletteOpen}
         aria-label="لوحة الأوامر السريعة"
         placeholder="ابحث عن شاشة أو إجراء…"
         emptyState="لا توجد نتائج مطابقة"
+        footer={
+          <>
+            <span className="flex items-center gap-1.5">
+              <Kbd aria-label="سهم لأعلى">
+                <RiArrowUpLine className="size-3" aria-hidden />
+              </Kbd>
+              <Kbd aria-label="سهم لأسفل">
+                <RiArrowDownLine className="size-3" aria-hidden />
+              </Kbd>
+              تنقل
+            </span>
+            <span className="flex items-center gap-1.5">
+              <Kbd aria-label="إدخال">
+                <RiCornerDownLeftLine className="size-3" aria-hidden />
+              </Kbd>
+              اختيار
+            </span>
+          </>
+        }
         onAction={(key) => {
           if (key === "studio") {
             setTab("studio");
@@ -1008,7 +1028,7 @@ export default function App() {
           <CommandPaletteItem id="youtube" icon={RiYoutubeLine}>
             ربط قناة يوتيوب جديدة
           </CommandPaletteItem>
-          <CommandPaletteItem id="theme" icon={RiExternalLinkLine}>
+          <CommandPaletteItem id="theme" icon={themeMode === "dark" ? RiSunLine : RiMoonLine}>
             {themeMode === "dark" ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
           </CommandPaletteItem>
           <CommandPaletteItem id="update" icon={RiRefreshLine}>

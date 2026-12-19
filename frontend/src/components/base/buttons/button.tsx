@@ -1,9 +1,10 @@
-import type {
-  AnchorHTMLAttributes,
-  ButtonHTMLAttributes,
-  ComponentType,
-  ReactNode,
-  Ref,
+import {
+  forwardRef,
+  type AnchorHTMLAttributes,
+  type ButtonHTMLAttributes,
+  type ComponentType,
+  type ReactNode,
+  type Ref,
 } from "react";
 import { cx, sortCx } from "@/utils/cx";
 import { directionalIconClass } from "@/utils/directional-icon";
@@ -163,18 +164,20 @@ const styles = sortCx({
   },
 });
 
-export function Button<P extends ButtonProps>({
-  variant = "primary",
-  size = "medium",
-  iconOnly = false,
-  leadingIcon: Leading,
-  trailingIcon: Trailing,
-  children,
-  className,
-  type = "button",
+const ButtonInner = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  {
+    variant = "primary",
+    size = "medium",
+    iconOnly = false,
+    leadingIcon: Leading,
+    trailingIcon: Trailing,
+    children,
+    className,
+    type = "button",
+    ...props
+  },
   ref,
-  ...props
-}: P & WithAccessibleName<P>) {
+) {
   return (
     <button
       ref={ref}
@@ -197,20 +200,25 @@ export function Button<P extends ButtonProps>({
       ) : null}
     </button>
   );
-}
+});
 
-/** Anchor counterpart to Button for navigational actions. */
-export function ButtonLink<P extends ButtonLinkProps>({
-  variant = "primary",
-  size = "medium",
-  iconOnly = false,
-  leadingIcon: Leading,
-  trailingIcon: Trailing,
-  children,
-  className,
+export const Button = ButtonInner as <P extends ButtonProps>(
+  props: P & WithAccessibleName<P>,
+) => ReactNode;
+
+const ButtonLinkInner = forwardRef<HTMLAnchorElement, ButtonLinkProps>(function ButtonLink(
+  {
+    variant = "primary",
+    size = "medium",
+    iconOnly = false,
+    leadingIcon: Leading,
+    trailingIcon: Trailing,
+    children,
+    className,
+    ...props
+  },
   ref,
-  ...props
-}: P & WithAccessibleName<P>) {
+) {
   return (
     <a
       ref={ref}
@@ -232,7 +240,12 @@ export function ButtonLink<P extends ButtonLinkProps>({
       ) : null}
     </a>
   );
-}
+});
+
+/** Anchor counterpart to Button for navigational actions. */
+export const ButtonLink = ButtonLinkInner as <P extends ButtonLinkProps>(
+  props: P & WithAccessibleName<P>,
+) => ReactNode;
 
 /** Style maps, exported for advanced composition and the dev Design Tuner. */
 export const buttonStyles = styles;

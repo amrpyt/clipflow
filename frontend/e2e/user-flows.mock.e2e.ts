@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockApplication } from "./isolatedHarness";
+import { mockApplication, selectBoardOption } from "./isolatedHarness";
 
 const videoUrl = "https://www.youtube.com/watch?v=MockClip123";
 
@@ -93,7 +93,7 @@ test("MOCKED hook editor: drag timing, preview only the selected YouTube interva
   expect(playerUrl.searchParams.get("end")).toBe("13");
   expect(backend.enqueueRequests).toHaveLength(0);
 
-  await page.getByTestId("hook-silence-mode").selectOption("auto");
+  await selectBoardOption(page, "hook-silence-mode", /تلقائي/);
   await page.getByTestId("row-from-0").fill("00:00");
   await page.getByTestId("row-to-0").fill("00:12.5");
   await page.getByTestId("start-bulk-btn").click();
@@ -240,7 +240,7 @@ test("MOCKED publish preparation: constructs a request for a fake account, never
   await page.getByTestId("row-mode-full-0").click();
   await page.getByTestId("row-title-0").fill("فيديو للتجربة فقط");
   await page.getByTestId("auto-publish-toggle").check();
-  await page.getByTestId("auto-publish-privacy").selectOption("private");
+  await selectBoardOption(page, "auto-publish-privacy", /خاص/);
   await page.getByPlaceholder("الوصف (اختياري)").fill("وصف وهمي");
   await page.getByPlaceholder("التاجز مفصولة بفواصل (اختياري)").fill("أول، ثاني, ثالث");
   await page.getByTestId("start-bulk-btn").click();
@@ -330,10 +330,10 @@ test("MOCKED v3 automation profile: create profile, apply in 1 click, enqueue st
   await page.getByTestId("new-profile-btn").click();
   await expect(page.getByTestId("automation-profile-drawer")).toBeVisible();
   await page.getByTestId("profile-name-input").fill("بروفايل يومي تلقائي");
-  await page.getByTestId("profile-channel-select").selectOption("acc-1");
-  await page.getByTestId("profile-silence-select").selectOption("fast");
+  await selectBoardOption(page, "profile-channel-select", /قناة الاستوديو/);
+  await selectBoardOption(page, "profile-silence-select", /سريع/);
   await page.getByTestId("profile-autopublish-checkbox").check();
-  await page.getByTestId("profile-schedule-mode-select").selectOption("dailySlot");
+  await selectBoardOption(page, "profile-schedule-mode-select", /مجدول يومياً/);
   await page.getByTestId("profile-daily-hour-input").fill("20:00");
   await page.getByTestId("profile-save-btn").click();
 
@@ -343,7 +343,7 @@ test("MOCKED v3 automation profile: create profile, apply in 1 click, enqueue st
 
   // Apply profile in 1 click from Studio strip
   await page.getByTestId(`profile-pill-${createdId}`).click();
-  await expect(page.getByTestId("silence-mode-select")).toHaveValue("fast");
+  await expect(page.getByTestId("silence-mode-select")).toHaveAttribute("data-value", "fast");
   await expect(page.getByTestId("auto-publish-toggle")).toBeChecked();
 
   // Enqueue a full clip -> stays in Studio and illuminates LiveProductionDock
@@ -452,5 +452,5 @@ test("MOCKED v3.1 BoardUI dark mode & command palette: switches theme cleanly wi
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog", { name: "لوحة الأوامر السريعة" })).toBeVisible();
   await page.getByRole("menuitem", { name: "الانتقال إلى الإنتاج والنشر" }).click();
-  await expect(page.getByText("مفيش فيديوهات قيد التجهيز دلوقتي")).toBeVisible();
+  await expect(page.getByText("لا توجد مقاطع قيد التجهيز حالياً")).toBeVisible();
 });

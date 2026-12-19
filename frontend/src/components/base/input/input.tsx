@@ -237,8 +237,15 @@ export function InputBase({
           <AriaInput
             ref={ref}
             {...inputProps}
-            // Align to the field's start even when email/URL values use LTR.
-            className={cx(inputStyles.input, direction === "rtl" ? "pr-1 text-right" : "pl-1 text-left", ctx.inputClassName, className)}
+            // Respect explicit input dir ("ltr" for URLs/paths/times) over global RTL locale.
+            className={cx(
+              inputStyles.input,
+              (inputProps.dir === "ltr" || inputProps.dir === "rtl" ? inputProps.dir : direction) === "rtl"
+                ? "pr-1 text-right"
+                : "pl-1 text-left",
+              ctx.inputClassName,
+              className,
+            )}
           />
         </div>
         {trailingAddon ?? (Trailing ? (

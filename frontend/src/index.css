@@ -63,11 +63,11 @@
   }
 }
 
-/* Keep the stage in view when both side panels cannot fit. */
-@media (width < 80rem) {
+/* Keep the stage in view when both side panels cannot fit (below 1060px). */
+@media (width < 66.25rem) {
   .studio-grid > aside {
     grid-row: 1;
-    max-height: 42vh;
+    max-height: 44vh;
     overflow: auto;
   }
   .studio-grid:not([data-panel="layers"]) > aside:first-child,

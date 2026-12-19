@@ -4,6 +4,7 @@ import {
   RiClipboardLine,
   RiCloseLine,
   RiDeleteBinLine,
+  RiEqualizer2Line,
   RiEqualizerLine,
   RiFileCopyLine,
   RiFileTextLine,
@@ -13,7 +14,6 @@ import {
   RiPaletteLine,
   RiPlayFill,
   RiScissorsLine,
-  RiEqualizer2Line,
   RiSparkling2Line,
   RiStarFill,
   RiYoutubeLine,
@@ -26,6 +26,7 @@ import {
   type AutoPublishDraft,
 } from "@/components/AutoPublishPanel";
 import { CookiesRecoveryCard } from "@/components/CookiesRecoveryCard";
+import { FormSelect } from "@/components/FormSelect";
 import { HookIntroPanel, createDefaultHookIntro } from "@/components/HookIntroPanel";
 import { parseYouTubeVideoId } from "@/components/hookPreview";
 import { Chip } from "@/components/base/badges/chip";
@@ -33,6 +34,10 @@ import { Button } from "@/components/base/buttons/button";
 import { Divider } from "@/components/base/divider/divider";
 import { Input } from "@/components/base/input/input";
 import { Notification } from "@/components/base/notification/notification";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/base/segmented-control/segmented-control";
 import { Spinner } from "@/components/base/spinner/spinner";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { MediaTimeline } from "@/editor/MediaTimeline";
@@ -115,9 +120,6 @@ interface ClipRow {
   fetchingTranscript?: boolean;
   timelineOpen?: boolean;
 }
-
-const SELECT_CLS =
-  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-primary outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring";
 
 function makeRow(url = "", defaultTemplateId = "", defaultAccountId = ""): ClipRow {
   return {
@@ -885,7 +887,7 @@ export const DiscoverPage: React.FC<Props> = ({
       }}
       onDrop={handleStudioDrop}
       className={cx(
-        "mx-auto max-w-4xl space-y-5 transition-all",
+        "mx-auto max-w-4xl space-y-5 transition-shadow",
         hasLiveDock ? "pb-24" : "pb-6",
         dragOverStudio && "rounded-3xl ring-2 ring-accent-500 ring-offset-4",
       )}
@@ -926,7 +928,7 @@ export const DiscoverPage: React.FC<Props> = ({
             بروفايل الأوتوميشن:
           </span>
           {profiles.length === 0 ? (
-            <span className="text-caption-1-regular text-text-tertiary">
+            <span className="text-caption-1-regular text-text-secondary">
               أنشئ بروفايلاً لحفظ القناة والقالب والسكتات والنشر التلقائي بضغطة واحدة
             </span>
           ) : (
@@ -1006,7 +1008,7 @@ export const DiscoverPage: React.FC<Props> = ({
       )}
 
       {/* Clip Cards List */}
-      <div className="space-y-3.5" data-testid="clip-rows-list">
+      <div className="space-y-4" data-testid="clip-rows-list">
         {rows.map((row, idx) => {
           const folded = rows.length > 1 && !!row.folded;
           const parsedFrom = parseTimeInput(row.fromText);
@@ -1020,11 +1022,11 @@ export const DiscoverPage: React.FC<Props> = ({
             <article
               key={row.id}
               data-testid={`clip-row-${idx}`}
-              className="space-y-4 rounded-2xl border border-border-button-default bg-background-primary-default p-5 shadow-xs"
+              className="space-y-4 rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-xs"
             >
               {/* Card Header */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <Chip variant="bold" color="purple" className="font-mono tabular-nums">
                     {idx + 1}
                   </Chip>
@@ -1035,43 +1037,29 @@ export const DiscoverPage: React.FC<Props> = ({
                     </span>
                   )}
 
-                  {/* Source Toggle: YouTube vs Local File */}
-                  <div
-                    className={
-                      folded
-                        ? "hidden"
-                        : "inline-flex rounded-lg bg-segmented-control-background p-0.5"
-                    }
-                  >
-                    <button
-                      type="button"
-                      data-testid={`row-source-yt-${idx}`}
-                      onClick={() => updateRow(row.id, { sourceKind: "youtube" })}
-                      className={cx(
-                        "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-caption-1-semibold transition-colors",
-                        row.sourceKind === "youtube"
-                          ? "bg-segmented-control-selected-background text-status-rose-text shadow-2xs"
-                          : "text-text-secondary hover:text-text-primary",
-                      )}
+                  {!folded && (
+                    <SegmentedControl
+                      aria-label={`مصدر المقطع ${idx + 1}`}
+                      selectedKeys={[row.sourceKind]}
+                      onSelectionChange={(keys) => {
+                        const next = [...(keys as Set<string>)][0] as "youtube" | "local" | undefined;
+                        if (next) updateRow(row.id, { sourceKind: next });
+                      }}
                     >
-                      <RiYoutubeLine className="size-3.5" aria-hidden />
-                      يوتيوب
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`row-source-local-${idx}`}
-                      onClick={() => updateRow(row.id, { sourceKind: "local" })}
-                      className={cx(
-                        "inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-caption-1-semibold transition-colors",
-                        row.sourceKind === "local"
-                          ? "bg-segmented-control-selected-background text-accent-600 shadow-2xs"
-                          : "text-text-secondary hover:text-text-primary",
-                      )}
-                    >
-                      <RiHardDrive2Line className="size-3.5" aria-hidden />
-                      ملف من الجهاز
-                    </button>
-                  </div>
+                      <SegmentedControlItem id="youtube" data-testid={`row-source-yt-${idx}`}>
+                        <span className="inline-flex items-center gap-1.5 text-caption-1-semibold">
+                          <RiYoutubeLine className="size-3.5 text-status-rose-text" aria-hidden />
+                          يوتيوب
+                        </span>
+                      </SegmentedControlItem>
+                      <SegmentedControlItem id="local" data-testid={`row-source-local-${idx}`}>
+                        <span className="inline-flex items-center gap-1.5 text-caption-1-semibold">
+                          <RiHardDrive2Line className="size-3.5 text-accent-600" aria-hidden />
+                          ملف من الجهاز
+                        </span>
+                      </SegmentedControlItem>
+                    </SegmentedControl>
+                  )}
 
                   {durSec !== null && row.mode === "range" && (
                     <Chip variant="caption" color="lime" dir="ltr" className="font-mono tabular-nums">
@@ -1204,7 +1192,7 @@ export const DiscoverPage: React.FC<Props> = ({
                         )}
                       </div>
                     ) : (
-                      <span className="text-caption-1-regular text-text-tertiary">
+                      <span className="text-caption-1-regular text-text-secondary">
                         يدعم MP4 وMKV وMOV وWebM مباشرة دون نسخ أو رفع.
                       </span>
                     )}
@@ -1213,44 +1201,42 @@ export const DiscoverPage: React.FC<Props> = ({
 
                 {/* Mode + From / To + Optional Title */}
                 <div className="grid gap-3 sm:grid-cols-12">
-                  <div className="sm:col-span-4">
-                    <span className="mb-1 block text-caption-1-semibold text-text-secondary">
-                      نوع القص
-                    </span>
-                    <div className="grid grid-cols-2 rounded-lg bg-segmented-control-background p-0.5">
-                      <button
-                        type="button"
+                  <div className="space-y-1 sm:col-span-4">
+                    <span className="block text-body-2-medium text-text-secondary">نوع القص</span>
+                    <SegmentedControl
+                      aria-label={`نوع القص للمقطع ${idx + 1}`}
+                      selectedKeys={[row.mode]}
+                      onSelectionChange={(keys) => {
+                        const next = [...(keys as Set<string>)][0] as "range" | "full" | undefined;
+                        if (next) updateRow(row.id, { mode: next });
+                      }}
+                      className="w-full"
+                    >
+                      <SegmentedControlItem
+                        id="range"
                         data-testid={`row-mode-range-${idx}`}
-                        onClick={() => updateRow(row.id, { mode: "range" })}
-                        className={cx(
-                          "inline-flex cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-caption-1-semibold transition-colors",
-                          row.mode === "range"
-                            ? "bg-segmented-control-selected-background text-text-primary shadow-2xs"
-                            : "text-text-secondary hover:text-text-primary",
-                        )}
+                        className="flex-1"
                       >
-                        <RiScissorsLine className="size-3.5" aria-hidden />
-                        جزء محدد
-                      </button>
-                      <button
-                        type="button"
+                        <span className="inline-flex items-center gap-1 text-caption-1-semibold">
+                          <RiScissorsLine className="size-3.5" aria-hidden />
+                          جزء محدد
+                        </span>
+                      </SegmentedControlItem>
+                      <SegmentedControlItem
+                        id="full"
                         data-testid={`row-mode-full-${idx}`}
-                        onClick={() => updateRow(row.id, { mode: "full" })}
-                        className={cx(
-                          "inline-flex cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-caption-1-semibold transition-colors",
-                          row.mode === "full"
-                            ? "bg-segmented-control-selected-background text-text-primary shadow-2xs"
-                            : "text-text-secondary hover:text-text-primary",
-                        )}
+                        className="flex-1"
                       >
-                        <RiFilmLine className="size-3.5" aria-hidden />
-                        الفيديو كامل
-                      </button>
-                    </div>
+                        <span className="inline-flex items-center gap-1 text-caption-1-semibold">
+                          <RiFilmLine className="size-3.5" aria-hidden />
+                          الفيديو كامل
+                        </span>
+                      </SegmentedControlItem>
+                    </SegmentedControl>
                   </div>
 
                   {row.mode === "range" && (
-                    <div className="grid grid-cols-2 gap-2 sm:col-span-4">
+                    <div className="grid grid-cols-2 gap-2.5 sm:col-span-4">
                       <Input
                         label="من (البداية)"
                         inputDir="ltr"
@@ -1281,63 +1267,55 @@ export const DiscoverPage: React.FC<Props> = ({
                       value={row.title}
                       onChange={(val) => updateRow(row.id, { title: val })}
                       onPaste={(e) => handleSmartPasteIntoRow(row, e)}
-                      placeholder="العنوان أو الصق سطراً (01:43:27 - 02:00:10 | العنوان)"
+                      placeholder="أدخل عنواناً أو الصق توقيتاً جاهزاً"
                     />
                   </div>
                 </div>
 
-                {/* Per-Video Template & Target Channel */}
-                <div className="grid gap-3 border-t border-separator-border pt-3 sm:grid-cols-2">
-                  <label className="space-y-1 text-caption-1-semibold text-text-secondary">
-                    <span>قالب هذا الفيديو</span>
-                    <select
-                      data-testid={`row-template-${idx}`}
-                      value={row.templateId}
-                      onChange={(e) =>
-                        updateRow(row.id, { templateId: e.target.value, templateSource: "manual" })
-                      }
-                      className={SELECT_CLS}
-                    >
-                      <option value="">بدون قالب (قص فقط)</option>
-                      {compositions.map((c) => (
-                        <option key={c.templateId} value={c.templateId}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                {/* Per-Video Template & Target Channel — BoardUI FormSelect */}
+                <div className="grid gap-3 border-t border-separator-border pt-3.5 sm:grid-cols-2">
+                  <FormSelect
+                    label="قالب هذا الفيديو"
+                    data-testid={`row-template-${idx}`}
+                    value={row.templateId}
+                    onChange={(val) =>
+                      updateRow(row.id, { templateId: val, templateSource: "manual" })
+                    }
+                    options={[
+                      { value: "", label: "بدون قالب (قص فقط)" },
+                      ...compositions.map((c) => ({ value: c.templateId, label: c.name })),
+                    ]}
+                  />
 
                   <div className="space-y-1">
-                    <span className="block text-caption-1-semibold text-text-secondary">
-                      قناة النشر (اختياري)
-                    </span>
                     {accounts.length > 0 ? (
-                      <select
-                        aria-label="قناة النشر"
+                      <FormSelect
+                        label="قناة النشر (اختياري)"
                         data-testid={`row-channel-${idx}`}
                         value={row.targetAccountId}
-                        onChange={(e) => handleSelectRowChannel(row, e.target.value)}
-                        className={SELECT_CLS}
-                      >
-                        <option value="">تحديد عند النشر</option>
-                        {accounts.map((acc) => (
-                          <option key={acc.id} value={acc.id}>
-                            {acc.channelTitle}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => handleSelectRowChannel(row, val)}
+                        options={[
+                          { value: "", label: "تحديد عند النشر" },
+                          ...accounts.map((acc) => ({ value: acc.id, label: acc.channelTitle })),
+                        ]}
+                      />
                     ) : (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="medium"
-                        leadingIcon={RiYoutubeLine}
-                        data-testid={`row-connect-channel-${idx}`}
-                        onClick={onConnectYoutube}
-                        className="w-full"
-                      >
-                        ربط قناة يوتيوب للنشر المباشر
-                      </Button>
+                      <>
+                        <span className="block text-body-2-medium text-text-secondary">
+                          قناة النشر (اختياري)
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="medium"
+                          leadingIcon={RiYoutubeLine}
+                          data-testid={`row-connect-channel-${idx}`}
+                          onClick={onConnectYoutube}
+                          className="w-full"
+                        >
+                          ربط قناة يوتيوب للنشر المباشر
+                        </Button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1425,11 +1403,9 @@ export const DiscoverPage: React.FC<Props> = ({
                     {(row.segments?.length ?? 0) > 0 ? (
                       <div className="space-y-2 rounded-xl border border-separator-border bg-background-primary-default p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <Chip variant="caption" color="lime" className="tabular-nums">
-                              تم جلب الترانسكريبت ({row.segments!.length} جملة)
-                            </Chip>
-                          </div>
+                          <Chip variant="caption" color="lime" className="tabular-nums">
+                            تم جلب الترانسكريبت ({row.segments!.length} جملة)
+                          </Chip>
                           <div className="flex items-center gap-1.5">
                             <Button
                               type="button"
@@ -1541,7 +1517,7 @@ export const DiscoverPage: React.FC<Props> = ({
                       </div>
                     )}
 
-                    {/* All-in-One Dynamic AI Prompt Studio (Long/Shorts + Hooks + SEO + DeepSeek/ChatGPT/Gemini) */}
+                    {/* All-in-One Dynamic AI Prompt Studio */}
                     <AiPromptStudio
                       videoTitle={row.meta.title}
                       segments={row.segments ?? []}
@@ -1655,13 +1631,14 @@ export const DiscoverPage: React.FC<Props> = ({
       {importOpen && (
         <div className="space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-4 shadow-xs">
           <Textarea
-            label="الصق سطراً واحداً أو بلوك كامل من DeepSeek / ChatGPT / Gemini (يشمل الهوكس والوصف تلقائياً)"
+            label="الصق سطراً واحداً أو بلوك كامل من DeepSeek / ChatGPT / Gemini"
             rows={4}
+            resize="none"
             dir="auto"
             value={importText}
             onChange={(val) => setImportText(val)}
             placeholder={
-              "مثال:\n=== CLIP 1 ===\nCLIP: 01:43:27 - 02:00:10 | عنوان المقطع\nHOOK: 01:45:10 - 01:45:16 | لحظة قوية"
+              "=== CLIP 1 ===\nCLIP: 01:43:27 - 02:00:10 | عنوان المقطع\nHOOK: 01:45:10 - 01:45:16 | لحظة قوية"
             }
           />
           <Divider />
@@ -1676,36 +1653,26 @@ export const DiscoverPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Bottom Action Bar */}
-      <section className="grid gap-3 rounded-2xl border border-border-button-default bg-background-primary-default p-5 shadow-xs sm:grid-cols-3">
-        <label className="space-y-1 text-caption-1-semibold text-text-secondary">
-          <span>الجودة</span>
-          <select
-            value={quality}
-            onChange={(e) => setQuality(e.target.value as QualityPreset)}
-            className={SELECT_CLS}
-          >
-            <option value="mp41080">عالية 1080p (موصى به)</option>
-            <option value="mp4720">متوسطة 720p (سريعة)</option>
-            <option value="mp4480">خفيفة 480p</option>
-          </select>
-        </label>
+      {/* Bottom Action Bar — BoardUI FormSelect + Primary CTA */}
+      <section className="grid gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-xs sm:grid-cols-3">
+        <FormSelect
+          label="الجودة"
+          value={quality}
+          onChange={(val) => setQuality(val as QualityPreset)}
+          options={[
+            { value: "mp41080", label: "عالية 1080p (موصى به)" },
+            { value: "mp4720", label: "متوسطة 720p (سريعة)" },
+            { value: "mp4480", label: "خفيفة 480p" },
+          ]}
+        />
 
-        <label className="space-y-1 text-caption-1-semibold text-text-secondary">
-          <span>قص السكتات</span>
-          <select
-            data-testid="silence-mode-select"
-            value={silenceModeId}
-            onChange={(e) => setSilenceModeId(e.target.value)}
-            className={SELECT_CLS}
-          >
-            {SILENCE_PRESET_OPTIONS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <FormSelect
+          label="قص السكتات"
+          data-testid="silence-mode-select"
+          value={silenceModeId}
+          onChange={setSilenceModeId}
+          options={SILENCE_PRESET_OPTIONS.map((m) => ({ value: m.id, label: m.label }))}
+        />
 
         <div className="flex items-end">
           <Button
@@ -1716,7 +1683,7 @@ export const DiscoverPage: React.FC<Props> = ({
             data-testid="start-bulk-btn"
             onClick={handleStartAll}
             disabled={enqueuing || filledCount === 0}
-            className="h-10 w-full"
+            className="h-9 w-full"
           >
             {enqueuing && <Spinner size="xs" className="text-current" />}
             ابدأ التحميل والتجهيز {filledCount > 0 ? `(${filledCount})` : ""}

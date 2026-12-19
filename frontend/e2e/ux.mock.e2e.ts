@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockApplication } from "./isolatedHarness";
+import { mockApplication, selectBoardOption } from "./isolatedHarness";
 
 const url = "https://www.youtube.com/watch?v=MockClip123";
 test("clip frame, range, final still and return", async ({ page }, info) => {
@@ -68,7 +68,7 @@ test("failed queue is retryable",async ({page})=>{
   await page.getByTestId("nav-production").click();
   failed=false;
   await page.getByRole("button",{name:"إعادة تحميل المهام"}).click({timeout:3000});
-  await expect(page.getByText("مفيش فيديوهات قيد التجهيز دلوقتي")).toBeVisible();
+  await expect(page.getByText("لا توجد مقاطع قيد التجهيز حالياً")).toBeVisible();
 });
 
 test("missed events resync without overwriting newer progress",async ({page})=>{
@@ -124,7 +124,7 @@ test("batch cards collapse without losing values and use selected template",asyn
   await page.getByTestId("row-url-0").fill(url);
   await page.getByTestId("row-from-0").fill("00:01");
   await page.getByTestId("row-to-0").fill("00:04");
-  await page.getByTestId("row-template-0").selectOption(backend.compositions[0].templateId);
+  await selectBoardOption(page, "row-template-0", /قالب التجربة/);
   await page.getByTestId("add-another-row-btn").click();
   await page.getByTestId("fold-0").click({timeout:2000});
   await expect(page.getByTestId("row-url-0")).toBeHidden();

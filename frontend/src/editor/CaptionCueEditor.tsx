@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FileUp, Plus, Trash2 } from "lucide-react";
-import type { CaptionCue } from "../types";
+import { RiAddLine, RiDeleteBinLine, RiFileUploadLine } from "@remixicon/react";
+import { Button } from "@/components/base/buttons/button";
+import { Input } from "@/components/base/input/input";
+import { Notification } from "@/components/base/notification/notification";
+import { Textarea } from "@/components/base/textarea/textarea";
+import type { CaptionCue } from "@/types";
 import {
   formatCaptionTime,
   captionTextWithinLimits,
@@ -42,7 +46,7 @@ const CueRow: React.FC<CueRowProps> = ({ cue, index, onUpdate, onRemove }) => {
     if (startUs == null || endUs == null || endUs <= startUs) {
       setStartText(formatCaptionTime(cue.startUs));
       setEndText(formatCaptionTime(cue.endUs));
-      setTimeError("راجع التوقيت: النهاية لازم تكون بعد البداية.");
+      setTimeError("راجع التوقيت: النهاية يجب أن تكون بعد البداية.");
       return;
     }
     setTimeError(null);
@@ -59,64 +63,81 @@ const CueRow: React.FC<CueRowProps> = ({ cue, index, onUpdate, onRemove }) => {
   }
 
   return (
-    <article className="rounded-xl border border-slate-200 bg-white p-2.5" data-testid={`caption-cue-${index}`}>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] font-bold text-slate-500">المقطع {index + 1}</span>
-        <button
+    <article
+      className="space-y-2 rounded-xl border border-border-button-default bg-background-primary-default p-2.5"
+      data-testid={`caption-cue-${index}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-caption-1-semibold text-text-secondary">المقطع {index + 1}</span>
+        <Button
           type="button"
+          variant="ghost"
+          size="xs"
+          iconOnly
           data-testid={`caption-cue-delete-${index}`}
           onClick={onRemove}
           aria-label={`حذف مقطع الترجمة ${index + 1}`}
-          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
+          leadingIcon={RiDeleteBinLine}
+          className="text-status-rose-text hover:bg-status-rose-background"
+        />
       </div>
       <div className="grid grid-cols-2 gap-2" dir="rtl">
-        <label className="flex min-w-0 flex-col gap-1 text-[10px] font-semibold text-slate-600">
-          البداية
-          <input
-            type="text"
-            dir="ltr"
-            data-testid={`caption-cue-start-${index}`}
-            value={startText}
-            aria-invalid={!!timeError}
-            onChange={(event) => { setStartText(event.target.value); setTimeError(null); }}
-            onBlur={() => commitTime("start")}
-            placeholder="00:00:00,000"
-            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-center font-mono text-[11px] text-slate-900 outline-none focus:border-indigo-500"
-          />
-        </label>
-        <label className="flex min-w-0 flex-col gap-1 text-[10px] font-semibold text-slate-600">
-          النهاية
-          <input
-            type="text"
-            dir="ltr"
-            data-testid={`caption-cue-end-${index}`}
-            value={endText}
-            aria-invalid={!!timeError}
-            onChange={(event) => { setEndText(event.target.value); setTimeError(null); }}
-            onBlur={() => commitTime("end")}
-            placeholder="00:00:02,000"
-            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-center font-mono text-[11px] text-slate-900 outline-none focus:border-indigo-500"
-          />
-        </label>
-      </div>
-      {timeError && <p role="alert" className="mt-1 text-[10px] text-rose-600">{timeError}</p>}
-      <label className="mt-2 flex flex-col gap-1 text-[10px] font-semibold text-slate-600">
-        نص الترجمة
-        <textarea
-          data-testid={`caption-cue-text-${index}`}
-          value={cue.text}
-          onChange={(event) => updateText(event.target.value)}
-          rows={2}
-          maxLength={4096}
-          placeholder="اكتب نص المقطع بنفسك..."
-          className="w-full resize-y rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500"
+        <Input
+          label="البداية"
+          size="small"
+          dir="ltr"
+          data-testid={`caption-cue-start-${index}`}
+          value={startText}
+          isInvalid={!!timeError}
+          onChange={(val) => {
+            setStartText(val);
+            setTimeError(null);
+          }}
+          onBlur={() => commitTime("start")}
+          placeholder="00:00:00,000"
+          inputClassName="text-center font-mono text-[11px] tabular-nums"
         />
-      </label>
-      {!cue.text.trim() && <p className="mt-1 text-[10px] text-amber-700">اكتب نص المقطع قبل حفظ القالب، أو احذف المقطع.</p>}
-      {textError && <p role="alert" className="mt-1 text-[10px] text-rose-600">{textError}</p>}
+        <Input
+          label="النهاية"
+          size="small"
+          dir="ltr"
+          data-testid={`caption-cue-end-${index}`}
+          value={endText}
+          isInvalid={!!timeError}
+          onChange={(val) => {
+            setEndText(val);
+            setTimeError(null);
+          }}
+          onBlur={() => commitTime("end")}
+          placeholder="00:00:02,000"
+          inputClassName="text-center font-mono text-[11px] tabular-nums"
+        />
+      </div>
+      {timeError && (
+        <p role="alert" className="text-[11px] text-status-rose-text">
+          {timeError}
+        </p>
+      )}
+      <Textarea
+        label="نص الترجمة"
+        data-testid={`caption-cue-text-${index}`}
+        value={cue.text}
+        onChange={updateText}
+        rows={2}
+        resize="none"
+        maxLength={4096}
+        placeholder="اكتب نص المقطع بنفسك..."
+      />
+      {!cue.text.trim() && (
+        <p className="text-[11px] text-status-yellow-text">
+          اكتب نص المقطع قبل حفظ القالب، أو احذف المقطع.
+        </p>
+      )}
+      {textError && (
+        <p role="alert" className="text-[11px] text-status-rose-text">
+          {textError}
+        </p>
+      )}
     </article>
   );
 };
@@ -126,7 +147,7 @@ export const CaptionCueEditor: React.FC<Props> = ({ cues, onChange }) => {
   const [error, setError] = useState<string | null>(null);
 
   function updateCue(index: number, patch: Partial<CaptionCue>) {
-    const next = cues.map((cue, i) => i === index ? { ...cue, ...patch } : cue);
+    const next = cues.map((cue, i) => (i === index ? { ...cue, ...patch } : cue));
     onChange(next);
   }
 
@@ -157,20 +178,27 @@ export const CaptionCueEditor: React.FC<Props> = ({ cues, onChange }) => {
   }
 
   return (
-    <section className="flex flex-col gap-2.5 border-t border-slate-200 pt-3" data-testid="caption-cue-editor">
+    <section
+      className="flex flex-col gap-2.5 border-t border-separator-border pt-3"
+      data-testid="caption-cue-editor"
+    >
       <div className="flex items-center justify-between gap-2">
         <div>
-          <p className="text-xs font-bold text-slate-800">مقاطع الترجمة بتوقيتها</p>
-          <p className="mt-0.5 text-[10px] text-slate-500">{cues.length.toLocaleString("en-US")} مقطع محفوظ في القالب</p>
+          <p className="text-caption-1-semibold text-text-primary">مقاطع الترجمة بتوقيتها</p>
+          <p className="mt-0.5 text-[11px] text-text-secondary tabular-nums">
+            {cues.length.toLocaleString("en-US")} مقطع محفوظ في القالب
+          </p>
         </div>
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="xs"
           data-testid="caption-add-cue"
+          leadingIcon={RiAddLine}
           onClick={addCue}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-2 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100"
         >
-          <Plus className="h-3.5 w-3.5" /> إضافة مقطع
-        </button>
+          إضافة مقطع
+        </Button>
       </div>
 
       <input
@@ -181,27 +209,40 @@ export const CaptionCueEditor: React.FC<Props> = ({ cues, onChange }) => {
         className="hidden"
         onChange={(event) => void importSrt(event.target.files?.[0])}
       />
-      <button
+      <Button
         type="button"
+        variant="secondary"
+        size="small"
         data-testid="caption-import-srt"
+        leadingIcon={RiFileUploadLine}
         onClick={() => fileRef.current?.click()}
-        className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/60 px-3 py-2.5 text-xs font-bold text-indigo-700 hover:bg-indigo-50"
+        className="w-full border-dashed"
       >
-        <FileUp className="h-4 w-4" /> استيراد ملف ترجمة (SRT)
-      </button>
-      <p className="rounded-lg bg-amber-50 px-2.5 py-2 text-[10px] leading-5 text-amber-900">
-        اكتب المقاطع بنفسك أو استورد ملف ترجمة جاهز. لا يتم إنشاء النص تلقائيًا أو تحويل الكلام إلى كتابة. التوقيت محسوب من بداية الفيديو الأصلي.
-      </p>
-      {error && <p role="alert" className="text-[11px] text-rose-600">{error}</p>}
-      {cues.length === 0 && (
-        <p className="rounded-lg bg-slate-50 px-2.5 py-2 text-[10px] leading-5 text-slate-600">
-          نص المعاينة بالأعلى للتنسيق فقط؛ لن يظهر في الفيديو النهائي ما لم تضف مقاطع بتوقيت ونص.
+        استيراد ملف ترجمة (SRT)
+      </Button>
+
+      <Notification
+        status="information"
+        dismissible={false}
+        title="ترجمة يدوية أو من ملف SRT"
+        description="اكتب المقاطع بنفسك أو استورد ملف ترجمة جاهز. لا يتم إنشاء النص تلقائيًا أو تحويل الكلام إلى كتابة. التوقيت محسوب من بداية الفيديو الأصلي."
+      />
+
+      {error && (
+        <p role="alert" className="text-caption-1-medium text-status-rose-text">
+          {error}
         </p>
       )}
+
       {cues.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-slate-200 px-3 py-4 text-center text-[11px] text-slate-500">
-          مفيش مقاطع ترجمة لسه. أضف مقطع أو استورد ملف SRT.
-        </p>
+        <div className="space-y-2">
+          <p className="rounded-xl bg-background-secondary-default px-3 py-2 text-[11px] leading-5 text-text-secondary">
+            نص المعاينة بالأعلى للتنسيق فقط؛ لن يظهر في الفيديو النهائي ما لم تضف مقاطع بتوقيت ونص.
+          </p>
+          <p className="rounded-xl border border-dashed border-border-button-default px-3 py-4 text-center text-caption-1-regular text-text-secondary">
+            لا توجد مقاطع ترجمة بعد. أضف مقطعاً أو استورد ملف SRT.
+          </p>
+        </div>
       ) : (
         <div className="flex max-h-[440px] flex-col gap-2 overflow-y-auto" data-testid="caption-cue-list">
           {cues.map((cue, index) => (

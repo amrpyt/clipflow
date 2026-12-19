@@ -3,116 +3,131 @@ import {
   RiCheckLine,
   RiExternalLinkLine,
   RiFileCopyLine,
-  RiLoader4Line,
   RiRobot2Line,
   RiSparkling2Line,
 } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
-import { cx } from "@/utils/cx";
+import { Spinner } from "@/components/base/spinner/spinner";
 
 interface Props {
-  /** Async factory returning the full prompt string to copy/send. */
-  getPrompt: () => Promise<string>;
+  getPrompt: () => Promise<string> | string;
   onNotify: (msg: string) => void;
   compact?: boolean;
   labelPrefix?: string;
-  className?: string;
 }
 
-type AiTarget = "deepseek" | "chatgpt" | "gemini" | "copy";
+type ProviderKey = "deepseek" | "chatgpt" | "gemini" | "copy";
+
+const PROVIDER_URLS: Record<Exclude<ProviderKey, "copy">, { name: string; url: string }> = {
+  deepseek: { name: "DeepSeek", url: "https://chat.deepseek.com/" },
+  chatgpt: { name: "ChatGPT", url: "https://chatgpt.com/" },
+  gemini: { name: "Gemini", url: "https://gemini.google.com/app" },
+};
 
 /**
- * One-click DeepSeek, ChatGPT & Gemini workflow launcher built with BoardUI Button.
- * Copies the structured prompt to clipboard and opens the selected assistant in the default browser.
+ * Unified 1-click AI launch controls (DeepSeek / ChatGPT / Gemini + Copy) using BoardUI Button.
  */
 export const AiLaunchButtons: React.FC<Props> = ({
   getPrompt,
   onNotify,
   compact = false,
-  labelPrefix = "",
-  className,
+  labelPrefix,
 }) => {
-  const [busy, setBusy] = useState<AiTarget | null>(null);
+  const [busy, setBusy] = useState<ProviderKey | null>(null);
   const [copied, setCopied] = useState(false);
 
-  async function launch(target: AiTarget) {
-    setBusy(target);
+  async function launch(provider: ProviderKey) {
+    setBusy(provider);
     try {
       const prompt = await getPrompt();
-      await navigator.clipboard.writeText(prompt);
-      if (target === "deepseek") {
-        window.open("https://chat.deepseek.com/", "_blank", "noopener,noreferrer");
-        onNotify("تم نسخ البرومبت وفتح DeepSeek. اضغط Ctrl+V للإرسال.");
-      } else if (target === "chatgpt") {
-        const url =
-          prompt.length <= 1800
-            ? `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`
-            : "https://chatgpt.com/";
-        window.open(url, "_blank", "noopener,noreferrer");
-        onNotify("تم نسخ البرومبت وفتح ChatGPT. اضغط Ctrl+V عند الحاجة.");
-      } else if (target === "gemini") {
-        window.open("https://gemini.google.com/app", "_blank", "noopener,noreferrer");
-        onNotify("تم نسخ البرومبت وفتح Gemini. اضغط Ctrl+V للإرسال.");
-      } else {
-        setCopied(true);
-        onNotify("تم نسخ البرومبت.");
-        window.setTimeout(() => setCopied(false), 2200);
+      if (!prompt || !prompt.trim()) {
+        onNotify("لا يوجد محتوى جاهز للنسخ حالياً.");
+        return;
       }
+      let clipboardOk = true;
+      try {
+        await navigator.clipboard.writeText(prompt);
+      } catch {
+        clipboardOk = false;
+      }
+
+      if (provider === "copy") {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+        onNotify(
+          clipboardOk
+            ? "تم نسخ البرومبت إلى الحافظة."
+            : "تعذر النسخ التلقائي. انسخ النص يدوياً بـ Ctrl+C.",
+        );
+        return;
+      }
+
+      const target = PROVIDER_URLS[provider];
+      window.open(target.url, "_blank", "noopener,noreferrer");
+      onNotify(
+        clipboardOk
+          ? `تم نسخ البرومبت وفتح ${target.name}. الصق بـ Ctrl+V وأرسل.`
+          : `تم فتح ${target.name}. انسخ البرومبت والصقه هناك.`,
+      );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "تعذر تجهيز البرومبت. حاول مرة أخرى.");
+      onNotify(err instanceof Error ? err.message : "تعذر تجهيز البرومبت.");
     } finally {
       setBusy(null);
     }
   }
 
   const size = compact ? "small" : "medium";
+  const prefix = labelPrefix ? `${labelPrefix} ` : "فتح في ";
 
   return (
-    <div className={cx("inline-flex flex-wrap items-center gap-2", className)}>
+    <div className="flex flex-wrap items-center gap-2">
       <Button
         type="button"
         variant="primary"
         size={size}
-        data-testid="open-deepseek-btn"
+        leadingIcon={busy === "deepseek" ? undefined : RiRobot2Line}
         disabled={busy !== null}
-        leadingIcon={busy === "deepseek" ? RiLoader4Line : RiRobot2Line}
         onClick={() => launch("deepseek")}
+        data-testid="open-deepseek-btn"
       >
-        {labelPrefix ? `${labelPrefix} DeepSeek` : "فتح في DeepSeek"}
+        {busy === "deepseek" && <Spinner size="xs" className="text-current" />}
+        {prefix}DeepSeek
       </Button>
 
       <Button
         type="button"
         variant="secondary"
         size={size}
-        data-testid="open-chatgpt-btn"
+        leadingIcon={busy === "chatgpt" ? undefined : RiExternalLinkLine}
         disabled={busy !== null}
-        leadingIcon={busy === "chatgpt" ? RiLoader4Line : RiExternalLinkLine}
         onClick={() => launch("chatgpt")}
+        data-testid="open-chatgpt-btn"
       >
-        {labelPrefix ? `${labelPrefix} ChatGPT` : "فتح في ChatGPT"}
+        {busy === "chatgpt" && <Spinner size="xs" />}
+        {prefix}ChatGPT
       </Button>
 
       <Button
         type="button"
         variant="secondary"
         size={size}
-        data-testid="open-gemini-btn"
+        leadingIcon={busy === "gemini" ? undefined : RiSparkling2Line}
         disabled={busy !== null}
-        leadingIcon={busy === "gemini" ? RiLoader4Line : RiSparkling2Line}
         onClick={() => launch("gemini")}
+        data-testid="open-gemini-btn"
       >
-        {labelPrefix ? `${labelPrefix} Gemini` : "فتح في Gemini"}
+        {busy === "gemini" && <Spinner size="xs" />}
+        {prefix}Gemini
       </Button>
 
       <Button
         type="button"
-        variant="ghost"
+        variant="secondary"
         size={size}
-        data-testid="copy-prompt-only-btn"
-        disabled={busy !== null}
         leadingIcon={copied ? RiCheckLine : RiFileCopyLine}
+        disabled={busy !== null}
         onClick={() => launch("copy")}
+        data-testid="copy-prompt-btn"
       >
         {copied ? "تم النسخ" : "نسخ البرومبت"}
       </Button>

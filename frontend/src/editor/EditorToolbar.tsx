@@ -1,21 +1,32 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import {
-  Camera,
-  Check,
-  ChevronDown,
-  Copy,
-  Download,
-  FolderOpen,
-  Loader2,
-  MoreHorizontal,
-  Plus,
-  Redo2,
-  Save,
-  Trash2,
-  Undo2,
-  Upload,
-} from "lucide-react";
-import type { CompositionDocument } from "../types";
+  RiAddLine,
+  RiArrowGoBackLine,
+  RiArrowGoForwardLine,
+  RiArrowRightLine,
+  RiCameraLine,
+  RiCheckLine,
+  RiDeleteBinLine,
+  RiDownload2Line,
+  RiFileCopyLine,
+  RiFolderOpenLine,
+  RiMore2Fill,
+  RiSave3Line,
+  RiUpload2Line,
+} from "@remixicon/react";
+import { Chip } from "@/components/base/badges/chip";
+import { Button } from "@/components/base/buttons/button";
+import {
+  Dropdown,
+  DropdownDivider,
+  DropdownGroup,
+  DropdownItem,
+  DropdownPopover,
+  DropdownTrigger,
+} from "@/components/base/dropdown/dropdown";
+import { SegmentedControl, SegmentedControlItem } from "@/components/base/segmented-control/segmented-control";
+import { Spinner } from "@/components/base/spinner/spinner";
+import type { CompositionDocument } from "@/types";
 
 export const ASPECT_PRESETS = [
   { id: "16:9", label: "16:9", title: "يوتيوب أفقي (1920×1080)", width: 1920, height: 1080 },
@@ -34,6 +45,7 @@ interface Props {
   hasSource: boolean;
   blockPreview: boolean;
   nameInputRef?: React.RefObject<HTMLInputElement>;
+  onBackToStudio?: () => void;
   onSelectComposition: (templateId: string) => void;
   onNewComposition: () => void;
   onDuplicateComposition: () => void;
@@ -61,6 +73,7 @@ export const EditorToolbar: React.FC<Props> = ({
   hasSource,
   blockPreview,
   nameInputRef,
+  onBackToStudio,
   onSelectComposition,
   onNewComposition,
   onDuplicateComposition,
@@ -79,108 +92,103 @@ export const EditorToolbar: React.FC<Props> = ({
   const importRef = useRef<HTMLInputElement | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const switcherRef = useRef<HTMLDivElement | null>(null);
-  const moreRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    function onDocClick(e: MouseEvent) {
-      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
-        setSwitcherOpen(false);
-      }
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, []);
+  const activeAspectId =
+    ASPECT_PRESETS.find((p) => p.width === doc.canvas.width && p.height === doc.canvas.height)?.id ??
+    "16:9";
 
   return (
     <div
       data-testid="studio-toolbar"
-      className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white px-4 py-2.5 shadow-sm"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-button-default bg-background-primary-default px-3.5 py-2.5 shadow-xs"
     >
-      {/* ZONE 1 (Leading / Right in RTL): Template Switcher + Editable Name + Status */}
+      {/* ZONE 1 (Start): Back + Template Switcher + Quick New + Name + Save Status */}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {/* Saved templates dropdown switcher */}
-        <div ref={switcherRef} className="relative">
-          <button
+        {onBackToStudio && (
+          <Button
             type="button"
-            data-testid="template-switcher-btn"
-            onClick={() => setSwitcherOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+            variant="ghost"
+            size="small"
+            data-testid="back-to-studio-btn"
+            leadingIcon={RiArrowRightLine}
+            onClick={onBackToStudio}
           >
-            <FolderOpen className="h-3.5 w-3.5 text-violet-600" />
+            الاستوديو
+          </Button>
+        )}
+
+        <Dropdown isOpen={switcherOpen} onOpenChange={setSwitcherOpen}>
+          <DropdownTrigger
+            data-testid="template-switcher-btn"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-button-default bg-background-secondary-default px-2.5 text-caption-1-semibold text-text-primary transition-colors hover:bg-background-primary-hover"
+          >
+            <RiFolderOpenLine className="size-4 text-accent-600" aria-hidden />
             <span>قوالبي ({compositions.length})</span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-          </button>
-
-          {switcherOpen && (
-            <div
-              data-testid="template-switcher-menu"
-              className="absolute start-0 top-full z-40 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+          </DropdownTrigger>
+          <DropdownPopover
+            aria-label="قائمة القوالب المحفوظة"
+            data-testid="template-switcher-menu"
+            placement="bottom start"
+            variant="compact"
+            className="w-64"
+          >
+            <DropdownItem
+              data-testid="new-template-btn"
+              onSelect={() => {
+                setSwitcherOpen(false);
+                onNewComposition();
+              }}
+              className="text-accent-600"
             >
-              <button
-                type="button"
-                data-testid="new-template-btn"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  onNewComposition();
-                }}
-                className="flex w-full items-center gap-2 rounded-xl bg-violet-50 px-3 py-2 text-xs font-bold text-violet-700 transition hover:bg-violet-100"
-              >
-                <Plus className="h-4 w-4" />
-                إنشاء قالب جديد
-              </button>
-
-              {compositions.length > 0 && (
-                <div className="mt-1.5 max-h-60 space-y-0.5 overflow-y-auto border-t border-slate-100 pt-1.5">
+              <RiAddLine className="size-4 shrink-0" aria-hidden />
+              <span>إنشاء قالب جديد</span>
+            </DropdownItem>
+            {compositions.length > 0 && (
+              <>
+                <DropdownDivider />
+                <DropdownGroup label="القوالب المحفوظة" className="max-h-60 overflow-y-auto">
                   {compositions.map((c) => {
                     const active = c.templateId === doc.templateId;
+                    const ratio =
+                      ASPECT_PRESETS.find((p) => p.width === c.canvas.width && p.height === c.canvas.height)
+                        ?.label ?? `${c.canvas.width}×${c.canvas.height}`;
                     return (
-                      <button
+                      <DropdownItem
                         key={c.templateId}
-                        type="button"
-                        onClick={() => {
+                        selected={active}
+                        onSelect={() => {
                           setSwitcherOpen(false);
                           onSelectComposition(c.templateId);
                         }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-start text-xs transition ${
-                          active
-                            ? "bg-slate-100 font-bold text-slate-900"
-                            : "font-medium text-slate-700 hover:bg-slate-50"
-                        }`}
                       >
-                        <span className="truncate">{c.name}</span>
+                        <span className="min-w-0 flex-1 truncate text-start">{c.name}</span>
                         <span className="flex shrink-0 items-center gap-1.5">
-                          <span dir="ltr" className="text-[10px] text-slate-400">
-                            {ASPECT_PRESETS.find((p) => p.width === c.canvas.width && p.height === c.canvas.height)?.label ??
-                              `${c.canvas.width}×${c.canvas.height}`}
+                          <span dir="ltr" className="font-mono text-caption-1-regular text-text-tertiary tabular-nums">
+                            {ratio}
                           </span>
-                          {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
+                          {active && <RiCheckLine className="size-4 text-accent-600" aria-hidden />}
                         </span>
-                      </button>
+                      </DropdownItem>
                     );
                   })}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+                </DropdownGroup>
+              </>
+            )}
+          </DropdownPopover>
+        </Dropdown>
 
-        {/* Direct quick "+ جديد" button */}
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="small"
           data-testid="quick-new-template-btn"
+          leadingIcon={RiAddLine}
           onClick={onNewComposition}
           title="إنشاء قالب جديد"
-          className="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50/70 px-2.5 py-2 text-xs font-semibold text-violet-700 transition hover:bg-violet-100"
         >
-          <Plus className="h-3.5 w-3.5" />
-          <span>جديد</span>
-        </button>
+          جديد
+        </Button>
 
-        {/* Editable template title */}
         <input
           ref={nameInputRef}
           type="text"
@@ -190,175 +198,160 @@ export const EditorToolbar: React.FC<Props> = ({
           onBlur={onCommitInteraction}
           onChange={(e) => onChangeName(e.target.value)}
           placeholder="اكتب اسم القالب..."
-          className="w-44 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-bold text-slate-900 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-100 sm:w-52"
+          className="h-8 w-40 rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-semibold text-text-primary outline-none transition-colors placeholder:text-text-tertiary focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring sm:w-48"
         />
 
-        {/* Compact status indicator */}
         {dirty ? (
-          <span
-            data-testid="unsaved-badge"
-            className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200/80"
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+          <Chip variant="bold" color="yellow" data-testid="unsaved-badge">
             غير محفوظ
-          </span>
+          </Chip>
         ) : (
           doc.templateId && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
-              <Check className="h-3 w-3" />
+            <Chip variant="caption" color="lime" className="gap-1">
+              <RiCheckLine className="size-3.5" aria-hidden />
               محفوظ
-            </span>
+            </Chip>
           )
         )}
       </div>
 
       {/* ZONE 2 (Center): Aspect Ratio + Undo/Redo */}
-      <div className="flex items-center gap-3">
-        <div
-          dir="ltr"
-          className="flex items-center rounded-xl border border-slate-200 bg-slate-100/80 p-0.5"
-        >
-          {ASPECT_PRESETS.map((p) => {
-            const active = doc.canvas.width === p.width && doc.canvas.height === p.height;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                data-testid={`aspect-${p.id}`}
-                title={p.title}
-                onClick={() => onSelectAspect(p.width, p.height)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                  active
-                    ? "bg-white text-violet-700 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {p.label}
-              </button>
-            );
-          })}
+      <div className="flex items-center gap-2.5">
+        <div dir="ltr">
+          <SegmentedControl
+            aria-label="نسبة أبعاد القالب"
+            selectedKeys={new Set([activeAspectId])}
+            onSelectionChange={(keys) => {
+              const first = [...keys][0];
+              const preset = ASPECT_PRESETS.find((p) => p.id === String(first));
+              if (preset) onSelectAspect(preset.width, preset.height);
+            }}
+          >
+            {ASPECT_PRESETS.map((p) => (
+              <SegmentedControlItem key={p.id} id={p.id} data-testid={`aspect-${p.id}`} aria-label={p.title}>
+                <span className="font-mono text-caption-1-semibold tabular-nums">{p.label}</span>
+              </SegmentedControlItem>
+            ))}
+          </SegmentedControl>
         </div>
 
         <div className="flex items-center gap-1">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="small"
+            iconOnly
             data-testid="undo-btn"
             disabled={!canUndo}
             onClick={onUndo}
+            aria-label="تراجع"
             title="تراجع (Ctrl+Z)"
-            className="rounded-xl border border-slate-200 bg-white p-2 text-slate-700 transition hover:bg-slate-50 disabled:opacity-35"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </button>
-          <button
+            leadingIcon={RiArrowGoBackLine}
+          />
+          <Button
             type="button"
+            variant="secondary"
+            size="small"
+            iconOnly
             data-testid="redo-btn"
             disabled={!canRedo}
             onClick={onRedo}
+            aria-label="إعادة"
             title="إعادة (Ctrl+Y)"
-            className="rounded-xl border border-slate-200 bg-white p-2 text-slate-700 transition hover:bg-slate-50 disabled:opacity-35"
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </button>
+            leadingIcon={RiArrowGoForwardLine}
+          />
         </div>
       </div>
 
-      {/* ZONE 3 (Trailing / Left in RTL): Preview + Primary Save + Overflow Menu */}
+      {/* ZONE 3 (End): Preview + Primary Save + Overflow Menu */}
       <div className="flex items-center gap-2">
-        <button
+        <Button
           type="button"
+          variant="secondary"
+          size="small"
           data-testid="authoritative-preview-btn"
           disabled={previewLoading || blockPreview}
           onClick={onAuthoritativePreview}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+          leadingIcon={previewLoading ? undefined : RiCameraLine}
         >
-          {previewLoading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-600" />
-          ) : (
-            <Camera className="h-3.5 w-3.5 text-violet-600" />
-          )}
+          {previewLoading && <Spinner size="xs" />}
           {hasSource ? "معاينة النتيجة النهائية" : "معاينة تجريبية"}
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="small"
           data-testid="save-template-btn"
           disabled={saving}
           onClick={onSave}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-violet-700 disabled:opacity-50"
+          leadingIcon={saving ? undefined : RiSave3Line}
         >
-          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+          {saving && <Spinner size="xs" />}
           حفظ القالب
-        </button>
+        </Button>
 
-        {/* Secondary Actions Overflow Menu (...) */}
-        <div ref={moreRef} className="relative">
-          <button
-            type="button"
+        <Dropdown isOpen={moreOpen} onOpenChange={setMoreOpen}>
+          <DropdownTrigger
             data-testid="toolbar-more-btn"
-            onClick={() => setMoreOpen((v) => !v)}
-            title="خيارات إضافية"
-            className="rounded-xl border border-slate-200 bg-white p-2 text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+            aria-label="خيارات إضافية للقالب"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-border-button-default bg-background-primary-default text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary"
           >
-            <MoreHorizontal className="h-4 w-4" />
-          </button>
-
-          {moreOpen && (
-            <div
-              data-testid="toolbar-more-menu"
-              className="absolute end-0 top-full z-40 mt-2 w-48 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl"
+            <RiMore2Fill className="size-4" aria-hidden />
+          </DropdownTrigger>
+          <DropdownPopover
+            aria-label="خيارات القالب"
+            data-testid="toolbar-more-menu"
+            placement="bottom end"
+            variant="compact"
+            className="w-48"
+          >
+            <DropdownItem
+              data-testid="duplicate-template-btn"
+              onSelect={() => {
+                setMoreOpen(false);
+                onDuplicateComposition();
+              }}
             >
-              <button
-                type="button"
-                data-testid="duplicate-template-btn"
-                onClick={() => {
-                  setMoreOpen(false);
-                  onDuplicateComposition();
-                }}
-                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Copy className="h-3.5 w-3.5 text-slate-500" />
-                تكرار القالب
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  onExportJson();
-                }}
-                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Download className="h-3.5 w-3.5 text-slate-500" />
-                تصدير JSON
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  importRef.current?.click();
-                }}
-                className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Upload className="h-3.5 w-3.5 text-slate-500" />
-                استيراد JSON
-              </button>
-              {doc.templateId && (
-                <button
-                  type="button"
+              <RiFileCopyLine className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
+              <span>تكرار القالب</span>
+            </DropdownItem>
+            <DropdownItem
+              onSelect={() => {
+                setMoreOpen(false);
+                onExportJson();
+              }}
+            >
+              <RiDownload2Line className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
+              <span>تصدير JSON</span>
+            </DropdownItem>
+            <DropdownItem
+              onSelect={() => {
+                setMoreOpen(false);
+                importRef.current?.click();
+              }}
+            >
+              <RiUpload2Line className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
+              <span>استيراد JSON</span>
+            </DropdownItem>
+            {doc.templateId && (
+              <>
+                <DropdownDivider />
+                <DropdownItem
                   data-testid="delete-template-btn"
-                  onClick={() => {
+                  onSelect={() => {
                     setMoreOpen(false);
                     onDeleteComposition();
                   }}
-                  className="mt-1 flex w-full items-center gap-2 rounded-xl border-t border-slate-100 px-3 py-2 pt-2.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                  className="text-status-rose-text hover:bg-status-rose-background"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  حذف القالب
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+                  <RiDeleteBinLine className="size-4 shrink-0" aria-hidden />
+                  <span>حذف القالب</span>
+                </DropdownItem>
+              </>
+            )}
+          </DropdownPopover>
+        </Dropdown>
 
         <input
           ref={importRef}

@@ -1,6 +1,11 @@
 import React, { useEffect, useReducer, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2 } from "lucide-react";
+import { RiCameraLine, RiEqualizerLine, RiStackLine } from "@remixicon/react";
 import { api } from "../api";
+import { FormSelect } from "@/components/FormSelect";
+import { Button } from "@/components/base/buttons/button";
+import { Input } from "@/components/base/input/input";
+import { Notification } from "@/components/base/notification/notification";
+import { Spinner } from "@/components/base/spinner/spinner";
 import { EditorCanvas } from "../editor/EditorCanvas";
 import { EditorToolbar } from "../editor/EditorToolbar";
 import { Inspector } from "../editor/Inspector";
@@ -34,6 +39,7 @@ interface Props {
   sourceId: string;
   compositions: CompositionDocument[];
   assets: MediaAsset[];
+  onBackToStudio?: () => void;
   onNotify: (msg: string) => void;
   onRefresh: () => void;
 }
@@ -45,6 +51,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
   sources,
   sourceId,
   assets,
+  onBackToStudio,
   onNotify,
   onRefresh,
 }) => {
@@ -407,36 +414,34 @@ export const TemplateStudioPage: React.FC<Props> = ({
   // Resolve the previous draft before any edit can overwrite its storage key.
   if (restorableDraft) {
     return (
-        <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
-          <span>توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟</span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                dispatch({ type: "LOAD_DOC", doc: restorableDraft, dirty: true });
-                setRestorableDraft(null);
-              }}
-              className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700"
-            >
-              استعادة
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                clearEditorDraft(state.doc.templateId || "new");
-                setRestorableDraft(null);
-              }}
-              className="rounded-lg border border-amber-300 px-3 py-1 font-semibold text-amber-800"
-            >
-              تجاهل
-            </button>
-          </div>
-        </div>
+      <Notification
+        status="information"
+        title="توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟"
+        dismissible={false}
+        actions={[
+          {
+            label: "استعادة",
+            variant: "primary",
+            onClick: () => {
+              dispatch({ type: "LOAD_DOC", doc: restorableDraft, dirty: true });
+              setRestorableDraft(null);
+            },
+          },
+          {
+            label: "تجاهل",
+            variant: "secondary",
+            onClick: () => {
+              clearEditorDraft(state.doc.templateId || "new");
+              setRestorableDraft(null);
+            },
+          },
+        ]}
+      />
     );
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <EditorToolbar
         compositions={compositions}
         doc={state.doc}
@@ -448,6 +453,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
         hasSource={!!sourceUrl}
         blockPreview={capturing || (!!sourceUrl && !validTime)}
         nameInputRef={nameInputRef}
+        onBackToStudio={onBackToStudio}
         onSelectComposition={(tid) => {
           if (savingRef.current) return;
           const found = compositions.find((c) => c.templateId === tid);
@@ -520,58 +526,122 @@ export const TemplateStudioPage: React.FC<Props> = ({
         onImportJson={handleImportJson}
       />
 
-      <section aria-label="مصدر المعاينة" className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-xs shadow-sm">
-        <label className="grid min-w-0 flex-1 gap-1.5 font-bold text-slate-700">مصدر المعاينة
-          <select className="min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2.5" value={picked}
-            onChange={e => {
+      <section
+        aria-label="مصدر المعاينة"
+        className="flex flex-wrap items-end gap-2.5 rounded-2xl border border-border-button-default bg-background-primary-default p-3 shadow-xs"
+      >
+        <div className="min-w-[180px] flex-1">
+          <FormSelect
+            label="مصدر المعاينة"
+            size="sm"
+            value={picked}
+            onChange={(val) => {
               resetFrame();
-              setPicked(e.target.value);
-              setTime(midpoint(sources.find(s => s.id === e.target.value)));
-            }}>
-            {sources.map(s => <option key={s.id} value={s.id}>{s.title} · {s.start} – {s.end ?? "النهاية"} ث</option>)}
-            <option value="">رابط يوتيوب آخر</option>
-          </select>
-        </label>
-        {!picked && <input aria-label="رابط فيديو المعاينة" dir="ltr" type="url" value={manualUrl}
-          placeholder="https://youtube.com/…" className="min-w-0 flex-1 rounded-lg border border-slate-200 p-2.5"
-          onChange={e => { resetFrame(); setManualUrl(e.target.value); }} />}
-        <label className="grid gap-1.5 font-bold text-slate-700">وقت اللقطة بالثواني
-          <input type="number" dir="ltr" step="any" min={selectedSource?.start ?? 0}
-            className="w-32 rounded-lg border border-slate-200 p-2.5 font-mono" value={time}
-            onChange={e => { resetFrame(); setTime(e.target.value); }} />
-        </label>
-        <button type="button" disabled={!validTime || !sourceUrl || capturing || previewLoading}
-          className="rounded-xl bg-violet-600 px-4 py-3 font-bold text-white hover:bg-violet-700 disabled:opacity-50"
-          onClick={() => requestStill(true)}>{capturing ? "جاري تحميل اللقطة…" : "معاينة لقطة من الفيديو"}</button>
-        <p role="status" className="w-full text-slate-600">{!validTime ? "اختار وقت داخل المقطع وقبل نهايته" :
-          !sourceUrl ? "المعاينة تجريبية · اللقطة الحقيقية متاحة لفيديوهات يوتيوب فقط" :
-          showAuthoritative ? "النتيجة النهائية للقالب عند التوقيت المختار" :
-          frame ? "لقطة حقيقية · عدّل الطبقات ثم عاين النتيجة النهائية للتأكد من القص" : "حمّل لقطة عشان تشوف الفيديو بدل الصورة التجريبية"}</p>
+              setPicked(val);
+              setTime(midpoint(sources.find((s) => s.id === val)));
+            }}
+            options={[
+              ...sources.map((s) => ({
+                value: s.id,
+                label: `${s.title} · ${s.start} – ${s.end ?? "النهاية"} ث`,
+              })),
+              { value: "", label: "رابط يوتيوب آخر" },
+            ]}
+          />
+        </div>
+        {!picked && (
+          <div className="min-w-[200px] flex-1">
+            <Input
+              aria-label="رابط فيديو المعاينة"
+              dir="ltr"
+              type="url"
+              size="small"
+              value={manualUrl}
+              placeholder="https://youtube.com/…"
+              onChange={(val) => {
+                resetFrame();
+                setManualUrl(val);
+              }}
+            />
+          </div>
+        )}
+        <div className="w-32 shrink-0">
+          <Input
+            label="وقت اللقطة بالثواني"
+            type="number"
+            dir="ltr"
+            size="small"
+            value={time}
+            onChange={(val) => {
+              resetFrame();
+              setTime(val);
+            }}
+            inputClassName="font-mono tabular-nums"
+          />
+        </div>
+        <Button
+          type="button"
+          variant="primary"
+          size="small"
+          disabled={!validTime || !sourceUrl || capturing || previewLoading}
+          leadingIcon={capturing ? undefined : RiCameraLine}
+          onClick={() => requestStill(true)}
+        >
+          {capturing && <Spinner size="xs" />}
+          {capturing ? "جاري تحميل اللقطة…" : "معاينة لقطة من الفيديو"}
+        </Button>
+        <p role="status" className="w-full text-caption-1-regular text-text-secondary">
+          {!validTime
+            ? "اختر وقتاً داخل المقطع وقبل نهايته"
+            : !sourceUrl
+              ? "المعاينة تجريبية · اللقطة الحقيقية متاحة لفيديوهات يوتيوب فقط"
+              : showAuthoritative
+                ? "النتيجة النهائية للقالب عند التوقيت المختار"
+                : frame
+                  ? "لقطة حقيقية · عدّل الطبقات ثم عاين النتيجة النهائية للتأكد من القص"
+                  : "حمّل لقطة لمعاينة الفيديو الحقيقي بدلاً من الصورة التجريبية"}
+        </p>
       </section>
       {error && (
-        <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          {error}
-        </div>
+        <Notification
+          status="error"
+          title={error}
+          dismissible
+          onDismiss={() => setError(null)}
+        />
       )}
       {info && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          {info}
-        </div>
+        <Notification
+          status="success"
+          title={info}
+          dismissible
+          onDismiss={() => setInfo(null)}
+        />
       )}
 
       {/* 3-pane studio layout: Layers | Interactive Stage | Inspector */}
-      <div className="flex gap-2 xl:hidden">
-        {(["layers", "properties"] as const).map(key => (
-          <button key={key} type="button" aria-expanded={panel === key}
-            onClick={() => setPanel(panel === key ? null : key)}
-            className="flex-1 rounded-xl border border-slate-200 bg-white p-2 text-sm font-bold aria-expanded:bg-violet-100">
-            {key === "layers" ? "الطبقات واللوجو" : "خصائص العنصر"}
-          </button>
-        ))}
+      <div className="flex gap-2 min-[1060px]:hidden">
+        {(["layers", "properties"] as const).map((key) => {
+          const isOpen = panel === key;
+          const Icon = key === "layers" ? RiStackLine : RiEqualizerLine;
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => setPanel(isOpen ? null : key)}
+              className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border-button-default bg-background-primary-default px-3 py-2 text-body-2-semibold text-text-primary transition-colors hover:bg-background-primary-hover aria-expanded:border-accent-500 aria-expanded:bg-accent-600 aria-expanded:text-white"
+            >
+              <Icon className="size-4" aria-hidden />
+              {key === "layers" ? "الطبقات واللوجو" : "خصائص العنصر"}
+            </button>
+          );
+        })}
       </div>
-      <div data-panel={panel} className="studio-grid grid grid-cols-1 items-start gap-3 xl:grid-cols-[220px_minmax(0,1fr)_280px]">
+      <div
+        data-panel={panel}
+        className="studio-grid grid grid-cols-1 items-start gap-3 min-[1060px]:grid-cols-[216px_minmax(0,1fr)_300px]"
+      >
         <LayerPanel
           layers={state.doc.layers}
           selectedLayerId={state.selectedLayerId}

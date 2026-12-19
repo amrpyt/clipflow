@@ -17,6 +17,7 @@ import {
   MENU_POPOVER_SURFACE,
   MENU_POPOVER_WIDTH,
 } from "@/components/base/dropdown/menu-styles";
+import { useDirection } from "@/components/foundations/direction/direction";
 import { cx } from "@/utils/cx";
 import { useDismissOnOutsidePress, useTriggerToggle } from "@/utils/use-dismiss-on-outside-press";
 
@@ -143,6 +144,7 @@ export interface DropdownPopoverProps
    * and dividers tightened to match.
    */
   variant?: DropdownVariant;
+  "data-testid"?: string;
   children: ReactNode;
 }
 
@@ -154,9 +156,11 @@ export function DropdownPopover({
   className,
   dialogClassName,
   variant = "comfortable",
+  "data-testid": dataTestId,
   children,
 }: DropdownPopoverProps) {
   const context = useContext(DropdownContext);
+  const direction = useDirection();
   return (
     <AriaPopover
       ref={context?.popoverRef as React.RefObject<HTMLElement> | undefined}
@@ -164,6 +168,7 @@ export function DropdownPopover({
       placement={placement}
       offset={offset}
       crossOffset={crossOffset}
+      data-testid={dataTestId}
       className={cx(
         MENU_POPOVER_WIDTH,
         MENU_POPOVER_SURFACE,
@@ -173,7 +178,7 @@ export function DropdownPopover({
     >
       {/* gap-1 keeps bare DropdownItems 4px apart, the same rhythm as the
           Select listbox; DropdownDivider's margins are sized to absorb it. */}
-      <AriaDialog aria-label={ariaLabel} className={cx("flex flex-col gap-1 outline-none", dialogClassName)}>
+      <AriaDialog dir={direction} aria-label={ariaLabel} className={cx("flex flex-col gap-1 outline-none", dialogClassName)}>
         <DropdownVariantContext.Provider value={variant}>{children}</DropdownVariantContext.Provider>
       </AriaDialog>
     </AriaPopover>
@@ -208,6 +213,7 @@ export interface DropdownItemProps {
   onSelect?: () => void;
   /** Row padding is p-2, or px-2 py-1.5 in a compact panel. */
   className?: string;
+  "data-testid"?: string;
   children: ReactNode;
 }
 
@@ -215,11 +221,12 @@ export interface DropdownItemProps {
  * A menu row. Content is free-form — icon + label, avatar + name, label +
  * trailing badge — laid out in a gap-2 flex row.
  */
-export function DropdownItem({ selected, onSelect, className, children }: DropdownItemProps) {
+export function DropdownItem({ selected, onSelect, className, "data-testid": dataTestId, children }: DropdownItemProps) {
   const compact = useContext(DropdownVariantContext) === "compact";
   return (
     <button
       type="button"
+      data-testid={dataTestId}
       aria-pressed={selected}
       onClick={onSelect}
       className={cx(

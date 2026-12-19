@@ -1,5 +1,16 @@
 import React, { useRef, useState } from "react";
-import { Crop, Move, Sliders, Subtitles, Upload, Volume2 } from "lucide-react";
+import {
+  RiClosedCaptioningLine,
+  RiCropLine,
+  RiDragMove2Line,
+  RiEqualizerLine,
+  RiUpload2Line,
+  RiVolumeUpLine,
+} from "@remixicon/react";
+import { FormSelect } from "@/components/FormSelect";
+import { Button } from "@/components/base/buttons/button";
+import { Input } from "@/components/base/input/input";
+import { Switch } from "@/components/base/switch/switch";
 import type {
   AudioPolicy,
   CanvasSpec,
@@ -8,7 +19,8 @@ import type {
   LayerSpec,
   MediaAsset,
   SilenceConfig,
-} from "../types";
+} from "@/types";
+import { cx } from "@/utils/cx";
 import { DEFAULT_CAPTION_STYLE } from "./captionCues";
 import { clamp, opacityToPct, pctToOpacity } from "./geometry";
 import { detectSilencePresetId, SILENCE_PRESET_CONFIGS, SILENCE_PRESET_OPTIONS } from "./silencePresets";
@@ -58,7 +70,7 @@ export const Inspector: React.FC<Props> = ({
   const bgVideoUploadRef = useRef<HTMLInputElement | null>(null);
   const bgAssets = assets.filter((a) => a.kind === "background");
   const bgVideoAssets = assets.filter((a) => a.kind === "video");
-  // Slider gestures and focused numeric/text edits should undo as one action.
+
   const rangeGesture = {
     onPointerDown: onBeginInteraction,
     onPointerUp: onCommitInteraction,
@@ -71,15 +83,15 @@ export const Inspector: React.FC<Props> = ({
   const activeSilenceId = detectSilencePresetId(doc.silence);
 
   return (
-    <aside className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
-      <div className="grid grid-cols-5 gap-1 rounded-xl bg-slate-100 p-1">
+    <aside className="flex flex-col gap-3 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-xs">
+      <div className="grid grid-cols-5 gap-1 rounded-xl border border-separator-border bg-background-secondary-default p-1">
         {(
           [
-            { id: "appearance", label: "المظهر", icon: Sliders },
-            { id: "transform", label: "الموضع", icon: Move },
-            { id: "crop", label: "القص", icon: Crop },
-            { id: "captions", label: "الترجمة", icon: Subtitles },
-            { id: "audio", label: "الصوت", icon: Volume2 },
+            { id: "appearance", label: "المظهر", icon: RiEqualizerLine },
+            { id: "transform", label: "الموضع", icon: RiDragMove2Line },
+            { id: "crop", label: "القص", icon: RiCropLine },
+            { id: "captions", label: "الترجمة", icon: RiClosedCaptioningLine },
+            { id: "audio", label: "الصوت", icon: RiVolumeUpLine },
           ] as const
         ).map((t) => {
           const Icon = t.icon;
@@ -90,22 +102,26 @@ export const Inspector: React.FC<Props> = ({
               type="button"
               data-testid={`inspector-tab-${t.id}`}
               onClick={() => setTab(t.id)}
-              className={`flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-semibold transition ${
-                active ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600 hover:text-slate-900"
-              }`}
+              className={cx(
+                "flex cursor-pointer flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-semibold transition-colors",
+                active
+                  ? "bg-background-primary-default text-accent-600 shadow-xs"
+                  : "text-text-secondary hover:text-text-primary",
+              )}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon className="size-3.5" aria-hidden />
               {t.label}
             </button>
           );
         })}
       </div>
+
       {tab === "appearance" && (
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-3.5">
           {selectedLayer ? (
-            <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-slate-800 whitespace-nowrap">
+            <div className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-caption-1-semibold text-text-primary whitespace-nowrap">
                   الشفافية
                 </label>
                 <div className="flex items-center gap-1" dir="ltr">
@@ -125,9 +141,9 @@ export const Inspector: React.FC<Props> = ({
                         onUpdateLayer(selectedLayer.id, { opacity: pctToOpacity(pct) });
                       }
                     }}
-                    className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-center text-xs font-bold text-slate-900 outline-none focus:border-indigo-500"
+                    className="h-7 w-16 rounded-lg border border-border-button-default bg-background-primary-default px-2 text-center font-mono text-caption-1-semibold text-text-primary tabular-nums outline-none focus:border-accent-500"
                   />
-                  <span className="text-xs font-semibold text-slate-500">%</span>
+                  <span className="text-caption-1-medium text-text-tertiary">%</span>
                 </div>
               </div>
 
@@ -145,41 +161,47 @@ export const Inspector: React.FC<Props> = ({
                     opacity: pctToOpacity(Number(e.target.value)),
                   })
                 }
-                className="w-full accent-indigo-600"
+                className="w-full accent-accent-600"
               />
 
               <div className="grid grid-cols-5 gap-1" dir="ltr">
-                {[0, 25, 50, 75, 100].map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    data-testid={`opacity-preset-${p}`}
-                    disabled={selectedLayer.locked}
-                    onClick={() =>
-                      onUpdateLayer(selectedLayer.id, { opacity: pctToOpacity(p) })
-                    }
-                    className={`rounded-lg border py-1 text-[11px] font-semibold transition ${
-                      opacityToPct(selectedLayer.opacity) === p
-                        ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    {p}%
-                  </button>
-                ))}
+                {[0, 25, 50, 75, 100].map((p) => {
+                  const active = opacityToPct(selectedLayer.opacity) === p;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      data-testid={`opacity-preset-${p}`}
+                      disabled={selectedLayer.locked}
+                      onClick={() =>
+                        onUpdateLayer(selectedLayer.id, { opacity: pctToOpacity(p) })
+                      }
+                      className={cx(
+                        "cursor-pointer rounded-lg border py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors disabled:opacity-50",
+                        active
+                          ? "border-accent-500 bg-accent-600 text-white"
+                          : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover hover:text-text-primary",
+                      )}
+                    >
+                      {p}%
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-dashed border-slate-200 p-3 text-center text-xs text-slate-500">
+            <div className="rounded-xl border border-dashed border-border-button-default bg-background-secondary-default p-3 text-center text-caption-1-regular text-text-secondary">
               اختر طبقة من القائمة أو الكانفس لتعديل شفافيتها.
             </div>
           )}
 
           {selectedLayer?.kind === "sourceVideo" && (
-            <div className="flex flex-col gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
+            <div className="flex flex-col gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default p-3">
+              <div className="flex items-center justify-between text-caption-1-semibold text-text-primary">
                 <span>استدارة الزوايا</span>
-                <span dir="ltr">{Math.round(selectedLayer.cornerRadius * 100)}%</span>
+                <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
+                  {Math.round(selectedLayer.cornerRadius * 100)}%
+                </span>
               </div>
               <input
                 type="range"
@@ -194,13 +216,14 @@ export const Inspector: React.FC<Props> = ({
                     cornerRadius: clamp(Number(e.target.value) / 100, 0, 0.5),
                   })
                 }
-                className="w-full accent-indigo-600"
+                className="w-full accent-accent-600"
               />
             </div>
           )}
-          <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-            <div className="text-xs font-bold text-slate-800">خلفية الفيديو</div>
-            <div className="grid grid-cols-2 gap-1">
+
+          <div className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default p-3">
+            <div className="text-caption-1-semibold text-text-primary">خلفية الفيديو</div>
+            <div className="grid grid-cols-2 gap-1.5">
               {(
                 [
                   { kind: "solid", label: "لون ثابت" },
@@ -208,41 +231,45 @@ export const Inspector: React.FC<Props> = ({
                   { kind: "image", label: "صورة" },
                   { kind: "video", label: "فيديو خلفية" },
                 ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.kind}
-                  type="button"
-                  onClick={() => {
-                    if (opt.kind === "solid") {
-                      onUpdateCanvas({ background: { kind: "solid", color: "#101018" } });
-                    } else if (opt.kind === "blurredSource") {
-                      onUpdateCanvas({ background: { kind: "blurredSource", sigma: 24 } });
-                    } else if (opt.kind === "image") {
-                      if (bgAssets[0]) {
-                        onUpdateCanvas({ background: { kind: "image", assetId: bgAssets[0].id } });
+              ).map((opt) => {
+                const active = doc.canvas.background.kind === opt.kind;
+                return (
+                  <button
+                    key={opt.kind}
+                    type="button"
+                    onClick={() => {
+                      if (opt.kind === "solid") {
+                        onUpdateCanvas({ background: { kind: "solid", color: "#101018" } });
+                      } else if (opt.kind === "blurredSource") {
+                        onUpdateCanvas({ background: { kind: "blurredSource", sigma: 24 } });
+                      } else if (opt.kind === "image") {
+                        if (bgAssets[0]) {
+                          onUpdateCanvas({ background: { kind: "image", assetId: bgAssets[0].id } });
+                        } else {
+                          bgUploadRef.current?.click();
+                        }
+                      } else if (bgVideoAssets[0]) {
+                        onUpdateCanvas({ background: { kind: "video", assetId: bgVideoAssets[0].id } });
                       } else {
-                        bgUploadRef.current?.click();
+                        bgVideoUploadRef.current?.click();
                       }
-                    } else if (bgVideoAssets[0]) {
-                      onUpdateCanvas({ background: { kind: "video", assetId: bgVideoAssets[0].id } });
-                    } else {
-                      bgVideoUploadRef.current?.click();
-                    }
-                  }}
-                  className={`rounded-lg border py-1.5 text-xs font-semibold ${
-                    doc.canvas.background.kind === opt.kind
-                      ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                      : "border-slate-200 bg-white text-slate-600"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+                    }}
+                    className={cx(
+                      "cursor-pointer rounded-lg border py-1.5 text-caption-1-semibold transition-colors",
+                      active
+                        ? "border-accent-500 bg-accent-600 text-white"
+                        : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover hover:text-text-primary",
+                    )}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
 
             {doc.canvas.background.kind === "solid" && (
               <div className="flex items-center justify-between pt-1">
-                <span className="text-xs text-slate-600">اللون</span>
+                <span className="text-caption-1-medium text-text-secondary">اللون</span>
                 <input
                   type="color"
                   {...textGesture}
@@ -250,16 +277,18 @@ export const Inspector: React.FC<Props> = ({
                   onChange={(e) =>
                     onUpdateCanvas({ background: { kind: "solid", color: e.target.value } })
                   }
-                  className="h-8 w-16 cursor-pointer rounded border border-slate-200"
+                  className="h-8 w-16 cursor-pointer rounded-lg border border-border-button-default bg-background-primary-default p-0.5"
                 />
               </div>
             )}
 
             {doc.canvas.background.kind === "blurredSource" && (
               <div className="flex flex-col gap-1 pt-1">
-                <div className="flex justify-between text-xs text-slate-600">
+                <div className="flex justify-between text-caption-1-medium text-text-secondary">
                   <span>درجة التمويه</span>
-                  <span dir="ltr">{Math.round(doc.canvas.background.sigma)}</span>
+                  <span dir="ltr" className="font-mono tabular-nums">
+                    {Math.round(doc.canvas.background.sigma)}
+                  </span>
                 </div>
                 <input
                   type="range"
@@ -272,48 +301,45 @@ export const Inspector: React.FC<Props> = ({
                       background: { kind: "blurredSource", sigma: Number(e.target.value) },
                     })
                   }
-                  className="w-full accent-indigo-600"
+                  className="w-full accent-accent-600"
                 />
               </div>
             )}
 
             {doc.canvas.background.kind === "video" && bgVideoAssets.length > 0 && (
-              <div className="flex flex-col gap-1 pt-1">
-                <span className="text-[11px] font-semibold text-slate-600">فيديو الخلفية المختار (يتكرر تلقائياً بدون صوت)</span>
-                <select
+              <div className="pt-1">
+                <FormSelect
+                  label="فيديو الخلفية المختار (يتكرر بدون صوت)"
+                  size="sm"
                   value={doc.canvas.background.assetId}
-                  onChange={(e) =>
-                    onUpdateCanvas({ background: { kind: "video", assetId: e.target.value } })
+                  onChange={(assetId) =>
+                    onUpdateCanvas({ background: { kind: "video", assetId } })
                   }
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                >
-                  {bgVideoAssets.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
+                  options={bgVideoAssets.map((a) => ({ value: a.id, label: a.name }))}
+                />
               </div>
             )}
 
             <div className="mt-1 grid grid-cols-2 gap-1.5">
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiUpload2Line}
                 onClick={() => bgUploadRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Upload className="h-3.5 w-3.5" />
                 رفع صورة
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
                 data-testid="upload-bg-video-btn"
+                leadingIcon={RiUpload2Line}
                 onClick={() => bgVideoUploadRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
               >
-                <Upload className="h-3.5 w-3.5" />
                 رفع فيديو خلفية
-              </button>
+              </Button>
             </div>
             <input
               ref={bgUploadRef}
@@ -340,137 +366,150 @@ export const Inspector: React.FC<Props> = ({
           </div>
         </div>
       )}
+
       {tab === "transform" && (
         <div className="flex flex-col gap-3">
           {selectedLayer ? (
             <>
               <div className="grid grid-cols-2 gap-2" dir="ltr">
-                <label className="flex flex-col gap-1 text-xs font-medium text-slate-700">
-                  X (%)
-                  <input
-                    type="number"
-                    {...textGesture}
-                    disabled={selectedLayer.locked}
-                    value={Math.round(selectedLayer.transform.x * 100)}
-                    onChange={(e) => {
-                      if (e.target.value.trim() === "") return;
-                      const v = Number(e.target.value);
-                      if (!Number.isFinite(v)) return;
-                      onUpdateLayer(selectedLayer.id, {
-                        transform: {
-                          ...selectedLayer.transform,
-                          x: clamp(v / 100, -0.5, 1.5),
-                        },
-                      });
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-medium text-slate-700">
-                  Y (%)
-                  <input
-                    type="number"
-                    {...textGesture}
-                    disabled={selectedLayer.locked}
-                    value={Math.round(selectedLayer.transform.y * 100)}
-                    onChange={(e) => {
-                      if (e.target.value.trim() === "") return;
-                      const v = Number(e.target.value);
-                      if (!Number.isFinite(v)) return;
-                      onUpdateLayer(selectedLayer.id, {
-                        transform: {
-                          ...selectedLayer.transform,
-                          y: clamp(v / 100, -0.5, 1.5),
-                        },
-                      });
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-medium text-slate-700">
-                  Width (%)
-                  <input
-                    type="number"
-                    {...textGesture}
-                    disabled={selectedLayer.locked}
-                    value={Math.round(selectedLayer.transform.width * 100)}
-                    onChange={(e) => {
-                      if (e.target.value.trim() === "") return;
-                      const raw = Number(e.target.value);
-                      if (!Number.isFinite(raw)) return;
-                      const w = clamp(raw / 100, 0.03, 1.6);
-                      const oldW = Math.max(0.01, selectedLayer.transform.width);
-                      onUpdateLayer(selectedLayer.id, {
-                        transform: {
-                          ...selectedLayer.transform,
-                          width: w,
-                          height:
-                            selectedLayer.transform.height != null
-                              ? clamp(selectedLayer.transform.height * (w / oldW), 0.03, 1.6)
-                              : null,
-                        },
-                      });
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
-                  />
-                </label>
-                <label className="flex flex-col gap-1 text-xs font-medium text-slate-700">
-                  Rotation (°)
-                  <input
-                    type="number"
-                    {...textGesture}
-                    disabled={selectedLayer.locked}
-                    value={Math.round(selectedLayer.transform.rotationDeg)}
-                    onChange={(e) => {
-                      if (e.target.value.trim() === "") return;
-                      const v = Number(e.target.value);
-                      if (!Number.isFinite(v)) return;
-                      onUpdateLayer(selectedLayer.id, {
-                        transform: {
-                          ...selectedLayer.transform,
-                          rotationDeg: clamp(v, -180, 180),
-                        },
-                      });
-                    }}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold"
-                  />
-                </label>
+                <Input
+                  label="X (%)"
+                  type="number"
+                  size="small"
+                  dir="ltr"
+                  isDisabled={selectedLayer.locked}
+                  onFocus={onBeginInteraction}
+                  onBlur={onCommitInteraction}
+                  value={String(Math.round(selectedLayer.transform.x * 100))}
+                  onChange={(val) => {
+                    if (val.trim() === "") return;
+                    const v = Number(val);
+                    if (!Number.isFinite(v)) return;
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: { ...selectedLayer.transform, x: clamp(v / 100, -0.5, 1.5) },
+                    });
+                  }}
+                  inputClassName="font-mono tabular-nums"
+                />
+                <Input
+                  label="Y (%)"
+                  type="number"
+                  size="small"
+                  dir="ltr"
+                  isDisabled={selectedLayer.locked}
+                  onFocus={onBeginInteraction}
+                  onBlur={onCommitInteraction}
+                  value={String(Math.round(selectedLayer.transform.y * 100))}
+                  onChange={(val) => {
+                    if (val.trim() === "") return;
+                    const v = Number(val);
+                    if (!Number.isFinite(v)) return;
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: { ...selectedLayer.transform, y: clamp(v / 100, -0.5, 1.5) },
+                    });
+                  }}
+                  inputClassName="font-mono tabular-nums"
+                />
+                <Input
+                  label="Width (%)"
+                  type="number"
+                  size="small"
+                  dir="ltr"
+                  isDisabled={selectedLayer.locked}
+                  onFocus={onBeginInteraction}
+                  onBlur={onCommitInteraction}
+                  value={String(Math.round(selectedLayer.transform.width * 100))}
+                  onChange={(val) => {
+                    if (val.trim() === "") return;
+                    const raw = Number(val);
+                    if (!Number.isFinite(raw)) return;
+                    const w = clamp(raw / 100, 0.03, 1.6);
+                    const oldW = Math.max(0.01, selectedLayer.transform.width);
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: {
+                        ...selectedLayer.transform,
+                        width: w,
+                        height:
+                          selectedLayer.transform.height != null
+                            ? clamp(selectedLayer.transform.height * (w / oldW), 0.03, 1.6)
+                            : null,
+                      },
+                    });
+                  }}
+                  inputClassName="font-mono tabular-nums"
+                />
+                <Input
+                  label="Rotation (°)"
+                  type="number"
+                  size="small"
+                  dir="ltr"
+                  isDisabled={selectedLayer.locked}
+                  onFocus={onBeginInteraction}
+                  onBlur={onCommitInteraction}
+                  value={String(Math.round(selectedLayer.transform.rotationDeg))}
+                  onChange={(val) => {
+                    if (val.trim() === "") return;
+                    const v = Number(val);
+                    if (!Number.isFinite(v)) return;
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: { ...selectedLayer.transform, rotationDeg: clamp(v, -180, 180) },
+                    });
+                  }}
+                  inputClassName="font-mono tabular-nums"
+                />
               </div>
 
               <div className="flex flex-wrap gap-1.5">
                 {QUICK_CORNERS.map((c) => (
-                  <button
+                  <Button
                     key={c.label}
                     type="button"
+                    variant="secondary"
+                    size="xs"
                     disabled={selectedLayer.locked}
                     onClick={() =>
                       onUpdateLayer(selectedLayer.id, {
-                        transform: { ...selectedLayer.transform, x: c.x, y: c.y, anchorX: 0.5, anchorY: 0.5 },
+                        transform: {
+                          ...selectedLayer.transform,
+                          x: c.x,
+                          y: c.y,
+                          anchorX: 0.5,
+                          anchorY: 0.5,
+                        },
                       })
                     }
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
                   >
                     {c.label}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </>
           ) : (
-            <div className="text-center text-xs text-slate-500">اختر طبقة لتعديل موضعها.</div>
+            <div className="rounded-xl border border-dashed border-border-button-default bg-background-secondary-default p-3 text-center text-caption-1-regular text-text-secondary">
+              اختر طبقة لتعديل موضعها.
+            </div>
           )}
         </div>
       )}
+
       {tab === "crop" && (
         <div className="flex flex-col gap-3">
           {selectedLayer?.kind === "sourceVideo" ? (
             (["left", "right", "top", "bottom"] as const).map((side) => {
-              const labels = { left: "قص يسار", right: "قص يمين", top: "قص أعلى", bottom: "قص أسفل" };
+              const labels = {
+                left: "قص يسار",
+                right: "قص يمين",
+                top: "قص أعلى",
+                bottom: "قص أسفل",
+              };
               const pct = Math.round(selectedLayer.crop[side] * 100);
               return (
                 <div key={side} className="flex flex-col gap-1">
-                  <div className="flex justify-between text-xs font-semibold text-slate-700">
+                  <div className="flex justify-between text-caption-1-semibold text-text-primary">
                     <span>{labels[side]}</span>
-                    <span dir="ltr">{pct}%</span>
+                    <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
+                      {pct}%
+                    </span>
                   </div>
                   <input
                     type="range"
@@ -486,64 +525,75 @@ export const Inspector: React.FC<Props> = ({
                         crop: { ...selectedLayer.crop, [side]: Number(e.target.value) / 100 },
                       })
                     }
-                    className="w-full accent-indigo-600"
+                    className="w-full accent-accent-600"
                   />
                 </div>
               );
             })
           ) : (
-            <div className="rounded-xl border border-dashed border-slate-200 p-3 text-center text-xs text-slate-500">
+            <div className="rounded-xl border border-dashed border-border-button-default bg-background-secondary-default p-3 text-center text-caption-1-regular text-text-secondary">
               القص متاح لطبقة «الفيديو الأساسي». اخترها من قائمة الطبقات.
             </div>
           )}
         </div>
       )}
+
       {tab === "audio" && (
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5">
-            <div className="text-xs font-bold text-slate-800">قص السكتات تلقائياً</div>
+            <div className="text-caption-1-semibold text-text-primary">قص السكتات تلقائياً</div>
             <div className="grid grid-cols-3 gap-1">
-              {SILENCE_PRESET_OPTIONS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => onUpdateSilence(SILENCE_PRESET_CONFIGS[p.id])}
-                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold ${
-                    activeSilenceId === p.id
-                      ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                      : "border-slate-200 bg-white text-slate-600"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
+              {SILENCE_PRESET_OPTIONS.map((p) => {
+                const active = activeSilenceId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onUpdateSilence(SILENCE_PRESET_CONFIGS[p.id])}
+                    className={cx(
+                      "cursor-pointer rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors",
+                      active
+                        ? "border-accent-500 bg-accent-600 text-white"
+                        : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover",
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800">
-            <span>توحيد مستوى الصوت (dynaudnorm)</span>
-            <input
-              type="checkbox"
-              checked={doc.audioPolicy.normalize}
-              onChange={(e) => onUpdateAudio({ normalize: e.target.checked })}
-              className="h-4 w-4 accent-indigo-600"
-            />
-          </label>
+          <div className="rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2.5">
+            <Switch
+              size="sm"
+              isSelected={doc.audioPolicy.normalize}
+              onChange={(checked) => onUpdateAudio({ normalize: checked })}
+              className="w-full justify-between"
+            >
+              <span className="text-caption-1-semibold text-text-primary">
+                توحيد مستوى الصوت (dynaudnorm)
+              </span>
+            </Switch>
+          </div>
 
-          <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800">
-            <span>كتم الصوت (Mute)</span>
-            <input
-              type="checkbox"
-              checked={doc.audioPolicy.mute}
-              onChange={(e) => onUpdateAudio({ mute: e.target.checked })}
-              className="h-4 w-4 accent-indigo-600"
-            />
-          </label>
+          <div className="rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2.5">
+            <Switch
+              size="sm"
+              isSelected={doc.audioPolicy.mute}
+              onChange={(checked) => onUpdateAudio({ mute: checked })}
+              className="w-full justify-between"
+            >
+              <span className="text-caption-1-semibold text-text-primary">كتم الصوت (Mute)</span>
+            </Switch>
+          </div>
 
           <div className="flex flex-col gap-1">
-            <div className="flex justify-between text-xs font-semibold text-slate-700">
+            <div className="flex justify-between text-caption-1-semibold text-text-primary">
               <span>تضخيم الصوت (Gain)</span>
-              <span dir="ltr">{doc.audioPolicy.gainDb > 0 ? `+${doc.audioPolicy.gainDb}` : doc.audioPolicy.gainDb} dB</span>
+              <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
+                {doc.audioPolicy.gainDb > 0 ? `+${doc.audioPolicy.gainDb}` : doc.audioPolicy.gainDb} dB
+              </span>
             </div>
             <input
               type="range"
@@ -553,43 +603,47 @@ export const Inspector: React.FC<Props> = ({
               step={1}
               value={doc.audioPolicy.gainDb}
               onChange={(e) => onUpdateAudio({ gainDb: Number(e.target.value) })}
-              className="w-full accent-indigo-600"
+              className="w-full accent-accent-600"
             />
           </div>
         </div>
       )}
+
       {tab === "captions" && (() => {
         const cap: CaptionStyle = doc.captions ?? { ...DEFAULT_CAPTION_STYLE, cues: [] };
         return (
           <div className="flex flex-col gap-3">
-            <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800">
-              <span>حرق الترجمة داخل الفيديو</span>
-              <input
-                type="checkbox"
+            <div className="rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2.5">
+              <Switch
+                size="sm"
                 data-testid="captions-enabled-toggle"
-                checked={cap.enabled}
-                onChange={(e) => onUpdateCaptions({ enabled: e.target.checked })}
-                className="h-4 w-4 accent-indigo-600"
-              />
-            </label>
+                isSelected={cap.enabled}
+                onChange={(checked) => onUpdateCaptions({ enabled: checked })}
+                className="w-full justify-between"
+              >
+                <span className="text-caption-1-semibold text-text-primary">
+                  حرق الترجمة داخل الفيديو
+                </span>
+              </Switch>
+            </div>
 
-            <label className="flex flex-col gap-1 text-xs font-semibold text-slate-700">
-              <span>نص تجريبي لمعاينة الشكل فقط</span>
-              <input
-                type="text"
-                {...textGesture}
-                data-testid="caption-sample-input"
-                value={cap.sampleText}
-                onChange={(e) => onUpdateCaptions({ sampleText: e.target.value })}
-                placeholder="مثال لشكل الخط والخلفية..."
-                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 outline-none focus:border-indigo-500"
-              />
-            </label>
+            <Input
+              label="نص تجريبي لمعاينة الشكل فقط"
+              size="small"
+              data-testid="caption-sample-input"
+              onFocus={onBeginInteraction}
+              onBlur={onCommitInteraction}
+              value={cap.sampleText}
+              onChange={(val) => onUpdateCaptions({ sampleText: val })}
+              placeholder="مثال لشكل الخط والخلفية..."
+            />
 
             <div className="flex flex-col gap-1">
-              <div className="flex justify-between text-xs font-semibold text-slate-700">
+              <div className="flex justify-between text-caption-1-semibold text-text-primary">
                 <span>حجم الخط</span>
-                <span dir="ltr">{cap.fontSize}px</span>
+                <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
+                  {cap.fontSize}px
+                </span>
               </div>
               <input
                 type="range"
@@ -599,14 +653,16 @@ export const Inspector: React.FC<Props> = ({
                 step={2}
                 value={cap.fontSize}
                 onChange={(e) => onUpdateCaptions({ fontSize: Number(e.target.value) })}
-                className="w-full accent-indigo-600"
+                className="w-full accent-accent-600"
               />
             </div>
 
             <div className="flex flex-col gap-1">
-              <div className="flex justify-between text-xs font-semibold text-slate-700">
+              <div className="flex justify-between text-caption-1-semibold text-text-primary">
                 <span>الموضع الرأسي</span>
-                <span dir="ltr">{Math.round(cap.positionY * 100)}%</span>
+                <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
+                  {Math.round(cap.positionY * 100)}%
+                </span>
               </div>
               <input
                 type="range"
@@ -616,14 +672,16 @@ export const Inspector: React.FC<Props> = ({
                 step={1}
                 value={Math.round(cap.positionY * 100)}
                 onChange={(e) => onUpdateCaptions({ positionY: Number(e.target.value) / 100 })}
-                className="w-full accent-indigo-600"
+                className="w-full accent-accent-600"
               />
             </div>
 
             <div className="flex flex-col gap-1">
-              <div className="flex justify-between text-xs font-semibold text-slate-700">
+              <div className="flex justify-between text-caption-1-semibold text-text-primary">
                 <span>شفافية خلفية الترجمة</span>
-                <span dir="ltr">{opacityToPct(cap.bgOpacity)}%</span>
+                <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
+                  {opacityToPct(cap.bgOpacity)}%
+                </span>
               </div>
               <input
                 type="range"
@@ -633,29 +691,29 @@ export const Inspector: React.FC<Props> = ({
                 step={5}
                 value={opacityToPct(cap.bgOpacity)}
                 onChange={(e) => onUpdateCaptions({ bgOpacity: pctToOpacity(Number(e.target.value)) })}
-                className="w-full accent-indigo-600"
+                className="w-full accent-accent-600"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+              <label className="flex items-center justify-between rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-1.5 text-caption-1-semibold text-text-primary">
                 <span>لون النص</span>
                 <input
                   type="color"
                   {...textGesture}
                   value={cap.textColor}
                   onChange={(e) => onUpdateCaptions({ textColor: e.target.value })}
-                  className="h-6 w-8 cursor-pointer rounded border border-slate-200"
+                  className="h-6 w-8 cursor-pointer rounded border border-border-button-default bg-background-primary-default"
                 />
               </label>
-              <label className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+              <label className="flex items-center justify-between rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-1.5 text-caption-1-semibold text-text-primary">
                 <span>لون الخلفية</span>
                 <input
                   type="color"
                   {...textGesture}
                   value={cap.bgColor}
                   onChange={(e) => onUpdateCaptions({ bgColor: e.target.value })}
-                  className="h-6 w-8 cursor-pointer rounded border border-slate-200"
+                  className="h-6 w-8 cursor-pointer rounded border border-border-button-default bg-background-primary-default"
                 />
               </label>
             </div>

@@ -245,6 +245,7 @@ export const AiPromptStudio: React.FC<Props> = ({
         <Textarea
           label="2. الصق رد الذكاء الاصطناعي هنا للتحويل الفوري إلى بطاقات جاهزة"
           rows={3}
+          resize="none"
           placeholder={"=== CLIP 1 ===\nCLIP: 01:10:00 - 01:25:00 | عنوان المقطع\nHOOK: 01:12:10 - 01:12:16 | أقوى لحظة"}
           value={aiReply}
           onChange={(val) => setAiReply(val)}

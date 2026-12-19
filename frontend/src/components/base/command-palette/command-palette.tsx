@@ -254,7 +254,7 @@ export function CommandPalette({
     >
       <div
         aria-hidden
-        className="absolute inset-0 bg-black/20 transition-opacity duration-150 ease-out group-data-[entering]/palette:opacity-0 group-data-[exiting]/palette:opacity-0"
+        className="absolute inset-0 bg-black/35 backdrop-blur-[2px] transition-opacity duration-150 ease-out group-data-[entering]/palette:opacity-0 group-data-[exiting]/palette:opacity-0"
       />
       <AriaModal
         className={cx(

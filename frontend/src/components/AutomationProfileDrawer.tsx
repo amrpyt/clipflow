@@ -7,10 +7,12 @@ import {
   RiSparkling2Line,
   RiStarFill,
 } from "@remixicon/react";
+import { SILENCE_PRESET_CONFIGS } from "@/editor/silencePresets";
 import { api } from "@/api";
-import { createDefaultHookIntro } from "@/components/HookIntroPanel";
+import { FormSelect } from "@/components/FormSelect";
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
+import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Divider } from "@/components/base/divider/divider";
 import {
   Drawer,
@@ -21,6 +23,7 @@ import {
 import { Input } from "@/components/base/input/input";
 import { Notification } from "@/components/base/notification/notification";
 import { Switch } from "@/components/base/switch/switch";
+import { SwitchCard } from "@/components/base/switch/switch-card";
 import { Textarea } from "@/components/base/textarea/textarea";
 import { SILENCE_PRESET_OPTIONS } from "@/editor/silencePresets";
 import { parsePublishTags } from "@/pages/discoverModel";
@@ -43,7 +46,7 @@ interface Props {
   accounts: PublicYoutubeAccount[];
   initialEditId?: string | null;
   onClose: () => void;
-  onProfilesChanged: (profiles: AutomationProfile[]) => void;
+  onProfilesChanged: (next: AutomationProfile[]) => void;
   onApplyProfile: (profile: AutomationProfile) => void;
   onNotify: (msg: string, tone?: "success" | "error") => void;
 }
@@ -61,7 +64,15 @@ function makeBlankProfile(
     templateId: compositions[0]?.templateId ?? null,
     quality: "mp41080",
     silencePreset: "auto",
-    hookIntro: createDefaultHookIntro(),
+    hookIntro: {
+      enabled: false,
+      badgeText: "تشاهدون في هذه الحلقة",
+      badgePosition: "topRight",
+      visualFilter: "cinematicContrast",
+      transition: "whiteFlash",
+      moments: [],
+      silence: { ...SILENCE_PRESET_CONFIGS.off },
+    },
     autoPublish: {
       enabled: false,
       privacyStatus: "unlisted",
@@ -75,15 +86,12 @@ function makeBlankProfile(
   };
 }
 
-const SELECT_CLS =
-  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-primary outline-none transition-colors hover:border-border-button-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring";
-
 export const AutomationProfileDrawer: React.FC<Props> = ({
   open,
   profiles,
   compositions,
   accounts,
-  initialEditId,
+  initialEditId = null,
   onClose,
   onProfilesChanged,
   onApplyProfile,
@@ -96,12 +104,17 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
   const wasOpenRef = useRef(false);
-  const lastEditIdRef = useRef<string | null | undefined>(undefined);
+  const lastEditIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const justOpened = open && !wasOpenRef.current;
-    const editTargetChanged = open && initialEditId !== lastEditIdRef.current;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    const editTargetChanged = lastEditIdRef.current !== initialEditId;
     wasOpenRef.current = open;
     lastEditIdRef.current = initialEditId;
     if (!justOpened && !editTargetChanged) return;
@@ -241,14 +254,14 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                       className={cx(
                         "flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 transition-colors",
                         selected
-                          ? "border-accent-500 bg-accent-50"
+                          ? "border-accent-500 bg-background-secondary-default"
                           : "border-border-button-default bg-background-primary-default hover:bg-background-secondary-default",
                       )}
                     >
                       <button
                         type="button"
                         onClick={() => startEdit(p)}
-                        className="min-w-0 flex-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                        className="min-w-0 flex-1 cursor-pointer text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                       >
                         <div className="flex items-center gap-1.5">
                           {p.isDefault && (
@@ -297,25 +310,23 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
 
           <Divider />
 
-          {/* Editor Form */}
+          {/* Editor Form — 100% BoardUI primitives */}
           <form id="automation-profile-form" onSubmit={handleSave} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-body-medium text-text-primary">
                 {draft.id ? `تعديل «${draft.name || "البروفايل"}»` : "إنشاء بروفايل جديد"}
               </h3>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-caption-1-semibold text-text-secondary">
-                <input
-                  type="checkbox"
-                  data-testid="profile-default-checkbox"
-                  checked={draft.isDefault}
-                  onChange={(e) => setDraft((d) => ({ ...d, isDefault: e.target.checked }))}
-                  className="size-4 accent-accent-600"
-                />
+              <Checkbox
+                size="sm"
+                data-testid="profile-default-checkbox"
+                isSelected={draft.isDefault}
+                onChange={(isDefault) => setDraft((d) => ({ ...d, isDefault }))}
+              >
                 تعيين كبروفايل افتراضي
-              </label>
+              </Checkbox>
             </div>
 
-            {formError && <Notification status="error" title={formError} />}
+            {formError && <Notification status="error" title={formError} dismissible={false} />}
 
             <Input
               label="اسم البروفايل"
@@ -326,99 +337,73 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
             />
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="block text-caption-1-semibold text-text-secondary">قناة النشر</label>
-                <select
-                  data-testid="profile-channel-select"
-                  value={draft.accountId ?? ""}
-                  onChange={(e) => setDraft((d) => ({ ...d, accountId: e.target.value || null }))}
-                  className={SELECT_CLS}
-                >
-                  <option value="">بدون تحديد مسبق</option>
-                  {accounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.channelTitle}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <FormSelect
+                label="قناة النشر"
+                data-testid="profile-channel-select"
+                value={draft.accountId ?? ""}
+                onChange={(val) => setDraft((d) => ({ ...d, accountId: val || null }))}
+                options={[
+                  { value: "", label: "بدون تحديد مسبق" },
+                  ...accounts.map((acc) => ({ value: acc.id, label: acc.channelTitle })),
+                ]}
+              />
 
-              <div className="space-y-1.5">
-                <label className="block text-caption-1-semibold text-text-secondary">قالب الفيديو</label>
-                <select
-                  data-testid="profile-template-select"
-                  value={draft.templateId ?? ""}
-                  onChange={(e) => setDraft((d) => ({ ...d, templateId: e.target.value || null }))}
-                  className={SELECT_CLS}
-                >
-                  <option value="">بدون قالب (قص نظيف فقط)</option>
-                  {compositions.map((c) => (
-                    <option key={c.templateId} value={c.templateId}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <FormSelect
+                label="قالب الفيديو"
+                data-testid="profile-template-select"
+                value={draft.templateId ?? ""}
+                onChange={(val) => setDraft((d) => ({ ...d, templateId: val || null }))}
+                options={[
+                  { value: "", label: "بدون قالب (قص نظيف فقط)" },
+                  ...compositions.map((c) => ({ value: c.templateId, label: c.name })),
+                ]}
+              />
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label className="block text-caption-1-semibold text-text-secondary">الجودة</label>
-                <select
-                  data-testid="profile-quality-select"
-                  value={draft.quality}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, quality: e.target.value as QualityPreset }))
-                  }
-                  className={SELECT_CLS}
-                >
-                  <option value="mp41080">عالية 1080p</option>
-                  <option value="mp4720">متوسطة 720p</option>
-                  <option value="mp4480">خفيفة 480p</option>
-                </select>
-              </div>
+              <FormSelect
+                label="الجودة"
+                data-testid="profile-quality-select"
+                value={draft.quality}
+                onChange={(val) => setDraft((d) => ({ ...d, quality: val as QualityPreset }))}
+                options={[
+                  { value: "mp41080", label: "عالية 1080p" },
+                  { value: "mp4720", label: "متوسطة 720p" },
+                  { value: "mp4480", label: "خفيفة 480p" },
+                ]}
+              />
 
-              <div className="space-y-1.5">
-                <label className="block text-caption-1-semibold text-text-secondary">قص السكتات</label>
-                <select
-                  data-testid="profile-silence-select"
-                  value={draft.silencePreset}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      silencePreset: e.target.value as SilencePresetKind,
-                    }))
-                  }
-                  className={SELECT_CLS}
-                >
-                  {SILENCE_PRESET_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <FormSelect
+                label="قص السكتات"
+                data-testid="profile-silence-select"
+                value={draft.silencePreset}
+                onChange={(val) =>
+                  setDraft((d) => ({ ...d, silencePreset: val as SilencePresetKind }))
+                }
+                options={SILENCE_PRESET_OPTIONS.map((opt) => ({
+                  value: opt.id,
+                  label: opt.label,
+                }))}
+              />
             </div>
 
-            {/* Hook Intro defaults */}
-            <div className="space-y-3 rounded-2xl border border-border-button-default bg-background-secondary-default p-3.5">
-              <Switch
+            {/* Hook Intro defaults — BoardUI SwitchCard */}
+            <div className="space-y-3">
+              <SwitchCard
+                icon={RiSparkling2Line}
                 size="sm"
+                title="تفعيل انترو الهوك افتراضياً"
+                description="يضيف شارة وحركة انتقال لأقوى لقطات المقطع."
                 isSelected={draft.hookIntro.enabled}
                 onChange={(enabled) =>
                   setDraft((d) => ({ ...d, hookIntro: { ...d.hookIntro, enabled } }))
                 }
-              >
-                <span className="inline-flex items-center gap-1.5 text-body-2-semibold text-text-primary">
-                  <RiSparkling2Line className="size-4 text-accent-600" aria-hidden />
-                  تفعيل انترو الهوك افتراضياً
-                </span>
-              </Switch>
+              />
 
               {draft.hookIntro.enabled && (
-                <div className="grid gap-2.5 sm:grid-cols-2">
+                <div className="grid gap-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5 sm:grid-cols-2">
                   <Input
-                    aria-label="نص شارة الهوك"
+                    label="نص شارة الهوك"
                     placeholder="تشاهدون في هذه الحلقة"
                     value={draft.hookIntro.badgeText}
                     onChange={(val) =>
@@ -428,114 +413,96 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                       }))
                     }
                   />
-                  <select
-                    aria-label="حركة الانتقال"
+                  <FormSelect
+                    label="حركة الانتقال"
                     value={draft.hookIntro.transition}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setDraft((d) => ({
                         ...d,
-                        hookIntro: {
-                          ...d.hookIntro,
-                          transition: e.target.value as HookTransition,
-                        },
+                        hookIntro: { ...d.hookIntro, transition: val as HookTransition },
                       }))
                     }
-                    className={SELECT_CLS}
-                  >
-                    <option value="whiteFlash">فلاش أبيض</option>
-                    <option value="fastDipToBlack">تعتيم سريع</option>
-                    <option value="crossfade">تداخل ناعم</option>
-                    <option value="glitch">جليتش</option>
-                  </select>
+                    options={[
+                      { value: "whiteFlash", label: "فلاش أبيض" },
+                      { value: "fastDipToBlack", label: "تعتيم سريع" },
+                      { value: "crossfade", label: "تداخل ناعم" },
+                      { value: "glitch", label: "جليتش سريع" },
+                    ]}
+                  />
                 </div>
               )}
             </div>
 
-            {/* Auto-Publish & Daily Slot defaults */}
-            <div className="space-y-3 rounded-2xl border border-border-button-default bg-background-secondary-default p-3.5">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-body-2-semibold text-text-primary">
-                <input
-                  type="checkbox"
-                  data-testid="profile-autopublish-checkbox"
-                  checked={draft.autoPublish.enabled}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      autoPublish: { ...d.autoPublish, enabled: e.target.checked },
-                    }))
-                  }
-                  className="size-4 accent-accent-600"
-                />
-                <RiRocketLine className="size-4 text-accent-600" aria-hidden />
-                تفعيل النشر التلقائي على يوتيوب
-              </label>
+            {/* Auto-Publish defaults — BoardUI SwitchCard */}
+            <div className="space-y-3">
+              <SwitchCard
+                icon={RiRocketLine}
+                size="sm"
+                data-testid="profile-autopublish-checkbox"
+                title="تفعيل النشر التلقائي على يوتيوب"
+                description="يرفع المقاطع تلقائياً بعد الرندر وفق جدول القناة."
+                isSelected={draft.autoPublish.enabled}
+                onChange={(enabled) =>
+                  setDraft((d) => ({
+                    ...d,
+                    autoPublish: { ...d.autoPublish, enabled },
+                  }))
+                }
+              />
 
               {draft.autoPublish.enabled && (
-                <div className="space-y-3 border-t border-separator-border pt-3">
-                  <div className="grid gap-2.5 sm:grid-cols-3">
-                    <div className="space-y-1">
-                      <label className="block text-caption-1-semibold text-text-secondary">
-                        الخصوصية
-                      </label>
-                      <select
-                        value={draft.autoPublish.privacyStatus}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            autoPublish: {
-                              ...d.autoPublish,
-                              privacyStatus: e.target.value as "unlisted" | "private" | "public",
-                            },
-                          }))
-                        }
-                        className={SELECT_CLS}
-                      >
-                        <option value="unlisted">غير مدرج</option>
-                        <option value="public">علني</option>
-                        <option value="private">خاص</option>
-                      </select>
-                    </div>
-                    <div className="space-y-1">
-                      <label className="block text-caption-1-semibold text-text-secondary">
-                        توقيت النشر
-                      </label>
-                      <select
-                        data-testid="profile-schedule-mode-select"
-                        value={draft.autoPublish.scheduleMode}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            autoPublish: {
-                              ...d.autoPublish,
-                              scheduleMode: e.target.value as ScheduleMode,
-                            },
-                          }))
-                        }
-                        className={SELECT_CLS}
-                      >
-                        <option value="now">فوري بعد التجهيز</option>
-                        <option value="dailySlot">مجدول يومياً</option>
-                      </select>
-                    </div>
+                <div className="space-y-3 rounded-xl border border-separator-border bg-background-secondary-default p-3.5">
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <FormSelect
+                      label="الخصوصية"
+                      value={draft.autoPublish.privacyStatus}
+                      onChange={(val) =>
+                        setDraft((d) => ({
+                          ...d,
+                          autoPublish: {
+                            ...d.autoPublish,
+                            privacyStatus: val as "unlisted" | "private" | "public",
+                          },
+                        }))
+                      }
+                      options={[
+                        { value: "unlisted", label: "غير مدرج" },
+                        { value: "public", label: "علني" },
+                        { value: "private", label: "خاص" },
+                      ]}
+                    />
+
+                    <FormSelect
+                      label="توقيت النشر"
+                      data-testid="profile-schedule-mode-select"
+                      value={draft.autoPublish.scheduleMode}
+                      onChange={(val) =>
+                        setDraft((d) => ({
+                          ...d,
+                          autoPublish: { ...d.autoPublish, scheduleMode: val as ScheduleMode },
+                        }))
+                      }
+                      options={[
+                        { value: "now", label: "فوري بعد التجهيز" },
+                        { value: "dailySlot", label: "مجدول يومياً" },
+                      ]}
+                    />
+
                     {draft.autoPublish.scheduleMode === "dailySlot" && (
-                      <div className="space-y-1">
-                        <label className="block text-caption-1-semibold text-text-secondary">
-                          الساعة اليومية
-                        </label>
-                        <input
-                          type="time"
-                          dir="ltr"
-                          data-testid="profile-daily-hour-input"
-                          value={draft.autoPublish.dailyHour}
-                          onChange={(e) =>
-                            setDraft((d) => ({
-                              ...d,
-                              autoPublish: { ...d.autoPublish, dailyHour: e.target.value },
-                            }))
-                          }
-                          className={cx(SELECT_CLS, "font-mono tabular-nums")}
-                        />
-                      </div>
+                      <Input
+                        label="الساعة اليومية"
+                        type="time"
+                        inputDir="ltr"
+                        data-testid="profile-daily-hour-input"
+                        value={draft.autoPublish.dailyHour}
+                        onChange={(val) =>
+                          setDraft((d) => ({
+                            ...d,
+                            autoPublish: { ...d.autoPublish, dailyHour: val },
+                          }))
+                        }
+                        inputClassName="font-mono tabular-nums"
+                      />
                     )}
                   </div>
 
@@ -579,7 +546,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
           </form>
         </div>
       </DrawerBody>
-      <DrawerFooter>
+      <DrawerFooter className="border-t border-separator-border pt-3">
         <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>
           إغلاق
         </Button>
