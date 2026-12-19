@@ -4,7 +4,7 @@
 ; Preserves full compatibility with ClipFlow's lightweight Ed25519 signed auto-updater.
 
 #ifndef AppVersion
-  #define AppVersion "3.0.1"
+  #define AppVersion "3.1.0"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\backend\target\release\clipflow.exe"
