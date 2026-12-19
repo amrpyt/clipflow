@@ -363,3 +363,94 @@ test("MOCKED v3 automation profile: create profile, apply in 1 click, enqueue st
   await page.getByTestId("live-dock-open-production").click();
   await expect(page.getByText("مقطع بروفايل v3")).toBeVisible();
 });
+
+test("MOCKED v3.1 All-in-One AI Prompt Studio: configures Shorts + DeepSeek + one-shot import with hooks & SEO", async ({ page }) => {
+  const backend = await mockApplication(page, {
+    accounts: [{ id: "acc-seo", channelId: "UC_SEO", channelTitle: "قناة الشورتس" }],
+    onParseBulk: (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          clips: [
+            {
+              url: "",
+              title: "شورتس الرد الحاسم",
+              startSec: 1.0,
+              endSec: 11.5,
+              hooks: [
+                { startSec: 2.0, endSec: 5.0, label: "السؤال الصادم" },
+                { startSec: 7.5, endSec: 10.5, label: "الرد النهائي" },
+              ],
+              description: "وصف شورتس احترافي مولّد في خطوة واحدة",
+              tags: ["شورتس", "مناظرة", "الرد_الحاسم"],
+            },
+          ],
+        }),
+      }),
+  });
+  await page.addInitScript(() => {
+    (window as any).__openedUrls = [];
+    window.open = ((u?: string | URL) => {
+      (window as any).__openedUrls.push(String(u ?? ""));
+      return {} as Window;
+    }) as typeof window.open;
+  });
+
+  await page.goto("/");
+  await page.getByTestId("row-url-0").fill(videoUrl);
+  await page.getByTestId("row-timeline-btn-0").click();
+  await expect(page.getByTestId("ai-prompt-studio")).toBeVisible();
+
+  // Switch format to Shorts 9:16 and fill dynamic controls
+  await page.getByRole("radio", { name: "شورتس 9:16" }).click();
+  await page.getByTestId("prompt-duration-input").fill("35-50 ثانية");
+  await page.getByTestId("prompt-goal-input").fill("أقوى الردود السريعة");
+
+  // Click DeepSeek launch button
+  await page.getByTestId("open-deepseek-btn").click();
+  await expect.poll(() => backend.promptRequests.length).toBe(1);
+  expect(backend.promptRequests[0].options).toMatchObject({
+    videoFormat: "shorts",
+    durationHint: "35-50 ثانية",
+    includeHooks: true,
+    includeSeo: true,
+  });
+  const openedUrls = await page.evaluate(() => (window as any).__openedUrls as string[]);
+  expect(openedUrls.some((u) => u.includes("chat.deepseek.com"))).toBe(true);
+
+  // Paste structured AI reply and apply in one shot -> new card gets hooks + SEO pre-filled
+  await page.getByTestId("ai-reply-paste-textarea").fill("=== CLIP 1 ===\nCLIP: 00:01 - 00:11.5 | شورتس الرد الحاسم\nHOOK: 00:02 - 00:05 | السؤال الصادم");
+  await page.getByTestId("apply-ai-reply-btn").click();
+
+  // Imported card #2 has title, times, enabled hook intro with 2 moments, and SEO description/tags
+  await expect(page.getByTestId("row-title-1")).toHaveValue("شورتس الرد الحاسم");
+  await expect(page.getByTestId("row-from-1")).toHaveValue("00:01");
+  await expect(page.getByTestId("row-to-1")).toHaveValue("00:11.5");
+  await expect(page.getByTestId("clip-row-1").getByTestId("hook-intro-toggle")).toBeChecked();
+  await expect(page.getByTestId("clip-row-1").getByText("2 لقطات")).toBeVisible();
+});
+
+test("MOCKED v3.1 BoardUI dark mode & command palette: switches theme cleanly with zero overflow", async ({ page }, info) => {
+  await mockApplication(page);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("/");
+  await expect(page.getByTestId("row-url-0")).toBeVisible();
+
+  // Switch to Dark Mode via BoardUI ThemeToggle
+  await page.getByRole("button", { name: "Use dark mode" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains("dark"))).toBe(true);
+  await page.screenshot({ path: info.outputPath("v31-boardui-dark.png"), fullPage: true });
+
+  // Verify zero horizontal overflow at 1366 and 1024
+  for (const width of [1366, 1024]) {
+    await page.setViewportSize({ width, height: 768 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+
+  // Open BoardUI CommandPalette via Ctrl+K and navigate to Production
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("dialog", { name: "لوحة الأوامر السريعة" })).toBeVisible();
+  await page.getByRole("menuitem", { name: "الانتقال إلى الإنتاج والنشر" }).click();
+  await expect(page.getByText("مفيش فيديوهات قيد التجهيز دلوقتي")).toBeVisible();
+});

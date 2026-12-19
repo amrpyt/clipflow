@@ -1,7 +1,12 @@
 import React from "react";
-import { ArrowLeft, CheckCircle2, Loader2, Zap } from "lucide-react";
-import type { BulkJob } from "../types";
-import { formatQueueProgress, isActiveJobStage } from "../utils/jobProgress";
+import { RiArrowLeftLine, RiCheckboxCircleLine } from "@remixicon/react";
+import { Chip } from "@/components/base/badges/chip";
+import { StatusDot } from "@/components/base/badges/status-dot";
+import { Button } from "@/components/base/buttons/button";
+import { ProgressBar } from "@/components/base/progress/progress";
+import { Spinner } from "@/components/base/spinner/spinner";
+import type { BulkJob } from "@/types";
+import { formatQueueProgress, isActiveJobStage } from "@/utils/jobProgress";
 
 interface Props {
   jobs: BulkJob[];
@@ -22,47 +27,53 @@ export const LiveProductionDock: React.FC<Props> = ({ jobs, onOpenProduction }) 
   const leadProg = lead ? formatQueueProgress(lead) : null;
 
   return (
-    <div
+    <aside
+      aria-label="حالة الإنتاج المباشرة"
       data-testid="live-production-dock"
       className="fixed inset-x-4 bottom-4 z-30 mx-auto max-w-4xl"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-slate-900/95 px-4 py-3 text-white shadow-2xl backdrop-blur">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-button-default bg-background-primary-default/95 px-4 py-3 shadow-xl backdrop-blur">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           {lead && leadProg ? (
             <>
-              <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/20 text-violet-300">
-                <Loader2 className="h-4 w-4 animate-spin" />
+              <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-50 text-accent-600">
+                <Spinner size="sm" />
               </span>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="truncate font-bold text-white">{lead.title}</span>
-                  <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-violet-200">
-                    {leadProg.cleanStatus || "جاري المعالجة..."}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="truncate text-body-2-semibold text-text-primary">
+                    {lead.title}
                   </span>
-                  <span dir="ltr" className="font-mono text-[11px] font-bold text-emerald-300">
+                  <Chip variant="caption" color="purple">
+                    {leadProg.cleanStatus || "قيد المعالجة"}
+                  </Chip>
+                  <span
+                    dir="ltr"
+                    className="font-mono text-caption-1-semibold text-accent-600 tabular-nums"
+                  >
                     {leadProg.overallPct}%
                   </span>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
-                  <div
-                    style={{ width: `${Math.max(4, leadProg.overallPct)}%` }}
-                    className="h-full rounded-full bg-gradient-to-l from-violet-400 to-emerald-400 transition-all duration-300"
-                  />
-                </div>
+                <ProgressBar
+                  aria-label={lead.title}
+                  value={Math.max(4, leadProg.overallPct)}
+                  showValueLabel={false}
+                  size="sm"
+                />
               </div>
             </>
           ) : (
-            <div className="flex items-center gap-2.5 text-xs">
-              <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
-                <CheckCircle2 className="h-4 w-4" />
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-status-lime-background text-status-lime-text">
+                <RiCheckboxCircleLine className="size-5" aria-hidden />
               </span>
-              <div>
-                <p className="font-bold text-white">
+              <div className="min-w-0">
+                <p className="text-body-2-semibold text-text-primary">
                   {readyCount === 1
-                    ? "مقطع واحد جاهز للمعاينة والنشر!"
-                    : `${readyCount} مقاطع جاهزة للمعاينة والنشر!`}
+                    ? "مقطع واحد جاهز للمعاينة والنشر"
+                    : `${readyCount} مقاطع جاهزة للمعاينة والنشر`}
                 </p>
-                <p className="text-[11px] text-slate-300">
+                <p className="text-caption-1-regular text-text-tertiary">
                   افتح شاشة الإنتاج للمعاينة أو النشر المباشر على يوتيوب.
                 </p>
               </div>
@@ -72,27 +83,29 @@ export const LiveProductionDock: React.FC<Props> = ({ jobs, onOpenProduction }) 
 
         <div className="flex shrink-0 items-center gap-2">
           {activeJobs.length > 0 && (
-            <span className="hidden items-center gap-1 rounded-full bg-violet-500/20 px-2.5 py-1 text-[11px] font-bold text-violet-200 sm:inline-flex">
-              <Zap className="h-3 w-3 text-amber-300" />
-              {activeJobs.length} قيد الإنتاج
-            </span>
+            <Chip variant="caption" color="purple" className="hidden gap-1.5 sm:inline-flex">
+              <StatusDot color="indigo" />
+              <span className="tabular-nums">{activeJobs.length} قيد الإنتاج</span>
+            </Chip>
           )}
           {readyCount > 0 && activeJobs.length > 0 && (
-            <span className="hidden rounded-full bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-200 sm:inline-flex">
-              {readyCount} جاهز
-            </span>
+            <Chip variant="caption" color="lime" className="hidden gap-1.5 sm:inline-flex">
+              <StatusDot color="green" />
+              <span className="tabular-nums">{readyCount} جاهز</span>
+            </Chip>
           )}
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="small"
+            trailingIcon={RiArrowLeftLine}
             data-testid="live-dock-open-production"
             onClick={onOpenProduction}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-extrabold text-slate-900 shadow-sm transition hover:bg-violet-50"
           >
-            <span>فتح الإنتاج</span>
-            <ArrowLeft className="h-3.5 w-3.5" />
-          </button>
+            فتح الإنتاج
+          </Button>
         </div>
       </div>
-    </div>
+    </aside>
   );
 };

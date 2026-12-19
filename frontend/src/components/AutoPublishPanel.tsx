@@ -1,5 +1,14 @@
 import React from "react";
-import { CalendarClock, ImagePlus, Rocket, Youtube } from "lucide-react";
+import {
+  RiCalendarScheduleLine,
+  RiImageAddLine,
+  RiRocketLine,
+  RiYoutubeLine,
+} from "@remixicon/react";
+import { Chip } from "@/components/base/badges/chip";
+import { Button } from "@/components/base/buttons/button";
+import { Input } from "@/components/base/input/input";
+import { Switch } from "@/components/base/switch/switch";
 import type { PublicYoutubeAccount } from "@/types";
 
 export interface AutoPublishDraft {
@@ -35,6 +44,9 @@ interface Props {
   onChange: (next: AutoPublishDraft) => void;
 }
 
+const SELECT_CLS =
+  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-body-2-medium text-text-primary outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring disabled:opacity-50";
+
 /**
  * Progressive-disclosure per-video Auto-Publish toggle & settings panel.
  */
@@ -50,55 +62,56 @@ export const AutoPublishPanel: React.FC<Props> = ({
   const activeChannelName = accounts.find((a) => a.id === effectiveAccId)?.channelTitle;
 
   return (
-    <div className="rounded-2xl border border-border-button-default bg-emerald-50/40 p-3">
+    <div className="rounded-2xl border border-border-button-default bg-background-secondary-default p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-text-primary">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-body-2-semibold text-text-primary">
           <input
             type="checkbox"
             data-testid="auto-publish-toggle"
             checked={draft.enabled}
             onChange={(e) => onChange({ ...draft, enabled: e.target.checked })}
-            className="h-4 w-4 accent-emerald-600"
+            className="size-4 accent-accent-600"
           />
-          <Rocket className="h-3.5 w-3.5 text-emerald-600" />
+          <RiRocketLine className="size-4 text-status-lime-text" aria-hidden />
           <span>النشر التلقائي على يوتيوب فور الانتهاء</span>
           {draft.enabled && activeChannelName && (
-            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+            <Chip variant="caption" color="lime">
               {activeChannelName}
-            </span>
+            </Chip>
           )}
         </label>
-        <span className="text-[11px] text-text-tertiary">
-          يرفع تلقائياً بمجرد انتهاء الرندر (والملف محفوظ لو فشل الرفع)
+        <span className="text-caption-1-regular text-text-tertiary">
+          يرفع تلقائياً بعد الرندر مع حفظ النسخة محلياً عند تعذر الرفع
         </span>
       </div>
 
       {draft.enabled && (
-        <div className="mt-3 space-y-2.5 border-t border-emerald-200/70 pt-3 text-xs">
+        <div className="mt-3 space-y-3 border-t border-separator-border pt-3">
           {accounts.length === 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
-              <span className="font-semibold text-amber-900">
-                اربط قناتك على يوتيوب أولاً لتفعيل النشر التلقائي:
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-button-default bg-status-yellow-background p-3">
+              <span className="text-body-2-medium text-status-yellow-text">
+                اربط قناتك على يوتيوب أولاً لتفعيل النشر التلقائي.
               </span>
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="small"
+                leadingIcon={RiYoutubeLine}
                 onClick={onConnectYoutube}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-red-700"
               >
-                <Youtube className="h-3.5 w-3.5" />
                 ربط قناة يوتيوب
-              </button>
+              </Button>
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-                  القناة
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <label className="space-y-1 text-caption-1-semibold text-text-secondary">
+                  <span>القناة</span>
                   <select
                     data-testid="auto-publish-channel"
                     value={effectiveAccId}
                     onChange={(e) => onSelectAccount(e.target.value)}
-                    className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
+                    className={SELECT_CLS}
                   >
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -108,8 +121,8 @@ export const AutoPublishPanel: React.FC<Props> = ({
                   </select>
                 </label>
 
-                <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-                  الخصوصية
+                <label className="space-y-1 text-caption-1-semibold text-text-secondary">
+                  <span>الخصوصية</span>
                   <select
                     data-testid="auto-publish-privacy"
                     disabled={draft.scheduleEnabled}
@@ -120,55 +133,59 @@ export const AutoPublishPanel: React.FC<Props> = ({
                         privacyStatus: e.target.value as "unlisted" | "private" | "public",
                       })
                     }
-                    className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary disabled:opacity-50"
+                    className={SELECT_CLS}
                   >
                     <option value="unlisted">غير مدرج (Unlisted)</option>
                     <option value="private">خاص (Private)</option>
-                    <option value="public">عام (Public)</option>
+                    <option value="public">علني (Public)</option>
                   </select>
                 </label>
 
-                <label className="flex cursor-pointer items-center gap-2 self-end rounded-xl border border-border-button-default bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-text-primary">
-                  <input
-                    type="checkbox"
-                    checked={draft.scheduleEnabled}
-                    onChange={(e) => onChange({ ...draft, scheduleEnabled: e.target.checked })}
-                    className="h-3.5 w-3.5 accent-accent-600"
-                  />
-                  <CalendarClock className="h-3.5 w-3.5 text-accent-600" />
-                  جدولة وقت النشر
-                </label>
+                <div className="flex items-end">
+                  <div className="flex h-9 w-full items-center justify-between rounded-lg border border-border-button-default bg-background-primary-default px-3">
+                    <Switch
+                      size="sm"
+                      isSelected={draft.scheduleEnabled}
+                      onChange={(scheduleEnabled) => onChange({ ...draft, scheduleEnabled })}
+                    >
+                      <span className="inline-flex items-center gap-1 text-caption-1-semibold text-text-primary">
+                        <RiCalendarScheduleLine className="size-3.5 text-accent-600" aria-hidden />
+                        جدولة وقت النشر
+                      </span>
+                    </Switch>
+                  </div>
+                </div>
               </div>
 
               {draft.scheduleEnabled && (
                 <input
                   type="datetime-local"
+                  dir="ltr"
+                  aria-label="تاريخ ووقت النشر المجدول"
                   value={draft.scheduleLocal}
                   onChange={(e) => onChange({ ...draft, scheduleLocal: e.target.value })}
-                  className="w-full rounded-xl border border-accent-200 bg-background-primary-default px-3 py-1.5 text-xs text-text-primary"
+                  className={`${SELECT_CLS} font-mono tabular-nums`}
                 />
               )}
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <input
-                  type="text"
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <Input
+                  size="small"
                   value={draft.description}
-                  onChange={(e) => onChange({ ...draft, description: e.target.value })}
+                  onChange={(val) => onChange({ ...draft, description: val })}
                   placeholder="الوصف (اختياري)"
-                  className="rounded-xl border border-border-button-default bg-background-primary-default px-3 py-1.5 text-xs text-text-primary"
                 />
-                <input
-                  type="text"
+                <Input
+                  size="small"
                   value={draft.tagsRaw}
-                  onChange={(e) => onChange({ ...draft, tagsRaw: e.target.value })}
+                  onChange={(val) => onChange({ ...draft, tagsRaw: val })}
                   placeholder="التاجز مفصولة بفواصل (اختياري)"
-                  className="rounded-xl border border-border-button-default bg-background-primary-default px-3 py-1.5 text-xs text-text-primary"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-border-button-default bg-background-primary-default px-3 py-1.5 text-[11px] font-semibold text-text-secondary hover:bg-background-secondary-default">
-                  <ImagePlus className="h-3.5 w-3.5 text-accent-600" />
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-caption-1-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary">
+                  <RiImageAddLine className="size-4 text-accent-600" aria-hidden />
                   <span>{draft.thumbFile ? `صورة: ${draft.thumbFile.name}` : "صورة مصغرة (اختياري)"}</span>
                   <input
                     type="file"
@@ -182,15 +199,17 @@ export const AutoPublishPanel: React.FC<Props> = ({
                   />
                 </label>
 
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-text-secondary">
-                  <input
-                    type="checkbox"
-                    checked={draft.deleteLocalAfterUpload}
-                    onChange={(e) => onChange({ ...draft, deleteLocalAfterUpload: e.target.checked })}
-                    className="h-3.5 w-3.5 accent-emerald-600"
-                  />
-                  مسح الفيديو من الجهاز تلقائياً بعد اكتمال الرفع
-                </label>
+                <Switch
+                  size="sm"
+                  isSelected={draft.deleteLocalAfterUpload}
+                  onChange={(deleteLocalAfterUpload) =>
+                    onChange({ ...draft, deleteLocalAfterUpload })
+                  }
+                >
+                  <span className="text-caption-1-medium text-text-secondary">
+                    حذف الملف المحلي بعد نجاح النشر
+                  </span>
+                </Switch>
               </div>
             </>
           )}

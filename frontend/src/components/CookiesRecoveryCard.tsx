@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { CheckCircle2, ExternalLink, Loader2, ShieldAlert, Upload } from "lucide-react";
-import { api } from "../api";
+import {
+  RiCheckboxCircleLine,
+  RiExternalLinkLine,
+  RiShieldKeyholeLine,
+  RiUpload2Line,
+} from "@remixicon/react";
+import { api } from "@/api";
+import { Button } from "@/components/base/buttons/button";
+import { Spinner } from "@/components/base/spinner/spinner";
 
 interface Props {
   onResolved: () => void | Promise<void>;
@@ -30,12 +37,12 @@ export const CookiesRecoveryCard: React.FC<Props> = ({
 
   async function handleAutoWatch() {
     setWatching(true);
-    setStatusMsg("اضغط Export من الإضافة في كروم — البرنامج هيستورده تلقائياً من التنزيلات...");
+    setStatusMsg("صدّر الملف من إضافة كروم، وسيستورده البرنامج تلقائياً من مجلد Downloads.");
     try {
       const immediate = await api.autoImportCookies();
       if (cancelledRef.current) return;
       if (immediate.found) {
-        onNotify?.("تم استيراد كوكيز يوتيوب تلقائياً بنجاح!");
+        onNotify?.("تم استيراد كوكيز يوتيوب تلقائياً.");
         setWatching(false);
         setStatusMsg(null);
         await onResolved();
@@ -47,7 +54,7 @@ export const CookiesRecoveryCard: React.FC<Props> = ({
         const res = await api.autoImportCookies().catch(() => ({ found: false }));
         if (cancelledRef.current) return;
         if (res.found) {
-          onNotify?.("تم استيراد كوكيز يوتيوب تلقائياً بنجاح!");
+          onNotify?.("تم استيراد كوكيز يوتيوب تلقائياً.");
           setWatching(false);
           setStatusMsg(null);
           await onResolved();
@@ -55,11 +62,11 @@ export const CookiesRecoveryCard: React.FC<Props> = ({
         }
       }
       if (!cancelledRef.current) {
-        setStatusMsg("لم نجد ملف cookies.txt في التنزيلات خلال 90 ثانية — تقدر ترفعه يدوياً من الزر المجاور.");
+        setStatusMsg("لم يُعثر على cookies.txt في Downloads خلال 90 ثانية. يمكنك رفعه يدوياً.");
       }
     } catch (err) {
       if (!cancelledRef.current) {
-        setStatusMsg(err instanceof Error ? err.message : "تعذر استيراد الكوكيز تلقائياً");
+        setStatusMsg(err instanceof Error ? err.message : "تعذر استيراد الكوكيز تلقائياً.");
       }
     } finally {
       if (!cancelledRef.current) {
@@ -76,59 +83,65 @@ export const CookiesRecoveryCard: React.FC<Props> = ({
     setStatusMsg(null);
     try {
       await api.uploadCookies(file);
-      onNotify?.("تم حفظ ملف الكوكيز بنجاح!");
+      onNotify?.("تم حفظ ملف الكوكيز.");
       await onResolved();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "فشل رفع ملف الكوكيز");
+      setStatusMsg(err instanceof Error ? err.message : "تعذر رفع ملف الكوكيز.");
     } finally {
       setUploading(false);
     }
   }
 
   return (
-    <div className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-xs text-amber-950">
+    <div
+      role="region"
+      aria-label="تجاوز التحقق الأمني من يوتيوب"
+      className="space-y-3 rounded-2xl border border-border-button-default bg-status-yellow-background p-4 text-status-yellow-text"
+    >
       <div className="flex items-start gap-2.5">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+        <RiShieldKeyholeLine className="mt-0.5 size-4 shrink-0" aria-hidden />
         <div className="space-y-1">
-          <p className="font-bold text-amber-900">
-            تخطّي حماية يوتيوب (مرة واحدة فقط على هذا الجهاز)
+          <p className="text-body-2-semibold text-text-primary">
+            مطلوب كوكيز يوتيوب لتأكيد الهوية (مرة واحدة على هذا الجهاز)
           </p>
-          <p className="leading-relaxed text-amber-800">
+          <p className="text-caption-1-regular leading-relaxed text-text-secondary">
             ثبّت إضافة{" "}
             <a
               href="https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-0.5 font-bold underline decoration-amber-500 hover:text-amber-950"
+              className="inline-flex items-center gap-0.5 font-semibold text-text-primary underline underline-offset-2 hover:text-accent-600"
             >
               Get cookies.txt LOCALLY
-              <ExternalLink className="h-3 w-3" />
+              <RiExternalLinkLine className="size-3" aria-hidden />
             </a>{" "}
-            في كروم وافتح يوتيوب واضغط <strong>Export</strong> — والبرنامج هيلقط الملف تلقائياً ويكمّل{" "}
+            في كروم وافتح يوتيوب واضغط <strong>Export</strong>، وسيستورد البرنامج الملف تلقائياً لإكمال{" "}
             <strong>{actionLabel}</strong>.
           </p>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="small"
+          leadingIcon={watching ? undefined : RiCheckboxCircleLine}
           disabled={watching || uploading}
           onClick={handleAutoWatch}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-amber-700 disabled:opacity-60"
         >
-          {watching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-          {watching ? "جاري انتظار ملف الكوكيز..." : `التقاط تلقائي + ${actionLabel}`}
-        </button>
+          {watching && <Spinner size="xs" className="text-current" />}
+          {watching ? "جاري انتظار ملف الكوكيز…" : `التقاط تلقائي + ${actionLabel}`}
+        </Button>
 
-        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100">
-          {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-          رفع cookies.txt يدوياً
+        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-primary transition-colors hover:bg-background-primary-hover">
+          {uploading ? <Spinner size="xs" /> : <RiUpload2Line className="size-4" aria-hidden />}
+          <span>رفع cookies.txt يدوياً</span>
           <input type="file" accept=".txt" className="hidden" onChange={handleManualUpload} />
         </label>
       </div>
 
-      {statusMsg && <p className="text-[11px] font-medium text-amber-800">{statusMsg}</p>}
+      {statusMsg && <p className="text-caption-1-medium text-text-secondary">{statusMsg}</p>}
     </div>
   );
 };

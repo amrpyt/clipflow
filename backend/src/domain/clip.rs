@@ -1,5 +1,6 @@
 //! Transcript models, bulk timestamp parser, and manual ChatGPT/Gemini prompt builders.
 
+use crate::domain::hook_intro::HookMoment;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -83,6 +84,64 @@ pub struct ParsedClipRange {
     pub title: String,
     pub start_sec: f64,
     pub end_sec: f64,
+    #[serde(default)]
+    pub hooks: Vec<HookMoment>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptVideoFormat {
+    #[default]
+    Long,
+    Shorts,
+    Mixed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipPromptOptions {
+    #[serde(default)]
+    pub video_format: PromptVideoFormat,
+    #[serde(default)]
+    pub duration_hint: String,
+    #[serde(default = "default_clip_count")]
+    pub clip_count: usize,
+    #[serde(default = "default_true")]
+    pub include_hooks: bool,
+    #[serde(default = "default_hook_count_per_clip")]
+    pub hook_count_per_clip: usize,
+    #[serde(default = "default_true")]
+    pub include_seo: bool,
+    #[serde(default)]
+    pub extra_notes: String,
+}
+
+fn default_clip_count() -> usize {
+    5
+}
+fn default_true() -> bool {
+    true
+}
+fn default_hook_count_per_clip() -> usize {
+    3
+}
+
+impl Default for ClipPromptOptions {
+    fn default() -> Self {
+        Self {
+            video_format: PromptVideoFormat::Long,
+            duration_hint: String::new(),
+            clip_count: 5,
+            include_hooks: true,
+            hook_count_per_clip: 3,
+            include_seo: true,
+            extra_notes: String::new(),
+        }
+    }
 }
 
 /// Format seconds into `HH:MM:SS` or `MM:SS`.
@@ -117,33 +176,154 @@ pub fn parse_timestamp(raw: &str) -> Option<f64> {
     }
 }
 
-/// Extract multiple clip ranges and/or standalone YouTube URLs from pasted text.
+/// Extract multiple clip ranges (with optional nested `HOOK:`, `DESC:`, `TAGS:` lines from
+/// ClipFlow's All-in-One AI prompt) and/or standalone YouTube URLs from pasted text.
 ///
-/// Accepts formats such as:
-/// - `10:15 - 30:22 | مكالمة مثيرة`
-/// - `https://youtu.be/abc123 10:15 - 30:22 | عنوان الكليب`
-/// - `https://www.youtube.com/watch?v=abc123 | عنوان الفيديو` (full video: `start_sec=0, end_sec=0`)
-/// - `https://youtu.be/abc123` (full video)
+/// Supports both:
+/// - All-in-One structured blocks:
+///   `CLIP: 01:10:00 - 01:28:30 | عنوان المقطع`
+///   `HOOK: 01:14:20 - 01:14:27 | أقوى لحظة`
+///   `DESC: وصف يوتيوب جاهز`
+///   `TAGS: وسم1، وسم2`
+/// - Classic single-line format:
+///   `10:15 - 30:22 | مكالمة مثيرة`
+///   `https://youtu.be/abc123 10:15 - 30:22 | عنوان الكليب`
 pub fn parse_bulk_timestamps(input: &str) -> Vec<ParsedClipRange> {
     static TS_RE: OnceLock<Regex> = OnceLock::new();
     static URL_RE: OnceLock<Regex> = OnceLock::new();
     let ts_re = TS_RE.get_or_init(|| {
-        Regex::new(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:-|–|—|→|->|to|إلى|الى|ل)\s*(\d{1,2}:\d{2}(?::\d{2})?)")
+        Regex::new(r"(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)\s*(?:-|–|—|→|->|to|إلى|الى|ل)\s*(\d{1,2}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)")
             .expect("valid timestamp regex")
     });
     let url_re = URL_RE.get_or_init(|| Regex::new(r"https?://[^\s|]+").expect("valid url regex"));
 
-    let mut out = Vec::new();
-    for (idx, line) in input.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    let normalize_digits = |raw: &str| -> String {
+        raw.chars()
+            .map(|c| match c {
+                '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
+                '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
+                _ => c,
+            })
+            .collect()
+    };
+
+    let mut out: Vec<ParsedClipRange> = Vec::new();
+    for (idx, raw_line) in input.lines().enumerate() {
+        let trimmed = raw_line
+            .trim()
+            .trim_start_matches(['-', '*', '•', ' '])
+            .trim();
+        if trimmed.is_empty() || trimmed.starts_with("===") || trimmed.starts_with("---") {
             continue;
         }
-        let url_match = url_re.find(trimmed);
+        let normalized = normalize_digits(trimmed);
+        let upper = normalized.to_ascii_uppercase();
+
+        // Nested HOOK line attached to the most recently parsed clip (strictly within clip range).
+        let hook_body = if upper.starts_with("HOOK:") || upper.starts_with("HOOK ") {
+            Some(
+                normalized
+                    .split_once(':')
+                    .map(|(_, r)| r.trim())
+                    .unwrap_or_else(|| normalized[4..].trim()),
+            )
+        } else if normalized.starts_with("هوك:") {
+            Some(normalized.trim_start_matches("هوك:").trim())
+        } else {
+            None
+        };
+        if let Some(body) = hook_body {
+            if let Some(parent) = out.last_mut()
+                && let Some(caps) = ts_re.captures(body)
+                && let (Some(a), Some(b)) = (caps.get(1), caps.get(2))
+                && let (Some(hs), Some(he)) =
+                    (parse_timestamp(a.as_str()), parse_timestamp(b.as_str()))
+                && he > hs
+            {
+                let in_range = parent.end_sec <= parent.start_sec
+                    || (hs + 0.5 >= parent.start_sec && he <= parent.end_sec + 0.5);
+                if in_range && parent.hooks.len() < 8 {
+                    let clamped_s = if parent.end_sec > parent.start_sec {
+                        hs.max(parent.start_sec)
+                    } else {
+                        hs
+                    };
+                    let clamped_e = if parent.end_sec > parent.start_sec {
+                        he.min(parent.end_sec)
+                    } else {
+                        he
+                    };
+                    if clamped_e > clamped_s + 0.4 {
+                        let label = body[b.end()..]
+                            .trim()
+                            .trim_start_matches(['|', '-', '–', ':', ']', ')'])
+                            .trim()
+                            .chars()
+                            .take(100)
+                            .collect::<String>();
+                        parent.hooks.push(HookMoment {
+                            start_sec: clamped_s,
+                            end_sec: clamped_e,
+                            label: if label.is_empty() {
+                                format!("لقطة #{}", parent.hooks.len() + 1)
+                            } else {
+                                label
+                            },
+                        });
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Nested DESC line attached to the current clip.
+        if upper.starts_with("DESC:") || normalized.starts_with("الوصف:") {
+            if let Some(parent) = out.last_mut() {
+                let desc = normalized
+                    .split_once(':')
+                    .map(|(_, r)| r.trim())
+                    .unwrap_or("")
+                    .to_string();
+                if !desc.is_empty() {
+                    parent.description = Some(desc);
+                }
+            }
+            continue;
+        }
+
+        // Nested TAGS line attached to the current clip.
+        if upper.starts_with("TAGS:")
+            || normalized.starts_with("التاجز:")
+            || normalized.starts_with("الوسوم:")
+        {
+            if let Some(parent) = out.last_mut() {
+                let raw_tags = normalized.split_once(':').map(|(_, r)| r).unwrap_or("");
+                parent.tags = raw_tags
+                    .split([',', '،', '#'])
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            continue;
+        }
+
+        let cleaned = if upper.starts_with("CLIP:") {
+            normalized
+                .split_once(':')
+                .map(|(_, r)| r.trim())
+                .unwrap_or(&normalized)
+        } else if normalized.starts_with("مقطع:") {
+            normalized.trim_start_matches("مقطع:").trim()
+        } else {
+            normalized.as_str()
+        };
+
+        let url_match = url_re.find(cleaned);
         let url = url_match.map(|m| m.as_str().trim_end_matches([',', ')', ']']).to_string());
         let without_url = match url_match {
-            Some(m) => format!("{} {}", &trimmed[..m.start()], &trimmed[m.end()..]),
-            None => trimmed.to_string(),
+            Some(m) => format!("{} {}", &cleaned[..m.start()], &cleaned[m.end()..]),
+            None => cleaned.to_string(),
         };
 
         if let Some(caps) = ts_re.captures(&without_url)
@@ -164,13 +344,16 @@ pub fn parse_bulk_timestamps(input: &str) -> Vec<ParsedClipRange> {
                     fmt_time(end_sec)
                 )
             } else {
-                remainder.chars().take(90).collect()
+                remainder.chars().take(120).collect()
             };
             out.push(ParsedClipRange {
                 url,
                 title,
                 start_sec,
                 end_sec,
+                hooks: Vec::new(),
+                description: None,
+                tags: Vec::new(),
             });
         } else if let Some(u) = url {
             let remainder = without_url
@@ -180,13 +363,16 @@ pub fn parse_bulk_timestamps(input: &str) -> Vec<ParsedClipRange> {
             let title = if remainder.is_empty() {
                 format!("Video {}", idx + 1)
             } else {
-                remainder.chars().take(90).collect()
+                remainder.chars().take(120).collect()
             };
             out.push(ParsedClipRange {
                 url: Some(u),
                 title,
                 start_sec: 0.0,
                 end_sec: 0.0,
+                hooks: Vec::new(),
+                description: None,
+                tags: Vec::new(),
             });
         }
     }
@@ -206,24 +392,92 @@ pub fn format_transcript_text(segments: &[TranscriptSegment]) -> String {
     buf
 }
 
-/// Build a ready-to-paste Senior YouTube Strategist prompt for discovering viral clips.
+/// Build a dynamic, all-in-one Senior YouTube Strategist prompt (Long / Shorts / Mixed +
+/// per-clip Hooks + optional SEO) so the user completes clip discovery + hooks + SEO in ONE round-trip.
 pub fn build_clip_finder_prompt(
     video_title: &str,
     goal: &str,
     segments: &[TranscriptSegment],
+    options: &ClipPromptOptions,
 ) -> String {
     let transcript = format_transcript_text(segments);
+    let format_desc = match options.video_format {
+        PromptVideoFormat::Long => {
+            "فيديوهات طويلة عرضية (YouTube Long 16:9) بقصة مكتملة وتصاعد مشوّق"
+        }
+        PromptVideoFormat::Shorts => {
+            "مقاطع قصيرة عمودية (YouTube Shorts / Reels 9:16) بإيقاع سريع وذروة فورية"
+        }
+        PromptVideoFormat::Mixed => {
+            "مزيج متوازن: مقاطع طويلة مكتملة (16:9) + مقاطع قصيرة حادة (Shorts 9:16)"
+        }
+    };
+    let duration_line = if !options.duration_hint.trim().is_empty() {
+        options.duration_hint.trim().to_string()
+    } else {
+        match options.video_format {
+            PromptVideoFormat::Long => {
+                "من 8 إلى 25 دقيقة لكل مقطع (بداية ونهاية طبيعية غير مبتورة)".into()
+            }
+            PromptVideoFormat::Shorts => "من 30 إلى 60 ثانية لكل مقطع (لا يتجاوز 60 ثانية)".into(),
+            PromptVideoFormat::Mixed => "الطويل 8–20 دقيقة، والقصير 30–60 ثانية".into(),
+        }
+    };
+    let count_line = if options.clip_count == 0 {
+        "استخرج كل المقاطع القوية المتاحة بدون حشو.".to_string()
+    } else {
+        format!(
+            "استخرج أقوى {} مقاطع فقط مرتبة من الأعلى احتمالاً للانتشار إلى الأقل.",
+            options.clip_count.clamp(1, 20)
+        )
+    };
+    let hook_count = options.hook_count_per_clip.clamp(1, 5);
+    let hook_rules = if options.include_hooks {
+        format!(
+            "- أسفل كل مقطع، أضف {hook_count} لقطات هوك (HOOK) لانترو «تشاهدون في هذا الفيديو»، مدة كل لقطة 4 إلى 8 ثوانٍ، وبشرط صارم أن تقع توقيتاتها **داخل حدود بداية ونهاية نفس المقطع فقط**.\n"
+        )
+    } else {
+        String::new()
+    };
+    let seo_rules = if options.include_seo {
+        "- أسفل كل مقطع، أضف سطر `DESC:` (وصف يوتيوب جاهز وجذاب من سطرين) وسطر `TAGS:` (أقوى 8 كلمات مفتاحية مفصولة بفاصلة).\n"
+    } else {
+        ""
+    };
+    let hook_template = if options.include_hooks {
+        "HOOK: HH:MM:SS - HH:MM:SS | جملة مشوّقة أو سؤال صادم داخل وقت المقطع\nHOOK: HH:MM:SS - HH:MM:SS | رد قاطع أو ذروة الحوار داخل وقت المقطع\n"
+    } else {
+        ""
+    };
+    let seo_template = if options.include_seo {
+        "DESC: وصف جاهز للنشر يشرح الفكرة ويشجع على المتابعة\nTAGS: كلمة1، كلمة2، كلمة3، كلمة4\n"
+    } else {
+        ""
+    };
+    let extra = if options.extra_notes.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "توجيهات إضافية من صاحب القناة: {}\n",
+            options.extra_notes.trim()
+        )
+    };
+
     format!(
-        "أنت خبير Senior YouTube Strategist ومتخصص في قنوات الكليبنج والانتشار (Retention & CTR).\n\
+        "أنت خبير Senior YouTube Strategist ومخرج مونتاج متخصص في رفع معدل الاحتفاظ بالمشاهدين (Retention) ونسبة النقر (CTR).\n\
         الفيديو الأصلي: \"{video_title}\"\n\
-        نوع المقاطع المطلوبة: {goal}\n\n\
-        المطلوب منك:\n\
-        1. استخرج كل المقاطع المطابقة لطلبي من الترانسكريبت بالأسفل.\n\
-        2. رتّبهم من الأقوى للأضعف حسب توقعك للمشاهدات والـ Retention وقوة الهوك (Hook).\n\
-        3. اكتب كل مقطع في سطر بهذا الشكل الدقيق عشان أقدر أنسخه مباشرة للبرنامج:\n\
-        MM:SS - MM:SS | عنوان مقترح جذاب\n\
-        (أو HH:MM:SS - HH:MM:SS | عنوان مقترح جذاب)\n\
-        وبعد القائمة اكتبلي سبب اختيارك لأقوى 3 مقاطع.\n\n\
+        صيغة المقاطع المطلوبة: {format_desc}\n\
+        المدة المستهدفة: {duration_line}\n\
+        الهدف والأسلوب: {goal}\n\
+        {extra}\n\
+        القواعد الصارمة:\n\
+        - {count_line}\n\
+        - التزم بالتوقيتات الحقيقية الموجودة في الترانسكريبت فقط (لا تخترع توقيتات).\n\
+        {hook_rules}{seo_rules}- أخرج «الزتونة» مباشرة في بلوك واحد جاهز للنسخ واللصق داخل برنامج ClipFlow بهذا التنسيق الحرفي بدون أي شروحات بين السطور:\n\n\
+        === CLIP 1 ===\n\
+        CLIP: HH:MM:SS - HH:MM:SS | عنوان قوي وجذاب (واضح بدون تضليل)\n\
+        {hook_template}{seo_template}\n\
+        بعد انتهاء كل البلوكات، يمكنك إضافة سطرين في النهاية لترشيح أفضل مقطع للبدء به.\n\n\
         --- الترانسكريبت بالتوقيت ---\n\
         {transcript}"
     )

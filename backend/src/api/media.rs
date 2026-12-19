@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::api::AppState;
 use crate::domain::captions::{CaptionCue, format_srt};
 use crate::domain::clip::{
-    QualityPreset, TranscriptSegment, build_clip_finder_prompt, build_seo_ab_prompt,
-    parse_bulk_timestamps,
+    ClipPromptOptions, QualityPreset, TranscriptSegment, build_clip_finder_prompt,
+    build_seo_ab_prompt, parse_bulk_timestamps,
 };
 use crate::domain::error::DomainError;
 use crate::domain::hook_intro::{
@@ -150,10 +150,13 @@ pub(super) struct ClipPromptBody {
     video_title: String,
     goal: String,
     segments: Vec<TranscriptSegment>,
+    #[serde(default)]
+    options: ClipPromptOptions,
 }
 
 pub(super) async fn build_clip_prompt(Json(body): Json<ClipPromptBody>) -> Json<Value> {
-    let prompt = build_clip_finder_prompt(&body.video_title, &body.goal, &body.segments);
+    let prompt =
+        build_clip_finder_prompt(&body.video_title, &body.goal, &body.segments, &body.options);
     Json(json!({ "prompt": prompt }))
 }
 

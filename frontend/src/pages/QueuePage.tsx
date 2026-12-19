@@ -1,38 +1,48 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  CalendarClock,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  Copy,
-  Download,
-  ExternalLink,
-  FileText,
-  Film,
-  FolderOpen,
-  ImagePlus,
-  Layers,
-  Loader2,
-  PlayCircle,
-  RotateCcw,
-  Scissors,
-  Trash2,
-  UploadCloud,
-  X,
-  XCircle,
-  Youtube,
-  Zap,
-} from "lucide-react";
-import { api } from "../api";
-import { AiLaunchButtons } from "../components/AiLaunchButtons";
-import { BoardButtonGroup, BoardEmptyState, BoardStatCard } from "../components/boardui/BoardPrimitives";
-import { CookiesRecoveryCard } from "../components/CookiesRecoveryCard";
-import { VideoPreviewPlayer } from "../components/VideoPreviewPlayer";
-import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "../types";
-import { localizeError } from "../utils/errorLocalization";
-import { formatQueueProgress, isActiveJobStage } from "../utils/jobProgress";
-import { parsePublishTags, validateScheduleInput } from "./discoverModel";
-import { singleFlight } from "../utils/singleFlight";
+  RiCalendarScheduleLine,
+  RiCheckLine,
+  RiCheckboxCircleLine,
+  RiCloseCircleLine,
+  RiDeleteBinLine,
+  RiDownloadLine,
+  RiExternalLinkLine,
+  RiFileCopyLine,
+  RiFileTextLine,
+  RiFilmLine,
+  RiFlashlightLine,
+  RiFolderOpenLine,
+  RiImageAddLine,
+  RiPlayCircleLine,
+  RiRestartLine,
+  RiScissorsLine,
+  RiStackLine,
+  RiUploadCloud2Line,
+  RiYoutubeLine,
+} from "@remixicon/react";
+import { api } from "@/api";
+import { AiLaunchButtons } from "@/components/AiLaunchButtons";
+import { CookiesRecoveryCard } from "@/components/CookiesRecoveryCard";
+import { VideoPreviewPlayer } from "@/components/VideoPreviewPlayer";
+import { StatCards } from "@/components/application/dashboard/stat-cards";
+import { Chip, type ChipColor } from "@/components/base/badges/chip";
+import { Counter } from "@/components/base/badges/counter";
+import { StatusDot } from "@/components/base/badges/status-dot";
+import { Button } from "@/components/base/buttons/button";
+import { ButtonGroup, ButtonGroupItem } from "@/components/base/buttons/button-group";
+import { Input } from "@/components/base/input/input";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal";
+import { Notification } from "@/components/base/notification/notification";
+import { ProgressTrack } from "@/components/base/progress/progress";
+import { Spinner } from "@/components/base/spinner/spinner";
+import { Switch } from "@/components/base/switch/switch";
+import { Textarea } from "@/components/base/textarea/textarea";
+import { parsePublishTags, validateScheduleInput } from "@/pages/discoverModel";
+import { fmtTime, type BulkJob, type JobStage, type PublicYoutubeAccount } from "@/types";
+import { cx } from "@/utils/cx";
+import { localizeError } from "@/utils/errorLocalization";
+import { formatQueueProgress, isActiveJobStage } from "@/utils/jobProgress";
+import { singleFlight } from "@/utils/singleFlight";
 
 interface Props {
   jobs: BulkJob[];
@@ -43,25 +53,28 @@ interface Props {
   loadState: "loading" | "ready" | "error";
 }
 
-const STAGE_LABEL: Record<JobStage, { text: string; cls: string }> = {
-  queued: { text: "في الطابور", cls: "bg-slate-100 text-slate-700" },
-  downloading: { text: "جاري التحميل", cls: "bg-sky-100 text-sky-800" },
-  analyzingSilence: { text: "قص السكتات", cls: "bg-amber-100 text-amber-800" },
-  rendering: { text: "تجهيز ورندر GPU", cls: "bg-violet-100 text-violet-800" },
-  ready: { text: "جاهز للنشر!", cls: "bg-emerald-100 text-emerald-800" },
-  uploading: { text: "جاري الرفع ليوتيوب", cls: "bg-indigo-100 text-indigo-800" },
-  uploadUncertain: { text: "نتيجة الرفع غير مؤكدة", cls: "bg-amber-100 text-amber-800" },
-  done: { text: "تم النشر ✓", cls: "bg-emerald-600 text-white" },
-  failed: { text: "حصلت مشكلة", cls: "bg-rose-100 text-rose-800" },
-  cancelled: { text: "ملغي", cls: "bg-slate-100 text-slate-500" },
+const STAGE_META: Record<JobStage, { text: string; color: ChipColor }> = {
+  queued: { text: "في الطابور", color: "neutral" },
+  downloading: { text: "جاري التحميل", color: "cyan" },
+  analyzingSilence: { text: "قص السكتات", color: "yellow" },
+  rendering: { text: "تجهيز ورندر GPU", color: "purple" },
+  ready: { text: "جاهز للنشر", color: "lime" },
+  uploading: { text: "جاري الرفع ليوتيوب", color: "blue" },
+  uploadUncertain: { text: "نتيجة الرفع غير مؤكدة", color: "yellow" },
+  done: { text: "تم النشر", color: "lime" },
+  failed: { text: "تعذرت المعالجة", color: "rose" },
+  cancelled: { text: "ملغي", color: "neutral" },
 };
 
-const PIPELINE_STEPS: { key: JobStage; label: string; icon: React.ReactNode }[] = [
-  { key: "downloading", label: "التحميل", icon: <Download className="h-3.5 w-3.5" /> },
-  { key: "analyzingSilence", label: "قص السكتات", icon: <Scissors className="h-3.5 w-3.5" /> },
-  { key: "rendering", label: "التمبلت والرندر", icon: <Film className="h-3.5 w-3.5" /> },
-  { key: "ready", label: "جاهز للنشر", icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
+const PIPELINE_STEPS: { key: JobStage; label: string; Icon: typeof RiDownloadLine }[] = [
+  { key: "downloading", label: "التحميل", Icon: RiDownloadLine },
+  { key: "analyzingSilence", label: "قص السكتات", Icon: RiScissorsLine },
+  { key: "rendering", label: "القالب والرندر", Icon: RiFilmLine },
+  { key: "ready", label: "جاهز للنشر", Icon: RiCheckboxCircleLine },
 ];
+
+const SELECT_CLS =
+  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-primary outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring disabled:opacity-50";
 
 function Elapsed({ createdAt }: { createdAt: string }) {
   const [now, setNow] = useState(Date.now);
@@ -70,12 +83,23 @@ function Elapsed({ createdAt }: { createdAt: string }) {
     return () => window.clearInterval(timer);
   }, []);
   const elapsed = Math.max(0, Math.floor((now - Date.parse(createdAt)) / 1000));
-  return Number.isFinite(elapsed) ? <span dir="ltr" className="font-mono text-xs text-slate-500">⏱ {fmtTime(elapsed)}</span> : null;
+  return Number.isFinite(elapsed) ? (
+    <span dir="ltr" className="font-mono text-caption-1-medium text-text-tertiary tabular-nums">
+      {fmtTime(elapsed)}
+    </span>
+  ) : null;
 }
 
 const PAGE_SIZE = 25;
 
-export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify, onConnectYoutube, onRefresh }) => {
+export const QueuePage: React.FC<Props> = ({
+  jobs,
+  loadState,
+  accounts,
+  onNotify,
+  onConnectYoutube,
+  onRefresh,
+}) => {
   const publishOnceRef = useRef(singleFlight());
   const [page, setPage] = useState(0);
   const [publishTarget, setPublishTarget] = useState<BulkJob | null>(null);
@@ -102,24 +126,12 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
 
   const hasActive = jobs.some((j) => isActiveJobStage(j.stage));
+
   useEffect(() => {
     return () => {
       if (thumbPreview) URL.revokeObjectURL(thumbPreview);
     };
   }, [thumbPreview]);
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key !== "Escape") return;
-      if (previewJob) {
-        setPreviewError(null);
-        setPreviewJob(null);
-      }
-      else if (transcriptModal) setTranscriptModal(null);
-      else if (publishTarget && !publishing) setPublishTarget(null);
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [previewJob, transcriptModal, publishTarget, publishing]);
 
   function computeNextSmartSlot(hhmm: string): string {
     const [h, m] = hhmm.split(":").map((x) => Number(x) || 0);
@@ -161,10 +173,10 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
     setError(null);
     try {
       await api.retryJob(jobId);
-      onNotify("جاري إعادة المحاولة...");
+      onNotify("جاري إعادة المحاولة…");
       onRefresh();
     } catch (err) {
-      setError(localizeError(err instanceof Error ? err.message : "فشل إعادة المحاولة").friendly);
+      setError(localizeError(err instanceof Error ? err.message : "تعذرت إعادة المحاولة").friendly);
     } finally {
       setBusyJobId(null);
     }
@@ -199,9 +211,16 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
 
   async function handleResolveUpload(job: BulkJob, published: boolean) {
     if (busyJobId === job.id) return;
-    const videoId = published ? window.prompt("بعد مراجعة استوديو يوتيوب، أدخل معرف الفيديو المنشور (11 حرفًا):")?.trim() : undefined;
+    const videoId = published
+      ? window.prompt("بعد مراجعة استوديو يوتيوب، أدخل معرف الفيديو المنشور (11 حرفًا):")?.trim()
+      : undefined;
     if (published && !videoId) return;
-    if (!published && !window.confirm("هل راجعت القناة وتأكدت أن الفيديو لم يُنشر؟ إعادة الرفع قد تنشر نسخة مكررة إذا لم تتأكد.")) return;
+    if (
+      !published &&
+      !window.confirm("هل راجعت القناة وتأكدت أن الفيديو لم يُنشر؟ إعادة الرفع قد تنشر نسخة مكررة.")
+    ) {
+      return;
+    }
     setBusyJobId(job.id);
     setError(null);
     try {
@@ -217,56 +236,58 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
   async function handlePublishSubmit(e: React.FormEvent) {
     e.preventDefault();
     await publishOnceRef.current(async () => {
-    if (!publishTarget || publishing) return;
-    const targetAccount = accounts.some((a) => a.id === accountId) ? accountId : accounts[0]?.id;
-    if (!targetAccount) {
-      setPublishError("اربط قناتك على يوتيوب الأول من الزرار فوق.");
-      return;
-    }
-    setPublishing(true);
-    setPublishError(null);
-    try {
-      const sched = validateScheduleInput(
-        scheduleEnabled ? "schedule" : "now",
-        scheduleLocal,
-        privacyStatus,
-      );
-      if (!sched.ok) {
-        setPublishError(sched.error);
-        setPublishing(false);
+      if (!publishTarget || publishing) return;
+      const targetAccount = accounts.some((a) => a.id === accountId) ? accountId : accounts[0]?.id;
+      if (!targetAccount) {
+        setPublishError("اربط قناتك على يوتيوب أولاً من الشريط العلوي.");
         return;
       }
-      const publishAt = sched.publishAtIso ?? null;
-      const effectivePrivacy = sched.effectivePrivacy;
-      const tags = parsePublishTags(tagsRaw);
+      setPublishing(true);
+      setPublishError(null);
+      try {
+        const sched = validateScheduleInput(
+          scheduleEnabled ? "schedule" : "now",
+          scheduleLocal,
+          privacyStatus,
+        );
+        if (!sched.ok) {
+          setPublishError(sched.error);
+          setPublishing(false);
+          return;
+        }
+        const publishAt = sched.publishAtIso ?? null;
+        const effectivePrivacy = sched.effectivePrivacy;
+        const tags = parsePublishTags(tagsRaw);
 
-      let thumbnailAssetId: string | null = null;
-      if (thumbFile) {
-        const uploadedThumb = await api.uploadAsset("thumbnail", thumbFile);
-        thumbnailAssetId = uploadedThumb.id;
-      }
+        let thumbnailAssetId: string | null = null;
+        if (thumbFile) {
+          const uploadedThumb = await api.uploadAsset("thumbnail", thumbFile);
+          thumbnailAssetId = uploadedThumb.id;
+        }
 
-      await api.publishJob(publishTarget.id, {
-        accountId: targetAccount,
-        title: title.trim() || publishTarget.title,
-        description,
-        tags,
-        privacyStatus: effectivePrivacy,
-        publishAt,
-        deleteLocalAfterUpload: deleteLocal,
-        thumbnailAssetId,
-      });
-      if (publishAt) {
-        localStorage.setItem("clipflow_last_scheduled_ms", String(new Date(publishAt).getTime()));
+        await api.publishJob(publishTarget.id, {
+          accountId: targetAccount,
+          title: title.trim() || publishTarget.title,
+          description,
+          tags,
+          privacyStatus: effectivePrivacy,
+          publishAt,
+          deleteLocalAfterUpload: deleteLocal,
+          thumbnailAssetId,
+        });
+        if (publishAt) {
+          localStorage.setItem("clipflow_last_scheduled_ms", String(new Date(publishAt).getTime()));
+        }
+        setPublishTarget(null);
+        onNotify("تم نشر الفيديو على يوتيوب.");
+        onRefresh();
+      } catch (err) {
+        setPublishError(
+          localizeError(err instanceof Error ? err.message : "تعذر النشر على يوتيوب").friendly,
+        );
+      } finally {
+        setPublishing(false);
       }
-      setPublishTarget(null);
-      onNotify("تم رفع الفيديو على يوتيوب بنجاح!");
-      onRefresh();
-    } catch (err) {
-      setPublishError(localizeError(err instanceof Error ? err.message : "فشل الرفع لليوتيوب").friendly);
-    } finally {
-      setPublishing(false);
-    }
     });
   }
 
@@ -278,7 +299,7 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
       const res = await api.fetchTranscript(target);
       setTranscriptModal({
         title: job.title,
-        text: res.text || "الترانسكريبت لسه بيتجهز على يوتيوب — جرب بعد دقايق.",
+        text: res.text || "ما زال الترانسكريبت قيد التجهيز على يوتيوب. حاول مرة أخرى بعد دقائق.",
       });
     } catch (err) {
       setError(localizeError(err instanceof Error ? err.message : "تعذر جلب الترانسكريبت").friendly);
@@ -290,8 +311,9 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
   const activeCount = jobs.filter((j) => isActiveJobStage(j.stage)).length;
   const readyCount = jobs.filter((j) => j.stage === "ready").length;
   const doneCount = jobs.filter((j) => j.stage === "done").length;
-  const uncertain = jobs.filter(j => j.stage === "uploadUncertain").length;
+  const uncertain = jobs.filter((j) => j.stage === "uploadUncertain").length;
   const failedCount = jobs.filter((j) => j.stage === "failed" || j.stage === "cancelled").length;
+
   const filteredJobs = jobs.filter((j) => {
     if (filter === "active") return isActiveJobStage(j.stage);
     if (filter === "ready") return j.stage === "ready";
@@ -318,87 +340,179 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
     }
   }
 
+  const filterItems: { id: typeof filter; label: string; count: number }[] = [
+    { id: "all", label: "الكل", count: jobs.length },
+    { id: "active", label: "قيد التنفيذ", count: activeCount },
+    { id: "ready", label: "جاهز للنشر", count: readyCount },
+    { id: "done", label: "منشور", count: doneCount },
+    ...(uncertain || filter === "uploadUncertain"
+      ? [{ id: "uploadUncertain" as const, label: "راجع الرفع", count: uncertain }]
+      : []),
+    { id: "failed", label: "فشل / ملغي", count: failedCount },
+  ];
+
   return (
     <div className="mx-auto max-w-4xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-extrabold text-text-primary">المهام والنشر ({jobs.length})</h2>
-          <p className="text-xs text-text-tertiary">
-            تابع التحميل وقص السكتات وانترو الهوك والرندر لحظة بلحظة.
+          <h2 className="text-title-1-semibold text-text-primary">
+            الإنتاج والنشر ({jobs.length})
+          </h2>
+          <p className="text-body-2-regular text-text-secondary">
+            تابع التحميل وقص السكتات وانترو الهوك والرندر والنشر لحظة بلحظة.
           </p>
         </div>
         <div className="flex items-center gap-2">
           {hasActive && (
-            <span className="inline-flex items-center gap-2 rounded-full border border-accent-200 bg-accent-50 px-3.5 py-1.5 text-xs font-bold text-accent-700">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent-500 opacity-75" />
-                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-accent-600" />
-              </span>
-              شغّال الآن لايف
-            </span>
+            <Chip variant="bold" color="purple" className="gap-1.5">
+              <StatusDot color="indigo" />
+              قيد التشغيل المباشر
+            </Chip>
           )}
           {(doneCount > 0 || failedCount > 0) && (
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="small"
+              leadingIcon={RiDeleteBinLine}
               disabled={clearingFinished}
               onClick={handleClearFinished}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-border-button-default bg-background-primary-default px-3 py-1.5 text-xs font-semibold text-text-secondary hover:bg-background-secondary-default hover:text-text-primary disabled:opacity-50"
             >
-              <Trash2 className="h-3.5 w-3.5" />
               تنظيف المنتهي
-            </button>
+            </Button>
           )}
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <BoardStatCard label="إجمالي المقاطع" value={jobs.length} icon={<Layers className="h-5 w-5" />} tone="neutral" />
-        <BoardStatCard label="شغّال الآن" value={activeCount} icon={<Zap className="h-5 w-5" />} tone="accent" />
-        <BoardStatCard label="جاهز للنشر" value={readyCount} icon={<CheckCircle2 className="h-5 w-5" />} tone="success" />
-        <BoardStatCard label="تم النشر" value={doneCount} icon={<Youtube className="h-5 w-5" />} tone="danger" />
-      </div>
+
+      {/* BoardUI KPI StatCards */}
+      <StatCards
+        variant="plain"
+        columns={4}
+        stats={[
+          {
+            icon: RiStackLine,
+            label: "إجمالي المقاطع",
+            value: String(jobs.length),
+            delta: `${activeCount} نشط`,
+            deltaColor: "neutral",
+          },
+          {
+            icon: RiFlashlightLine,
+            label: "قيد التنفيذ",
+            value: String(activeCount),
+            delta: activeCount > 0 ? "مباشر" : "خامل",
+            deltaColor: activeCount > 0 ? "lime" : "neutral",
+          },
+          {
+            icon: RiCheckboxCircleLine,
+            label: "جاهز للنشر",
+            value: String(readyCount),
+            delta: readyCount > 0 ? "جاهز" : "0",
+            deltaColor: readyCount > 0 ? "lime" : "neutral",
+          },
+          {
+            icon: RiYoutubeLine,
+            label: "تم النشر",
+            value: String(doneCount),
+            delta: failedCount > 0 ? `${failedCount} فشل` : "مستقر",
+            deltaColor: failedCount > 0 ? "rose" : "lime",
+          },
+        ]}
+      />
+
+      {/* BoardUI ButtonGroup Filter */}
       {jobs.length > 0 && (
-        <BoardButtonGroup
-          value={filter}
-          onChange={value => { setPage(0); setFilter(value); }}
-          options={[
-            { id: "all", label: "الكل", count: jobs.length },
-            { id: "active", label: "شغّال", count: activeCount },
-            { id: "ready", label: "جاهز للنشر", count: readyCount },
-            { id: "done", label: "منشور", count: doneCount },
-            ...(uncertain || filter === "uploadUncertain" ? [{ id: "uploadUncertain" as const, label: "راجع الرفع", count: uncertain }] : []),
-            { id: "failed", label: "فشل / ملغي", count: failedCount },
-          ]}
-        />
+        <div className="overflow-x-auto">
+          <ButtonGroup size="small" aria-label="تصفية المهام">
+            {filterItems.map((item) => (
+              <ButtonGroupItem
+                key={item.id}
+                size="small"
+                selected={filter === item.id}
+                onClick={() => {
+                  setPage(0);
+                  setFilter(item.id);
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{item.label}</span>
+                  <Counter color={filter === item.id ? "primary" : "neutral"} className="tabular-nums">
+                    {item.count}
+                  </Counter>
+                </span>
+              </ButtonGroupItem>
+            ))}
+          </ButtonGroup>
+        </div>
       )}
 
       {error && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700">
-          {error}
-        </div>
+        <Notification
+          status="error"
+          title={error}
+          dismissible
+          onDismiss={() => setError(null)}
+        />
       )}
 
       {loadState === "error" && (
-        <div role="alert" className="flex items-center justify-between rounded-xl bg-amber-50 p-4 text-sm text-amber-950">
-          {jobs.length ? "تعذر التحديث. بنعرض آخر بيانات متاحة." : "تعذر تحميل المهام"}
-          <button type="button" className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-bold" onClick={onRefresh}>إعادة تحميل المهام</button>
-        </div>
-      )}
-      {last > 0 && <nav aria-label="صفحات المهام" className="flex items-center justify-center gap-4 text-sm">
-        <button disabled={!current} onClick={() => setPage(current - 1)} className="rounded-lg border bg-white px-3 py-2 disabled:opacity-40">السابق</button>
-        <span>{offset + 1} – {Math.min(offset + PAGE_SIZE, filteredJobs.length)} من {filteredJobs.length}</span>
-        <button disabled={current === last} onClick={() => setPage(current + 1)} className="rounded-lg border bg-white px-3 py-2 disabled:opacity-40">التالي</button>
-      </nav>}
-      {loadState === "loading" && !jobs.length ? <p role="status">جاري تحميل المهام…</p> :
-      loadState === "error" && !jobs.length ? null : filteredJobs.length === 0 ? (
-        <BoardEmptyState
-          icon={<Layers className="h-6 w-6" />}
-          title={jobs.length === 0 ? "مفيش فيديوهات قيد التجهيز دلوقتي" : "مفيش مهام في هذا الفلتر"}
-          description="أضف رابط فيديو أو ملف من شاشة «الكليبس» وهتتابع التجهيز والنشر هنا لحظة بلحظة."
+        <Notification
+          status="error"
+          role="alert"
+          title={jobs.length ? "تعذر التحديث. يتم عرض آخر بيانات متاحة." : "تعذر تحميل المهام"}
+          dismissible={false}
+          actions={[{ label: "إعادة تحميل المهام", onClick: onRefresh, variant: "primary" }]}
         />
+      )}
+
+      {last > 0 && (
+        <nav aria-label="صفحات المهام" className="flex items-center justify-center gap-3 text-body-2-medium">
+          <Button
+            type="button"
+            variant="secondary"
+            size="small"
+            disabled={!current}
+            onClick={() => setPage(current - 1)}
+          >
+            السابق
+          </Button>
+          <span className="text-text-secondary tabular-nums">
+            {offset + 1} – {Math.min(offset + PAGE_SIZE, filteredJobs.length)} من {filteredJobs.length}
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="small"
+            disabled={current === last}
+            onClick={() => setPage(current + 1)}
+          >
+            التالي
+          </Button>
+        </nav>
+      )}
+
+      {loadState === "loading" && !jobs.length ? (
+        <div role="status" className="flex items-center justify-center gap-2.5 py-12 text-body-2-regular text-text-secondary">
+          <Spinner size="sm" />
+          <span>جاري تحميل المهام…</span>
+        </div>
+      ) : loadState === "error" && !jobs.length ? null : filteredJobs.length === 0 ? (
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border-button-default bg-background-secondary-default px-6 py-12 text-center">
+          <div className="mb-3 flex size-12 items-center justify-center rounded-2xl bg-background-primary-default text-accent-600 shadow-xs">
+            <RiStackLine className="size-6" aria-hidden />
+          </div>
+          <p className="text-body-medium text-text-primary">
+            {jobs.length === 0 ? "مفيش فيديوهات قيد التجهيز دلوقتي" : "لا توجد مهام في هذا التصنيف"}
+          </p>
+          <p className="mt-1 max-w-md text-body-2-regular text-text-secondary">
+            أضف رابط فيديو أو ملفاً من «الاستوديو» وستتابع التجهيز والرندر والنشر هنا لحظة بلحظة.
+          </p>
+        </div>
       ) : (
         <div className="space-y-4">
           {filteredJobs.slice(offset, offset + PAGE_SIZE).map((job) => {
-            const badge = STAGE_LABEL[job.stage] ?? STAGE_LABEL.queued;
+            const badge = STAGE_META[job.stage] ?? STAGE_META.queued;
             const prog = formatQueueProgress(job);
             const pct = prog.overallPct;
             const isActive = isActiveJobStage(job.stage);
@@ -407,55 +521,54 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
               job.stage === "failed" ? localizeError(job.error || job.statusMessage) : null;
 
             return (
-              <div
+              <article
                 key={job.id}
-                className={`space-y-2 rounded-2xl border p-4 shadow-sm transition ${
-                  isActive
-                    ? "border-violet-200 bg-white ring-2 ring-violet-500/10"
-                    : job.stage === "ready" || job.stage === "done"
-                      ? "border-emerald-200 bg-white"
-                      : "border-slate-200 bg-white"
-                }`}
+                className={cx(
+                  "space-y-3 rounded-2xl border bg-background-primary-default p-4 shadow-xs transition-colors",
+                  isActive ? "border-accent-400" : "border-border-button-default",
+                )}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${badge.cls}`}
-                      >
-                        {isActive && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <Chip variant="bold" color={badge.color} className="gap-1.5">
+                        {isActive && <Spinner size="xs" className="text-current" />}
                         {badge.text}
-                      </span>
-                      <span dir="ltr" className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs text-slate-600">
+                      </Chip>
+                      <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
                         {job.startSec === 0 && job.endSec === 0
                           ? "فيديو كامل"
                           : `${fmtTime(job.startSec)} → ${fmtTime(job.endSec)}`}
-                      </span>
+                      </Chip>
                       {job.autoPublish && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
-                          🚀 نشر تلقائي
-                        </span>
+                        <Chip variant="caption" color="lime">
+                          نشر تلقائي
+                        </Chip>
                       )}
                       {isActive && <Elapsed createdAt={job.createdAt} />}
                     </div>
-                    <h3 className="text-base font-bold text-slate-900">{job.title}</h3>
+                    <h3 className="text-body-medium text-text-primary">{job.title}</h3>
                     {(job.compositionSnapshot || job.targetAccountId) && (
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        {job.targetAccountId && (() => {
-                          const acc = accounts.find((a) => a.id === job.targetAccountId);
-                          return acc ? (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-red-50 px-2 py-0.5 font-semibold text-red-700">
-                              <Youtube className="h-3 w-3" />
-                              {acc.channelTitle}
-                            </span>
-                          ) : null;
-                        })()}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {job.targetAccountId &&
+                          (() => {
+                            const acc = accounts.find((a) => a.id === job.targetAccountId);
+                            return acc ? (
+                              <Chip variant="caption" color="rose" className="gap-1">
+                                <RiYoutubeLine className="size-3.5" aria-hidden />
+                                {acc.channelTitle}
+                              </Chip>
+                            ) : null;
+                          })()}
                         {job.compositionSnapshot && (
                           <>
-                            <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
+                            <Chip variant="caption" color="purple">
                               قالب: {job.compositionSnapshot.name}
-                            </span>
-                            <span dir="ltr" className="font-mono text-[10px] text-slate-400">
+                            </Chip>
+                            <span
+                              dir="ltr"
+                              className="font-mono text-caption-1-regular text-text-tertiary tabular-nums"
+                            >
                               rev {job.compositionSnapshot.revisionId.slice(0, 8)}
                             </span>
                           </>
@@ -463,100 +576,103 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                       </div>
                     )}
                   </div>
+
                   <div className="flex items-center gap-2">
-                    <div
-                      className={`rounded-2xl px-3.5 py-1.5 text-center font-mono text-lg font-extrabold ${
+                    <Chip
+                      variant="bold"
+                      color={
                         job.stage === "failed"
-                          ? "bg-rose-50 text-rose-600"
+                          ? "rose"
                           : job.stage === "ready" || job.stage === "done"
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-violet-50 text-violet-700"
-                      }`}
+                            ? "lime"
+                            : "purple"
+                      }
+                      dir="ltr"
+                      className="px-2.5 py-1 font-mono text-body-medium tabular-nums"
                     >
                       {pct}%
-                    </div>
+                    </Chip>
 
                     {(job.stage === "failed" || job.stage === "cancelled") && (
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        size="small"
+                        leadingIcon={RiRestartLine}
                         disabled={busyJobId === job.id}
                         onClick={() => handleRetryJob(job.id)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-50"
                       >
-                        {busyJobId === job.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <RotateCcw className="h-3.5 w-3.5" />
-                        )}
                         إعادة المحاولة
-                      </button>
+                      </Button>
                     )}
 
                     {isActive && (
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="small"
+                        iconOnly
+                        leadingIcon={RiCloseCircleLine}
                         disabled={busyJobId === job.id}
                         onClick={() => handleCancelJob(job.id)}
                         aria-label="إلغاء"
                         title="إلغاء المهمة"
-                        className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-amber-50 hover:text-amber-600 disabled:opacity-50"
-                      >
-                        <XCircle className="h-4 w-4" />
-                      </button>
+                      />
                     )}
 
-                    <button
+                    <Button
                       type="button"
-                      disabled={busyJobId === job.id || job.stage === "uploading" || job.stage === "uploadUncertain"}
+                      variant="secondary"
+                      size="small"
+                      iconOnly
+                      leadingIcon={RiDeleteBinLine}
+                      disabled={
+                        busyJobId === job.id ||
+                        job.stage === "uploading" ||
+                        job.stage === "uploadUncertain"
+                      }
                       onClick={() => handleDeleteJob(job.id)}
                       aria-label="حذف"
                       title="حذف المهمة"
-                      className="rounded-xl border border-slate-200 p-2 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    />
                   </div>
                 </div>
-                <div className="space-y-2.5">
-                  <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                    {isActive && pct === 0 ? (
-                      <div className="animate-shimmer h-full w-1/3 rounded-full bg-gradient-to-l from-violet-500/70 via-indigo-400 to-sky-400/70" />
-                    ) : (
-                      <div
-                        className={`relative h-full rounded-full transition-all duration-500 ${
-                          job.stage === "failed"
-                            ? "bg-rose-500"
-                            : job.stage === "done" || job.stage === "ready"
-                              ? "bg-gradient-to-l from-emerald-500 to-teal-500"
-                              : "bg-gradient-to-l from-violet-600 via-indigo-500 to-sky-500"
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      >
-                        {isActive && (
-                          <div className="animate-shimmer absolute inset-0 w-1/2 bg-gradient-to-r from-transparent via-white/40 to-transparent" />
-                        )}
-                      </div>
-                    )}
-                  </div>
+
+                {/* Progress Track */}
+                <div className="space-y-2">
+                  <ProgressTrack
+                    percentage={pct}
+                    size="lg"
+                    isIndeterminate={isActive && pct === 0}
+                    className={
+                      job.stage === "failed"
+                        ? "text-status-rose-text"
+                        : job.stage === "ready" || job.stage === "done"
+                          ? "text-status-lime-text"
+                          : "text-accent-600"
+                    }
+                  />
+
                   {localizedErr ? (
                     <div className="space-y-2.5">
-                      <div className="rounded-2xl border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 text-xs text-rose-800">
-                        <p className="font-semibold leading-relaxed">{localizedErr.friendly}</p>
-                        {localizedErr.technical && (
-                          <details className="mt-2">
-                            <summary className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-800">
-                              <ChevronDown className="h-3 w-3" />
-                              التفاصيل التقنية
-                            </summary>
-                            <pre
-                              dir="ltr"
-                              className="mt-1.5 max-h-28 overflow-auto rounded-lg bg-white/80 p-2 font-mono text-[10px] whitespace-pre-wrap text-slate-600"
-                            >
-                              {localizedErr.technical}
-                            </pre>
-                          </details>
-                        )}
-                      </div>
+                      <Notification
+                        status="error"
+                        title={localizedErr.friendly}
+                        dismissible={false}
+                      />
+                      {localizedErr.technical && (
+                        <details className="rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2 text-caption-1-regular">
+                          <summary className="cursor-pointer font-semibold text-text-secondary">
+                            التفاصيل التقنية
+                          </summary>
+                          <pre
+                            dir="ltr"
+                            className="mt-1.5 max-h-28 overflow-auto rounded-lg bg-background-primary-default p-2 font-mono text-caption-1-regular whitespace-pre-wrap text-text-secondary"
+                          >
+                            {localizedErr.technical}
+                          </pre>
+                        </details>
+                      )}
                       {localizedErr.isBotCheck && (
                         <CookiesRecoveryCard
                           onNotify={onNotify}
@@ -566,78 +682,106 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                       )}
                     </div>
                   ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
-                        {isActive && <Zap className="h-3.5 w-3.5 text-amber-500" />}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-caption-1-medium">
+                      <span className="inline-flex items-center gap-1.5 text-text-secondary">
+                        {isActive && <RiFlashlightLine className="size-3.5 text-accent-600" aria-hidden />}
                         {prog.cleanStatus || badge.text}
                       </span>
                       {isActive && prog.stagePct !== null && (
-                        <span dir="ltr" className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-600">
+                        <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
                           {badge.text} {prog.stagePct}%
-                        </span>
+                        </Chip>
                       )}
                     </div>
                   )}
                 </div>
+
+                {/* 4-Step Pipeline Indicator */}
                 {job.stage !== "cancelled" && job.stage !== "failed" && (
-                  <div className="grid grid-cols-4 gap-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 p-2">
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default p-1.5 sm:grid-cols-4">
                     {PIPELINE_STEPS.map((st, idx) => {
                       const done = curStep > idx || job.stage === "ready" || job.stage === "done";
                       const active = curStep === idx && isActive;
                       return (
                         <div
                           key={st.key}
-                          className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[11px] font-bold transition ${
+                          className={cx(
+                            "flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-caption-1-semibold transition-colors",
                             done
-                              ? "bg-emerald-50 text-emerald-700"
+                              ? "bg-status-lime-background text-status-lime-text"
                               : active
-                                ? "bg-violet-600 text-white shadow-sm"
-                                : "text-slate-400"
-                          }`}
+                                ? "bg-accent-600 text-white"
+                                : "text-text-tertiary",
+                          )}
                         >
-                          {done ? <Check className="h-3.5 w-3.5" /> : active ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : st.icon}
+                          {done ? (
+                            <RiCheckLine className="size-3.5 shrink-0" aria-hidden />
+                          ) : active ? (
+                            <Spinner size="xs" className="text-current" />
+                          ) : (
+                            <st.Icon className="size-3.5 shrink-0" aria-hidden />
+                          )}
                           <span className="truncate">{st.label}</span>
                         </div>
                       );
                     })}
                   </div>
                 )}
+
                 {job.stage === "uploadUncertain" && (
-                  <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                    <p>راجع الفيديوهات في استوديو يوتيوب بالحساب المقصود أولاً. لن يتم تكرار الرفع أو حذف الملف تلقائياً.</p>
-                    <div className="flex flex-wrap gap-2">
-                      <button type="button" disabled={busyJobId === job.id} onClick={() => handleResolveUpload(job, true)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-semibold">تم النشر — إدخال معرف الفيديو</button>
-                      <button type="button" disabled={busyJobId === job.id} onClick={() => handleResolveUpload(job, false)} className="rounded-lg border border-amber-300 bg-white px-3 py-2 font-semibold">تأكدت أنه لم يُنشر</button>
-                    </div>
-                  </div>
+                  <Notification
+                    status="information"
+                    title="راجع الفيديوهات في استوديو يوتيوب بالحساب المقصود أولاً"
+                    description="لن يتم تكرار الرفع أو حذف الملف تلقائياً قبل تأكيدك."
+                    dismissible={false}
+                    actions={[
+                      {
+                        label: "تم النشر — إدخال معرف الفيديو",
+                        variant: "secondary",
+                        onClick: () => handleResolveUpload(job, true),
+                      },
+                      {
+                        label: "تأكدت أنه لم يُنشر",
+                        variant: "primary",
+                        onClick: () => handleResolveUpload(job, false),
+                      },
+                    ]}
+                  />
                 )}
-                {(job.stage === "ready" || job.stage === "done" || job.stage === "uploadUncertain" || job.youtubeUrl) && (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                    {(job.stage === "ready" || job.stage === "uploadUncertain" || job.stage === "done") && job.outputFilePath && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPreviewError(null);
-                            setPreviewJob(job);
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
-                        >
-                          <PlayCircle className="h-4 w-4 text-violet-600" />
-                          معاينة الفيديو
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api.revealJobFile(job.id).catch(() => onNotify("تعذر فتح المجلد"))
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                        >
-                          <FolderOpen className="h-4 w-4 text-amber-600" />
-                          فتح المجلد
-                        </button>
-                      </>
-                    )}
+
+                {(job.stage === "ready" ||
+                  job.stage === "done" ||
+                  job.stage === "uploadUncertain" ||
+                  job.youtubeUrl) && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-separator-border pt-3">
+                    {(job.stage === "ready" || job.stage === "uploadUncertain" || job.stage === "done") &&
+                      job.outputFilePath && (
+                        <>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="small"
+                            leadingIcon={RiPlayCircleLine}
+                            onClick={() => {
+                              setPreviewError(null);
+                              setPreviewJob(job);
+                            }}
+                          >
+                            معاينة الفيديو
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="small"
+                            leadingIcon={RiFolderOpenLine}
+                            onClick={() =>
+                              api.revealJobFile(job.id).catch(() => onNotify("تعذر فتح المجلد"))
+                            }
+                          >
+                            فتح المجلد
+                          </Button>
+                        </>
+                      )}
 
                     {(job.stage === "ready" || job.stage === "done") && (
                       <AiLaunchButtons
@@ -655,14 +799,15 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                     )}
 
                     {job.stage === "ready" && (
-                      <button
+                      <Button
                         type="button"
+                        variant="primary"
+                        size="small"
+                        leadingIcon={RiUploadCloud2Line}
                         onClick={() => openPublish(job)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"
                       >
-                        <UploadCloud className="h-4 w-4" />
                         انشر على يوتيوب
-                      </button>
+                      </Button>
                     )}
 
                     {job.youtubeUrl && (
@@ -671,67 +816,69 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                           href={job.youtubeUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-bold text-red-700 hover:bg-red-100"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-status-rose-text transition-colors hover:bg-background-primary-hover"
                         >
-                          <ExternalLink className="h-4 w-4" />
+                          <RiExternalLinkLine className="size-4" aria-hidden />
                           افتح على يوتيوب
                         </a>
-                        <button
+                        <Button
                           type="button"
-                          onClick={() => handleGetPublishedTranscript(job)}
+                          variant="secondary"
+                          size="small"
+                          leadingIcon={RiFileTextLine}
                           disabled={transcriptLoadingId === job.id}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          onClick={() => handleGetPublishedTranscript(job)}
                         >
-                          {transcriptLoadingId === job.id ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : (
-                            <FileText className="h-4 w-4" />
-                          )}
-                          الترانسكريبت
-                        </button>
+                          {transcriptLoadingId === job.id ? "جاري الجلب…" : "الترانسكريبت"}
+                        </Button>
                       </>
                     )}
                   </div>
                 )}
-              </div>
+              </article>
             );
           })}
         </div>
       )}
-      {publishTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
-          <div role="dialog" aria-modal="true" aria-label="النشر على قناتك" className="w-full max-w-lg space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">النشر على قناتك</h3>
-              <button
-                type="button"
-                disabled={publishing}
-                onClick={() => setPublishTarget(null)}
-                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
 
-            {accounts.length === 0 ? (
-              <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-5 text-center">
-                <p className="text-sm font-medium text-slate-700">اربط قناتك على يوتيوب الأول بضغطة واحدة:</p>
-                <button
-                  type="button"
-                  onClick={onConnectYoutube}
-                  className="inline-flex items-center gap-2 rounded-full bg-red-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-red-700"
-                >
-                  <Youtube className="h-4 w-4" />
-                  تسجيل الدخول بحساب جوجل
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handlePublishSubmit} className="space-y-3 text-xs">
-                {accounts.length > 1 && (
+      {/* BoardUI Publish Modal */}
+      <Modal
+        isOpen={Boolean(publishTarget)}
+        onOpenChange={(next) => {
+          if (!next && !publishing) setPublishTarget(null);
+        }}
+        size="md"
+        aria-label="النشر على قناتك"
+      >
+        <ModalHeader
+          title="النشر على قناتك"
+          description="اختر القناة والخصوصية والوصف قبل رفع الفيديو على يوتيوب."
+        />
+        <ModalBody className="space-y-4">
+          {accounts.length === 0 ? (
+            <div className="space-y-3 rounded-2xl border border-separator-border bg-background-secondary-default p-5 text-center">
+              <p className="text-body-2-medium text-text-secondary">
+                اربط قناتك على يوتيوب أولاً بخطوة واحدة:
+              </p>
+              <Button
+                type="button"
+                variant="primary"
+                size="medium"
+                leadingIcon={RiYoutubeLine}
+                onClick={onConnectYoutube}
+              >
+                تسجيل الدخول بحساب جوجل
+              </Button>
+            </div>
+          ) : (
+            <form id="publish-video-form" onSubmit={handlePublishSubmit} className="space-y-3.5">
+              {accounts.length > 1 && (
+                <label className="block space-y-1 text-caption-1-semibold text-text-secondary">
+                  <span>القناة</span>
                   <select
                     value={accountId || accounts[0].id}
                     onChange={(e) => setAccountId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900"
+                    className={SELECT_CLS}
                   >
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -739,249 +886,247 @@ export const QueuePage: React.FC<Props> = ({ jobs, loadState, accounts, onNotify
                       </option>
                     ))}
                   </select>
-                )}
+                </label>
+              )}
 
-                <div className="space-y-1">
-                  <input
-                    type="text"
-                    required
-                    maxLength={100}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="عنوان الفيديو (بحد أقصى 100 حرف)"
-                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-slate-900"
+              <Input
+                label="عنوان الفيديو"
+                isRequired
+                maxLength={100}
+                value={title}
+                onChange={(val) => setTitle(val)}
+                placeholder="عنوان الفيديو (بحد أقصى 100 حرف)"
+                hint={`${title.length} / 100`}
+              />
+
+              <Textarea
+                label="الوصف (اختياري)"
+                rows={3}
+                value={description}
+                onChange={(val) => setDescription(val)}
+                placeholder="الصق وصف DeepSeek أو ChatGPT أو Gemini هنا"
+              />
+
+              <Input
+                label="الوسوم (اختياري)"
+                value={tagsRaw}
+                onChange={(val) => setTagsRaw(val)}
+                placeholder="التاجز مفصولة بفواصل (اختياري)"
+              />
+
+              <div className="flex items-center gap-3 rounded-xl border border-dashed border-border-button-default bg-background-secondary-default p-3">
+                {thumbPreview ? (
+                  <img
+                    src={thumbPreview}
+                    alt="الصورة المصغرة"
+                    className="h-12 w-20 rounded-lg border border-separator-border object-cover"
                   />
-                  <div className="flex justify-end text-[10px] text-slate-400" dir="ltr">
-                    {title.length} / 100
+                ) : (
+                  <div className="flex h-12 w-20 items-center justify-center rounded-lg bg-background-tertiary-default text-text-tertiary">
+                    <RiImageAddLine className="size-5" aria-hidden />
                   </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-body-2-medium text-text-primary">الصورة المصغرة (اختياري)</p>
+                  <p className="text-caption-1-regular text-text-tertiary">
+                    تُرفع تلقائياً مع الفيديو على يوتيوب
+                  </p>
                 </div>
+                <label className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-border-button-default bg-background-primary-default px-3 text-caption-1-semibold text-text-primary hover:bg-background-primary-hover">
+                  اختيار صورة
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] ?? null;
+                      setThumbFile(f);
+                      if (thumbPreview) URL.revokeObjectURL(thumbPreview);
+                      setThumbPreview(f ? URL.createObjectURL(f) : null);
+                    }}
+                  />
+                </label>
+              </div>
 
-                <textarea
-                  rows={3}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="الوصف (اختياري — الصق وصف ChatGPT / Gemini هنا)"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-slate-900"
-                />
-
-                <input
-                  type="text"
-                  value={tagsRaw}
-                  onChange={(e) => setTagsRaw(e.target.value)}
-                  placeholder="التاجز مفصولة بفواصل (اختياري)"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-slate-900"
-                />
-
-                <div className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-2.5">
-                  {thumbPreview ? (
-                    <img src={thumbPreview} alt="Thumbnail" className="h-12 w-20 rounded-lg border border-slate-200 object-cover" />
-                  ) : (
-                    <div className="flex h-12 w-20 items-center justify-center rounded-lg bg-slate-200/70 text-slate-400">
-                      <ImagePlus className="h-5 w-5" />
-                    </div>
-                  )}
-                  <div className="flex-1">
-                    <p className="font-semibold text-slate-700">الصورة المصغرة (اختياري)</p>
-                    <p className="text-[11px] text-slate-500">تترفع تلقائياً مع الفيديو على يوتيوب</p>
-                  </div>
-                  <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100">
-                    اختيار صورة
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0] ?? null;
-                        setThumbFile(f);
-                        if (thumbPreview) URL.revokeObjectURL(thumbPreview);
-                        setThumbPreview(f ? URL.createObjectURL(f) : null);
-                      }}
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-caption-1-semibold text-text-secondary">
+                  <span>الخصوصية</span>
                   <select
                     value={privacyStatus}
                     disabled={scheduleEnabled}
-                    onChange={(e) => setPrivacyStatus(e.target.value as "unlisted" | "private" | "public")}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 disabled:opacity-50"
+                    onChange={(e) =>
+                      setPrivacyStatus(e.target.value as "unlisted" | "private" | "public")
+                    }
+                    className={SELECT_CLS}
                   >
                     <option value="unlisted">غير مدرج (Unlisted)</option>
                     <option value="private">خاص (Private)</option>
-                    <option value="public">عام (Public)</option>
+                    <option value="public">علني (Public)</option>
                   </select>
-
-                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={scheduleEnabled}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setScheduleEnabled(checked);
-                        if (checked && !scheduleLocal) setScheduleLocal(computeNextSmartSlot(dailyHour));
-                      }}
-                      className="h-4 w-4 accent-violet-600"
-                    />
-                    جدولة ذكية يومياً
-                  </label>
-                </div>
-
-                {scheduleEnabled && (
-                  <div className="space-y-2 rounded-xl border border-violet-200 bg-violet-50/60 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 font-semibold text-violet-800">
-                        <CalendarClock className="h-3.5 w-3.5" />
-                        ساعة النشر اليومية
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="time"
-                          value={dailyHour}
-                          onChange={(e) => {
-                            setDailyHour(e.target.value);
-                            setScheduleLocal(computeNextSmartSlot(e.target.value));
-                          }}
-                          className="rounded-lg border border-violet-300 bg-white px-2 py-1 font-mono text-slate-900"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setScheduleLocal(computeNextSmartSlot(dailyHour))}
-                          className="rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-violet-700"
-                        >
-                          أقرب يوم فاضي
-                        </button>
-                      </div>
-                    </div>
-                    <input
-                      type="datetime-local"
-                      required
-                      value={scheduleLocal}
-                      onChange={(e) => setScheduleLocal(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900"
-                    />
-                  </div>
-                )}
-
-                <label className="flex cursor-pointer items-center gap-2 text-slate-600">
-                  <input
-                    type="checkbox"
-                    checked={deleteLocal}
-                    onChange={(e) => setDeleteLocal(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-600"
-                  />
-                  امسح الفيديو من اللابتوب تلقائياً بعد اكتمال الرفع لتوفير المساحة
                 </label>
 
-                {publishError && (
-                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-                    {publishError}
+                <div className="flex items-end">
+                  <div className="flex h-9 w-full items-center rounded-lg border border-border-button-default bg-background-secondary-default px-3">
+                    <Switch
+                      size="sm"
+                      isSelected={scheduleEnabled}
+                      onChange={(checked) => {
+                        setScheduleEnabled(checked);
+                        if (checked && !scheduleLocal) {
+                          setScheduleLocal(computeNextSmartSlot(dailyHour));
+                        }
+                      }}
+                    >
+                      <span className="text-caption-1-semibold text-text-primary">
+                        جدولة ذكية يومياً
+                      </span>
+                    </Switch>
                   </div>
-                )}
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    disabled={publishing}
-                    onClick={() => setPublishTarget(null)}
-                    className="rounded-xl border border-slate-300 px-4 py-2 text-slate-700 hover:bg-slate-100 disabled:opacity-40"
-                  >
-                    إلغاء
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={publishing}
-                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                  >
-                    {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
-                    رفع الآن
-                  </button>
                 </div>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-      {previewJob && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
-          onClick={() => {
+              </div>
+
+              {scheduleEnabled && (
+                <div className="space-y-2.5 rounded-xl border border-border-button-default bg-background-secondary-default p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-caption-1-semibold text-text-primary">
+                      <RiCalendarScheduleLine className="size-4 text-accent-600" aria-hidden />
+                      ساعة النشر اليومية
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="time"
+                        dir="ltr"
+                        value={dailyHour}
+                        onChange={(e) => {
+                          setDailyHour(e.target.value);
+                          setScheduleLocal(computeNextSmartSlot(e.target.value));
+                        }}
+                        className="h-8 rounded-lg border border-border-button-default bg-background-primary-default px-2 font-mono text-caption-1-semibold text-text-primary tabular-nums"
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => setScheduleLocal(computeNextSmartSlot(dailyHour))}
+                      >
+                        أقرب يوم متاح
+                      </Button>
+                    </div>
+                  </div>
+                  <input
+                    type="datetime-local"
+                    dir="ltr"
+                    required
+                    value={scheduleLocal}
+                    onChange={(e) => setScheduleLocal(e.target.value)}
+                    className={`${SELECT_CLS} font-mono tabular-nums`}
+                  />
+                </div>
+              )}
+
+              <Switch size="sm" isSelected={deleteLocal} onChange={setDeleteLocal}>
+                <span className="text-caption-1-medium text-text-secondary">
+                  حذف الفيديو من الجهاز تلقائياً بعد اكتمال الرفع
+                </span>
+              </Switch>
+
+              {publishError && <Notification status="error" title={publishError} dismissible={false} />}
+            </form>
+          )}
+        </ModalBody>
+        {accounts.length > 0 && (
+          <ModalFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={publishing}
+              onClick={() => setPublishTarget(null)}
+            >
+              إلغاء
+            </Button>
+            <Button
+              type="submit"
+              form="publish-video-form"
+              variant="primary"
+              leadingIcon={RiUploadCloud2Line}
+              disabled={publishing}
+            >
+              {publishing ? "جاري الرفع…" : "رفع الآن"}
+            </Button>
+          </ModalFooter>
+        )}
+      </Modal>
+
+      {/* BoardUI Video Preview Modal */}
+      <Modal
+        isOpen={Boolean(previewJob)}
+        onOpenChange={(next) => {
+          if (!next) {
             setPreviewJob(null);
             setPreviewError(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`معاينة: ${previewJob.title}`}
-            className="w-full max-w-3xl space-y-3 rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="truncate text-sm font-bold text-slate-900">معاينة: {previewJob.title}</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setPreviewJob(null);
-                  setPreviewError(null);
-                }}
-                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            {previewError ? (
-              <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-center text-xs font-semibold text-rose-700">
-                {previewError}
-              </div>
-            ) : (
+          }
+        }}
+        size="xl"
+        aria-label={previewJob ? `معاينة: ${previewJob.title}` : "معاينة الفيديو"}
+      >
+        <ModalHeader title={previewJob ? `معاينة: ${previewJob.title}` : "معاينة الفيديو"} />
+        <ModalBody>
+          {previewError ? (
+            <Notification status="error" title={previewError} dismissible={false} />
+          ) : (
+            previewJob && (
               <VideoPreviewPlayer
                 src={api.jobVideoUrl(previewJob.id)}
                 title={previewJob.title}
-                onError={() => setPreviewError("تعذر تشغيل ملف الفيديو — تأكد إنه لم يُحذف من الجهاز.")}
+                onError={() =>
+                  setPreviewError("تعذر تشغيل ملف الفيديو. تأكد من عدم حذفه من الجهاز.")
+                }
               />
-            )}
-          </div>
-        </div>
-      )}
-      {transcriptModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
-          <div role="dialog" aria-modal="true" aria-label="نص الفيديو" className="w-full max-w-2xl space-y-3 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h3 className="truncate text-sm font-bold text-slate-900">{transcriptModal.title}</h3>
-              <button
-                type="button"
-                onClick={() => setTranscriptModal(null)}
-                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <textarea
-              readOnly
-              rows={12}
-              value={transcriptModal.text}
-              className="w-full rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800"
-            />
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(transcriptModal.text);
-                    onNotify("تم نسخ النص للحافظة ✓");
-                  } catch {
-                    onNotify("تعذر النسخ التلقائي — حدد النص واضغط Ctrl+C");
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
-              >
-                <Copy className="h-3.5 w-3.5" /> نسخ النص
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            )
+          )}
+        </ModalBody>
+      </Modal>
+
+      {/* BoardUI Transcript Modal */}
+      <Modal
+        isOpen={Boolean(transcriptModal)}
+        onOpenChange={(next) => {
+          if (!next) setTranscriptModal(null);
+        }}
+        size="lg"
+        aria-label="نص الفيديو"
+      >
+        <ModalHeader title={transcriptModal?.title ?? "نص الفيديو"} />
+        <ModalBody>
+          <Textarea
+            aria-label="نص الترانسكريبت"
+            isReadOnly
+            rows={12}
+            value={transcriptModal?.text ?? ""}
+          />
+        </ModalBody>
+        <ModalFooter>
+          <Button type="button" variant="secondary" onClick={() => setTranscriptModal(null)}>
+            إغلاق
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            leadingIcon={RiFileCopyLine}
+            onClick={async () => {
+              if (!transcriptModal) return;
+              try {
+                await navigator.clipboard.writeText(transcriptModal.text);
+                onNotify("تم نسخ النص إلى الحافظة.");
+              } catch {
+                onNotify("تعذر النسخ التلقائي. حدد النص واضغط Ctrl+C.");
+              }
+            }}
+          >
+            نسخ النص
+          </Button>
+        </ModalFooter>
+      </Modal>
     </div>
   );
 };

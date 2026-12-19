@@ -1,7 +1,22 @@
 import React, { useRef, useState } from "react";
-import { ClipboardPaste, ExternalLink, Loader2, Play, Plus, Trash2, Wand2, X, Zap } from "lucide-react";
+import {
+  RiAddLine,
+  RiClipboardLine,
+  RiCloseLine,
+  RiDeleteBinLine,
+  RiExternalLinkLine,
+  RiFlashlightLine,
+  RiMagicLine,
+  RiPlayFill,
+} from "@remixicon/react";
 import { api } from "@/api";
 import { AiLaunchButtons } from "@/components/AiLaunchButtons";
+import { Chip } from "@/components/base/badges/chip";
+import { Button } from "@/components/base/buttons/button";
+import { Input } from "@/components/base/input/input";
+import { Spinner } from "@/components/base/spinner/spinner";
+import { Switch } from "@/components/base/switch/switch";
+import { Textarea } from "@/components/base/textarea/textarea";
 import {
   buildHookClipPreviewApiUrl,
   buildYouTubeHookPreviewUrl,
@@ -17,6 +32,7 @@ import {
   type HookVisualFilter,
   type TranscriptSegment,
 } from "@/types";
+import { cx } from "@/utils/cx";
 
 interface Props {
   config: HookIntroConfig;
@@ -43,10 +59,13 @@ export function createDefaultHookIntro(): HookIntroConfig {
   };
 }
 
+const SELECT_CLS =
+  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-2.5 text-caption-1-semibold text-text-primary outline-none transition-colors focus:border-accent-500 focus:ring-2 focus:ring-border-focus-ring";
+
 /**
  * Modular Progressive-Disclosure Hook Intro Panel ("تشاهدون في هذه الحلقة 🔥")
- * Supports 1-click ChatGPT/Gemini Round-Trip (auto-fetching transcript scoped to clip range),
- * instant local auto-suggestion, and full manual editing.
+ * Supports 1-click DeepSeek / ChatGPT / Gemini round-trip (scoped to clip range),
+ * local auto-suggestion, zoomed range sliders, and native/YouTube preview.
  */
 export const HookIntroPanel: React.FC<Props> = ({
   config,
@@ -88,24 +107,35 @@ export const HookIntroPanel: React.FC<Props> = ({
   const previewMoment = previewMomentIndex === null ? null : config.moments[previewMomentIndex] ?? null;
   const source = localFilePath ? `local:${localFilePath}` : videoUrl;
   const first = config.moments[0];
-  const fullSrc = first && source
-    ? buildHookClipPreviewApiUrl(source, first.startSec, first.endSec, { config, mainStart: rangeStart, fullHook: true })
-    : null;
-  const tooLong = config.moments.length > 32 ||
+  const fullSrc =
+    first && source
+      ? buildHookClipPreviewApiUrl(source, first.startSec, first.endSec, {
+          config,
+          mainStart: rangeStart,
+          fullHook: true,
+        })
+      : null;
+  const tooLong =
+    config.moments.length > 32 ||
     config.moments.reduce((sum, m) => sum + m.endSec - m.startSec, 0) > 300;
-  const editedSrc = previewMoment && source
-    ? buildHookClipPreviewApiUrl(source, previewMoment.startSec, previewMoment.endSec, { config, mainStart: rangeStart })
-    : null;
-  const rawPreviewSrc = previewMoment && source
-    ? buildHookClipPreviewApiUrl(source, previewMoment.startSec, previewMoment.endSec)
-    : null;
+  const editedSrc =
+    previewMoment && source
+      ? buildHookClipPreviewApiUrl(source, previewMoment.startSec, previewMoment.endSec, {
+          config,
+          mainStart: rangeStart,
+        })
+      : null;
+  const rawPreviewSrc =
+    previewMoment && source
+      ? buildHookClipPreviewApiUrl(source, previewMoment.startSec, previewMoment.endSec)
+      : null;
   const nativePreviewSrc = rendered ?? rawPreviewSrc;
-  const youtubePreviewSrc = previewMoment && videoUrl
-    ? buildYouTubeHookPreviewUrl(videoUrl, previewMoment.startSec, previewMoment.endSec)
-    : null;
-  const youtubeWatchUrl = previewMoment && videoUrl
-    ? buildYouTubeWatchAtUrl(videoUrl, previewMoment.startSec)
-    : null;
+  const youtubePreviewSrc =
+    previewMoment && videoUrl
+      ? buildYouTubeHookPreviewUrl(videoUrl, previewMoment.startSec, previewMoment.endSec)
+      : null;
+  const youtubeWatchUrl =
+    previewMoment && videoUrl ? buildYouTubeWatchAtUrl(videoUrl, previewMoment.startSec) : null;
 
   function openPreview(idx: number, src: string | null = null) {
     setFullPreview(null);
@@ -121,17 +151,26 @@ export const HookIntroPanel: React.FC<Props> = ({
     const current = config.moments[index];
     if (!current) return;
     const minimumDuration = 0.5;
-    const nextStart = patch.startSec === undefined
-      ? current.startSec
-      : Math.max(rangeStart, Math.min(patch.startSec, rangeEnd - minimumDuration));
-    const nextEnd = patch.endSec === undefined
-      ? current.endSec
-      : Math.min(rangeEnd, Math.max(patch.endSec, nextStart + minimumDuration));
+    const nextStart =
+      patch.startSec === undefined
+        ? current.startSec
+        : Math.max(rangeStart, Math.min(patch.startSec, rangeEnd - minimumDuration));
+    const nextEnd =
+      patch.endSec === undefined
+        ? current.endSec
+        : Math.min(rangeEnd, Math.max(patch.endSec, nextStart + minimumDuration));
     onChange({
       ...config,
-      moments: config.moments.map((moment, i) => i === index
-        ? { ...moment, ...patch, startSec: nextStart, endSec: Math.max(nextStart + minimumDuration, nextEnd) }
-        : moment),
+      moments: config.moments.map((moment, i) =>
+        i === index
+          ? {
+              ...moment,
+              ...patch,
+              startSec: nextStart,
+              endSec: Math.max(nextStart + minimumDuration, nextEnd),
+            }
+          : moment,
+      ),
     });
   }
 
@@ -140,7 +179,7 @@ export const HookIntroPanel: React.FC<Props> = ({
     const url = videoUrl?.trim();
     if (url) {
       if (transcriptCacheRef.current?.url === url) return transcriptCacheRef.current.promise;
-      onNotify("جاري سحب ترانسكريبت المقطع المحدد تلقائياً...");
+      onNotify("جاري جلب ترانسكريبت المقطع المحدد…");
       const promise = api.fetchTranscript(url).then((res) => res.segments ?? []);
       transcriptCacheRef.current = { url, promise };
       try {
@@ -163,19 +202,19 @@ export const HookIntroPanel: React.FC<Props> = ({
     try {
       const segs = await ensureSegments();
       if (segs.length === 0) {
-        onNotify("لا يوجد ترانسكريبت لهذا الفيديو — تقدر تضيف لقطات الهوك يدوياً.");
+        onNotify("لا يوجد ترانسكريبت لهذا الفيديو. يمكنك إضافة لقطات الهوك يدوياً.");
         return;
       }
       const { moments } = await api.suggestHooks(segs, clipStartSec, clipEndSec, 3);
       if (scopeRef.current !== scope) return;
       if (moments.length === 0) {
-        onNotify("لم يتم العثور على لقطات كافية داخل هذا النطاق — جرب إضافتها يدوياً أو عبر ChatGPT.");
+        onNotify("لم يُعثر على لقطات كافية داخل هذا النطاق. أضفها يدوياً أو عبر الذكاء الاصطناعي.");
       } else {
         onChange({ ...configRef.current, enabled: true, moments });
-        onNotify(`تم اقتراح ${moments.length} لقطات هوك من داخل نطاق المقطع فقط!`);
+        onNotify(`تم اقتراح ${moments.length} لقطات هوك من داخل نطاق المقطع.`);
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "تعذر اقتراح الهوكات");
+      onNotify(err instanceof Error ? err.message : "تعذر اقتراح لقطات الهوك.");
     } finally {
       setSuggesting(false);
     }
@@ -190,14 +229,14 @@ export const HookIntroPanel: React.FC<Props> = ({
       const { moments } = await api.parseHooks(aiPasteText.trim(), clipStartSec, clipEndSec);
       if (scopeRef.current !== scope) return;
       if (moments.length === 0) {
-        onNotify("لم يتم العثور على توقيتات داخل نطاق المقطع المحدد — تأكد إن التوقيتات بين البداية والنهاية.");
+        onNotify("لم يُعثر على توقيتات داخل نطاق المقطع المحدد. راجع البداية والنهاية.");
       } else {
         onChange({ ...configRef.current, enabled: true, moments });
         setAiPasteText("");
-        onNotify(`تم استخراج ${moments.length} لقطات هوك من داخل نطاق المقطع بنجاح!`);
+        onNotify(`تم استخراج ${moments.length} لقطات هوك من داخل نطاق المقطع.`);
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "تعذر تحليل الرد");
+      onNotify(err instanceof Error ? err.message : "تعذر تحليل رد الذكاء الاصطناعي.");
     } finally {
       setParsing(false);
     }
@@ -207,44 +246,49 @@ export const HookIntroPanel: React.FC<Props> = ({
     const suggested = Math.max(rangeStart + 10, (config.moments.at(-1)?.endSec ?? rangeStart + 10) + 15);
     const base = Math.min(suggested, rangeEnd - 4);
     if (base < rangeStart || base + 4 > rangeEnd) {
-      onNotify("مفيش مساحة كافية لإضافة لقطة جديدة داخل النطاق المحدد.");
+      onNotify("لا توجد مساحة كافية لإضافة لقطة جديدة داخل النطاق المحدد.");
       return;
     }
     onChange({
       ...config,
       enabled: true,
-      moments: [...config.moments, { startSec: base, endSec: base + 4, label: `لقطة هوك #${config.moments.length + 1}` }],
+      moments: [
+        ...config.moments,
+        { startSec: base, endSec: base + 4, label: `لقطة هوك #${config.moments.length + 1}` },
+      ],
     });
   }
 
   return (
-    <div className="rounded-2xl border border-border-button-default bg-background-secondary-default/50 p-3">
+    <div className="rounded-2xl border border-border-button-default bg-background-secondary-default p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-text-primary">
+        <label className="inline-flex cursor-pointer items-center gap-2 text-body-2-semibold text-text-primary">
           <input
             type="checkbox"
             data-testid="hook-intro-toggle"
             checked={config.enabled}
             onChange={(e) => onChange({ ...config, enabled: e.target.checked })}
-            className="h-4 w-4 accent-accent-600"
+            className="size-4 accent-accent-600"
           />
-          <Zap className="h-3.5 w-3.5 text-amber-500" />
+          <RiFlashlightLine className="size-4 text-status-yellow-text" aria-hidden />
           <span>انترو هوك (تشاهدون في هذا الفيديو)</span>
           {config.enabled && config.moments.length > 0 && (
-            <span className="rounded-full bg-accent-100 px-2 py-0.5 text-[10px] font-bold text-accent-700">
+            <Chip variant="caption" color="purple">
               {config.moments.length} لقطات
-            </span>
+            </Chip>
           )}
         </label>
-        <span className="text-[11px] text-text-tertiary">فلتر سينمائي + شارة + فلاش ترانزيشن</span>
+        <span className="text-caption-1-regular text-text-tertiary">
+          فلتر سينمائي + شارة + انتقال سريع
+        </span>
       </div>
 
       {config.enabled && (
         <div className="mt-3 space-y-3 border-t border-separator-border pt-3">
-          {/* Step 1: Send to ChatGPT / Gemini OR Auto-Suggest locally */}
+          {/* Step 1: DeepSeek / ChatGPT / Gemini OR Auto-Suggest */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-bold text-text-secondary">
-              1) استخرج أقوى لقطات الهوك:
+            <span className="text-caption-1-semibold text-text-secondary">
+              1. استخرج أقوى لقطات الهوك:
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
               <AiLaunchButtons
@@ -263,29 +307,28 @@ export const HookIntroPanel: React.FC<Props> = ({
                   return prompt;
                 }}
               />
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiMagicLine}
                 disabled={suggesting}
                 onClick={handleAutoSuggest}
-                className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
               >
-                <Wand2 className="h-3.5 w-3.5" />
-                {suggesting ? "جاري التحليل..." : "اقتراح تلقائي"}
-              </button>
+                {suggesting ? "جاري التحليل…" : "اقتراح تلقائي"}
+              </Button>
             </div>
           </div>
 
-          {/* Step 2: Paste ChatGPT/Gemini reply back */}
+          {/* Step 2: Paste AI reply back */}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold text-text-secondary">
-              2) الصق رد ChatGPT / Gemini هنا (البرنامج هيفهم التوقيتات تلقائياً):
-            </label>
-            <div className="flex gap-2">
-              <textarea
+            <div className="flex items-end gap-2">
+              <Textarea
+                label="2. الصق رد DeepSeek أو ChatGPT أو Gemini هنا (يُستخرج تلقائياً)"
                 rows={2}
                 data-testid="hook-ai-paste-input"
                 value={aiPasteText}
-                onChange={(e) => setAiPasteText(e.target.value)}
+                onChange={(val) => setAiPasteText(val)}
                 onPaste={(e) => {
                   const pasted = e.clipboardData.getData("text");
                   if (pasted && /\d{1,2}:\d{2}/.test(pasted)) {
@@ -293,11 +336,19 @@ export const HookIntroPanel: React.FC<Props> = ({
                     const scope = scopeRef.current;
                     setTimeout(async () => {
                       try {
-                        const { moments } = await api.parseHooks(pasted.trim(), clipStartSec, clipEndSec);
-                        if (moments.length > 0 && scopeRef.current === scope && pasteTokenRef.current === token) {
+                        const { moments } = await api.parseHooks(
+                          pasted.trim(),
+                          clipStartSec,
+                          clipEndSec,
+                        );
+                        if (
+                          moments.length > 0 &&
+                          scopeRef.current === scope &&
+                          pasteTokenRef.current === token
+                        ) {
                           onChange({ ...configRef.current, enabled: true, moments });
                           setAiPasteText("");
-                          onNotify(`تم استخراج وتطبيق ${moments.length} لقطات هوك من داخل نطاق المقطع تلقائياً!`);
+                          onNotify(`تم تطبيق ${moments.length} لقطات هوك من داخل نطاق المقطع.`);
                         }
                       } catch {
                         // user can still click تطبيق manually
@@ -306,70 +357,84 @@ export const HookIntroPanel: React.FC<Props> = ({
                   }
                 }}
                 placeholder={"HOOK: 03:12 - 03:17 | لحظة الاعتراف\nHOOK: 08:45 - 08:50 | الرد القاضي"}
-                className="flex-1 rounded-xl border border-border-button-default bg-background-primary-default p-2 font-mono text-[11px] text-text-primary outline-none focus:border-accent-500"
+                className="min-w-0 flex-1 font-mono"
               />
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="small"
+                leadingIcon={RiClipboardLine}
                 data-testid="hook-ai-parse-btn"
                 disabled={parsing || !aiPasteText.trim()}
                 onClick={handleParseAiReply}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-accent-600 px-3 py-2 text-xs font-bold text-white hover:bg-accent-700 disabled:opacity-40"
               >
-                <ClipboardPaste className="h-3.5 w-3.5" />
                 تطبيق
-              </button>
+              </Button>
             </div>
           </div>
 
           {fullSrc && (
-            <section className="space-y-2 rounded-xl border border-accent-200 bg-white p-3">
+            <section className="space-y-2 rounded-xl border border-border-button-default bg-background-primary-default p-3">
               <div className="flex flex-wrap items-center gap-3">
-                <button type="button" data-testid="full-hook-preview"
-                  className="inline-flex items-center gap-2 rounded-lg bg-accent-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-60"
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="small"
+                  leadingIcon={RiPlayFill}
+                  data-testid="full-hook-preview"
                   disabled={tooLong}
                   onClick={() => {
                     setPreviewMomentIndex(null);
                     setPreviewError(null);
                     setPreviewLoading(fullPreview !== fullSrc);
                     setFullPreview(fullPreview === fullSrc ? null : fullSrc);
-                  }}>
-                  <Play className="h-4 w-4" />
+                  }}
+                >
                   {fullPreview === fullSrc ? "إغلاق المعاينة" : "معاينة الهوك كاملًا بالصوت"}
-                </button>
-                <span className="text-xs text-text-secondary" role="status">
-                  {tooLong ? "حد المعاينة ٣٢ لقطة وخمس دقائق إجمالًا"
-                    : fullPreview === fullSrc && previewLoading ? "جاري تجهيز الهوك فقط…"
-                    : "كل اللقطات بترتيبها الزمني ثم أول ثانيتين من المقطع بدون القالب"}
+                </Button>
+                <span className="text-caption-1-regular text-text-secondary" role="status">
+                  {tooLong
+                    ? "حد المعاينة ٣٢ لقطة وخمس دقائق إجمالًا"
+                    : fullPreview === fullSrc && previewLoading
+                      ? "جاري تجهيز الهوك فقط…"
+                      : "كل اللقطات بترتيبها الزمني ثم أول ثانيتين من المقطع بدون القالب"}
                 </span>
               </div>
               {fullPreview === fullSrc && !tooLong && (
-                <video key={fullSrc} src={fullSrc} autoPlay controls playsInline
+                <video
+                  key={fullSrc}
+                  src={fullSrc}
+                  autoPlay
+                  controls
+                  playsInline
                   aria-label="معاينة الهوك كاملًا بالصوت"
-                  className="max-h-96 w-full rounded-lg bg-slate-950"
+                  className="max-h-96 w-full rounded-lg bg-black"
                   onLoadedData={() => setPreviewLoading(false)}
                   onError={() => {
                     setPreviewLoading(false);
                     setFullPreview(null);
                     onNotify("تعذّر تجهيز الهوك كاملًا. تحقق من المصدر وأوقات اللقطات ثم أعد المحاولة.");
-                  }} />
+                  }}
+                />
               )}
             </section>
           )}
 
           {/* Active Hook Moments List */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-text-secondary">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-caption-1-semibold text-text-secondary">
                 لقطات الانترو ({config.moments.length}):
               </span>
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiAddLine}
                 onClick={addManualMoment}
-                className="inline-flex items-center gap-1 rounded-lg border border-border-button-default bg-background-primary-default px-2 py-1 text-[11px] font-semibold text-accent-700 hover:bg-accent-50"
               >
-                <Plus className="h-3 w-3" />
                 إضافة لقطة يدوياً
-              </button>
+              </Button>
             </div>
 
             {config.moments.length > 0 && (
@@ -377,7 +442,6 @@ export const HookIntroPanel: React.FC<Props> = ({
                 {config.moments.map((m, idx) => {
                   const durSec = Math.max(0.5, m.endSec - m.startSec);
                   const isPreviewing = previewMomentIndex === idx;
-                  // Zoom sliders to ±15s around this moment so dragging works smoothly even on 3-hour streams!
                   const winStart = Math.max(rangeStart, Math.floor((m.startSec - 15) * 10) / 10);
                   const winEnd = Math.min(rangeEnd, Math.ceil((m.endSec + 15) * 10) / 10);
                   const startMax = Math.max(winStart, Math.min(winEnd, m.endSec) - 0.5);
@@ -386,44 +450,45 @@ export const HookIntroPanel: React.FC<Props> = ({
                   return (
                     <div
                       key={idx}
-                      className={`space-y-2 rounded-2xl border p-3 text-xs transition ${
+                      className={cx(
+                        "space-y-2.5 rounded-xl border p-3 transition-colors",
                         isPreviewing
-                          ? "border-accent-400 bg-accent-50/30 shadow-sm"
-                          : "border-border-button-default bg-background-primary-default"
-                      }`}
+                          ? "border-accent-500 bg-background-primary-default shadow-xs"
+                          : "border-border-button-default bg-background-primary-default",
+                      )}
                     >
-                      {/* Row 1: Index + Editable Label + Duration + Preview + Delete */}
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-lg bg-accent-100 px-2 py-0.5 font-mono text-[10px] font-bold text-accent-700">
+                        <Chip variant="caption" color="purple" className="font-mono tabular-nums">
                           #{idx + 1}
-                        </span>
+                        </Chip>
                         <input
                           type="text"
                           value={m.label}
                           onChange={(e) => updateMoment(idx, { label: e.target.value })}
-                          placeholder="وصف اللقطة..."
-                          className="min-w-[140px] flex-1 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold text-text-primary outline-none hover:border-border-button-default focus:border-accent-400 focus:bg-white"
+                          placeholder="وصف اللقطة"
+                          className="min-w-[140px] flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-body-2-medium text-text-primary outline-none hover:border-border-button-default focus:border-accent-500 focus:bg-background-secondary-default"
                         />
-                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-600">
+                        <Chip variant="caption" color="neutral" className="font-mono tabular-nums">
                           {durSec.toFixed(1)} ث
-                        </span>
+                        </Chip>
                         {(localFilePath || (videoUrl && parseYouTubeVideoId(videoUrl))) && (
-                          <button
+                          <Button
                             type="button"
+                            variant={isPreviewing ? "primary" : "secondary"}
+                            size="xs"
+                            leadingIcon={RiPlayFill}
                             data-testid={`hook-preview-${idx}`}
                             onClick={() => (isPreviewing ? setPreviewMomentIndex(null) : openPreview(idx))}
-                            className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-bold transition ${
-                              isPreviewing
-                                ? "bg-accent-600 text-white shadow-sm"
-                                : "border border-accent-200 bg-accent-50 text-accent-700 hover:bg-accent-100"
-                            }`}
                           >
-                            <Play className="h-3 w-3" />
                             {isPreviewing ? "إخفاء المعاينة" : "معاينة"}
-                          </button>
+                          </Button>
                         )}
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          leadingIcon={RiDeleteBinLine}
                           aria-label={`حذف لقطة الهوك ${idx + 1}`}
                           onClick={() => {
                             onChange({ ...config, moments: config.moments.filter((_, i) => i !== idx) });
@@ -432,35 +497,33 @@ export const HookIntroPanel: React.FC<Props> = ({
                               setPreviewMomentIndex(previewMomentIndex - 1);
                             }
                           }}
-                          className="rounded-lg p-1 text-text-placeholder hover:bg-rose-50 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        />
                       </div>
 
-                      {/* Row 2: Clean Start/End Stepper Pills + Local Zoomed Sliders */}
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2">
+                        <div className="rounded-lg border border-separator-border bg-background-secondary-default p-2.5">
                           <div className="mb-1.5 flex items-center justify-between gap-1">
-                            <span className="text-[10px] font-bold text-slate-500">البداية</span>
+                            <span className="text-caption-1-semibold text-text-secondary">البداية</span>
                             <div dir="ltr" className="inline-flex items-center gap-1">
-                              <button
+                              <Button
                                 type="button"
+                                variant="secondary"
+                                size="xs"
                                 onClick={() => updateMoment(idx, { startSec: m.startSec - 1 })}
-                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
                               >
                                 -1s
-                              </button>
-                              <span className="min-w-[62px] text-center font-mono text-[11px] font-bold text-slate-900">
+                              </Button>
+                              <span className="min-w-[64px] text-center font-mono text-caption-1-semibold text-text-primary tabular-nums">
                                 {fmtTime(m.startSec)}
                               </span>
-                              <button
+                              <Button
                                 type="button"
+                                variant="secondary"
+                                size="xs"
                                 onClick={() => updateMoment(idx, { startSec: m.startSec + 1 })}
-                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
                               >
                                 +1s
-                              </button>
+                              </Button>
                             </div>
                           </div>
                           <input
@@ -477,27 +540,29 @@ export const HookIntroPanel: React.FC<Props> = ({
                           />
                         </div>
 
-                        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-2">
+                        <div className="rounded-lg border border-separator-border bg-background-secondary-default p-2.5">
                           <div className="mb-1.5 flex items-center justify-between gap-1">
-                            <span className="text-[10px] font-bold text-slate-500">النهاية</span>
+                            <span className="text-caption-1-semibold text-text-secondary">النهاية</span>
                             <div dir="ltr" className="inline-flex items-center gap-1">
-                              <button
+                              <Button
                                 type="button"
+                                variant="secondary"
+                                size="xs"
                                 onClick={() => updateMoment(idx, { endSec: m.endSec - 1 })}
-                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
                               >
                                 -1s
-                              </button>
-                              <span className="min-w-[62px] text-center font-mono text-[11px] font-bold text-slate-900">
+                              </Button>
+                              <span className="min-w-[64px] text-center font-mono text-caption-1-semibold text-text-primary tabular-nums">
                                 {fmtTime(m.endSec)}
                               </span>
-                              <button
+                              <Button
                                 type="button"
+                                variant="secondary"
+                                size="xs"
                                 onClick={() => updateMoment(idx, { endSec: m.endSec + 1 })}
-                                className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600 hover:bg-slate-100"
                               >
                                 +1s
-                              </button>
+                              </Button>
                             </div>
                           </div>
                           <input
@@ -522,78 +587,85 @@ export const HookIntroPanel: React.FC<Props> = ({
           </div>
 
           {previewMoment && (nativePreviewSrc || youtubePreviewSrc) && (
-            <section data-testid="hook-preview-panel" className="space-y-2.5 rounded-2xl border border-accent-200 bg-white p-3 shadow-sm">
+            <section
+              data-testid="hook-preview-panel"
+              className="space-y-2.5 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-xs"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="rounded-md bg-accent-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent-700">
+                  <Chip variant="caption" color="purple" className="font-mono tabular-nums">
                     #{previewMomentIndex! + 1}
-                  </span>
-                  <span className="text-xs font-bold text-text-primary">
-                    معاينة اللقطة — <span dir="ltr" className="font-mono">{fmtTime(previewMoment.startSec)} → {fmtTime(previewMoment.endSec)}</span>
+                  </Chip>
+                  <span className="text-body-2-semibold text-text-primary">
+                    معاينة اللقطة —{" "}
+                    <span dir="ltr" className="font-mono tabular-nums">
+                      {fmtTime(previewMoment.startSec)} → {fmtTime(previewMoment.endSec)}
+                    </span>
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-bold">
-                    <button
-                      type="button"
-                      data-testid="hook-preview-mode-native"
-                      onClick={() => {
-                        setRendered(null);
-                        setPreviewMode("native");
-                        setPreviewLoading(previewMode !== "native" || !!rendered);
-                        setPreviewError(null);
-                      }}
-                      className={`rounded-md px-2 py-1 transition ${
-                        previewMode === "native" && !rendered ? "bg-accent-600 text-white" : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      الأصل بالصوت
-                    </button>
-                    <button
-                      type="button"
-                      hidden={!youtubePreviewSrc}
-                      data-testid="hook-preview-mode-youtube"
-                      onClick={() => {
-                        setPreviewMode("youtube");
-                        setPreviewLoading(false);
-                        setPreviewError(null);
-                      }}
-                      className={`rounded-md px-2 py-1 transition ${
-                        previewMode === "youtube" ? "bg-accent-600 text-white" : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      مشغّل يوتيوب
-                    </button>
-                  </div>
+                  <Button
+                    type="button"
+                    variant={previewMode === "native" && !rendered ? "primary" : "secondary"}
+                    size="xs"
+                    data-testid="hook-preview-mode-native"
+                    onClick={() => {
+                      setRendered(null);
+                      setPreviewMode("native");
+                      setPreviewLoading(previewMode !== "native" || !!rendered);
+                      setPreviewError(null);
+                    }}
+                  >
+                    الأصل بالصوت
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={previewMode === "youtube" ? "primary" : "secondary"}
+                    size="xs"
+                    hidden={!youtubePreviewSrc}
+                    data-testid="hook-preview-mode-youtube"
+                    onClick={() => {
+                      setPreviewMode("youtube");
+                      setPreviewLoading(false);
+                      setPreviewError(null);
+                    }}
+                  >
+                    مشغّل يوتيوب
+                  </Button>
                   {youtubeWatchUrl && (
                     <a
                       href={youtubeWatchUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-border-button-default bg-background-primary-default px-2 text-caption-1-medium text-text-secondary hover:bg-background-secondary-default hover:text-text-primary"
                     >
-                      <ExternalLink className="h-3 w-3" />
+                      <RiExternalLinkLine className="size-3.5" aria-hidden />
                       يوتيوب
                     </a>
                   )}
-                  <button
+                  <Button
                     type="button"
-                    onClick={() => setPreviewMomentIndex(null)}
+                    variant="ghost"
+                    size="xs"
+                    iconOnly
+                    leadingIcon={RiCloseLine}
                     aria-label="إغلاق المعاينة"
-                    className="rounded-lg p-1 text-text-tertiary hover:bg-background-secondary-default"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                    onClick={() => setPreviewMomentIndex(null)}
+                  />
                 </div>
               </div>
 
               {editedSrc && (
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <button type="button" disabled={previewMode === "native" && rendered === editedSrc && !previewError}
+                <div className="flex flex-wrap items-center gap-2 text-caption-1-regular text-text-secondary">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    disabled={previewMode === "native" && rendered === editedSrc && !previewError}
                     onClick={() => openPreview(previewMomentIndex!, editedSrc)}
-                    className="rounded-lg bg-accent-600 px-3 py-2 font-bold text-white disabled:opacity-60">
+                  >
                     معاينة التعديلات بالصوت
-                  </button>
+                  </Button>
                   <span role="status">
                     {rendered && rendered !== editedSrc && previewMode === "native"
                       ? "تغيّرت الإعدادات. اضغط لتحديث المعاينة."
@@ -601,34 +673,38 @@ export const HookIntroPanel: React.FC<Props> = ({
                   </span>
                 </div>
               )}
-              <div className="relative aspect-video overflow-hidden rounded-xl bg-slate-950">
+
+              <div className="relative aspect-video overflow-hidden rounded-xl bg-black">
                 {previewMode === "native" && nativePreviewSrc ? (
                   <>
                     {previewLoading && !previewError && (
-                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-950/90 text-white">
-                        <Loader2 className="h-6 w-6 animate-spin text-accent-400" />
-                        <span className="text-xs font-semibold">
-                          جاري تجهيز معاينة الـ {Math.max(1, Math.round(previewMoment.endSec - previewMoment.startSec))} ثواني بالصوت...
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/90 text-white">
+                        <Spinner size="md" />
+                        <span className="text-caption-1-semibold">
+                          جاري تجهيز معاينة الـ{" "}
+                          {Math.max(1, Math.round(previewMoment.endSec - previewMoment.startSec))}{" "}
+                          ثوانٍ بالصوت…
                         </span>
                       </div>
                     )}
                     {previewError && (
-                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-950/95 p-4 text-center text-white">
-                        <p className="text-xs font-semibold text-rose-300">{previewError}</p>
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/95 p-4 text-center text-white">
+                        <p className="text-caption-1-semibold text-status-rose-text">{previewError}</p>
                         <div className="flex items-center gap-2">
-                          <button
+                          <Button
                             type="button"
+                            variant="primary"
+                            size="xs"
                             onClick={() => openPreview(previewMomentIndex!, rendered)}
-                            className="rounded-lg bg-accent-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-accent-700"
                           >
                             إعادة المحاولة
-                          </button>
+                          </Button>
                           {youtubeWatchUrl && (
                             <a
                               href={youtubeWatchUrl}
                               target="_blank"
                               rel="noreferrer"
-                              className="rounded-lg border border-slate-600 px-3 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-slate-800"
+                              className="inline-flex h-7 items-center rounded-lg border border-white/25 px-3 text-caption-1-semibold text-white hover:bg-white/10"
                             >
                               فتح على يوتيوب
                             </a>
@@ -670,30 +746,27 @@ export const HookIntroPanel: React.FC<Props> = ({
                   )
                 )}
               </div>
-              <p className="text-[10px] text-text-tertiary">
-                المعاينة بتسحب الجزء المحدد فقط (ثواني معدودة بالصوت) — البرنامج مش بينزّل الفيديو كاملًا.
+              <p className="text-caption-1-regular text-text-tertiary">
+                تسحب المعاينة الجزء المحدد فقط بالصوت دون تنزيل الفيديو كاملاً.
               </p>
             </section>
           )}
 
-          {/* Dynamic Style Controls (Badge Text, Corner, Visual Filter, Transition) */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-              نص الشارة
-              <input
-                type="text"
-                value={config.badgeText}
-                onChange={(e) => onChange({ ...config, badgeText: e.target.value })}
-                className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
-              />
-            </label>
+          {/* Style Controls */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+            <Input
+              size="small"
+              label="نص الشارة"
+              value={config.badgeText}
+              onChange={(val) => onChange({ ...config, badgeText: val })}
+            />
 
-            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-              مكان الشارة
+            <label className="space-y-1 text-caption-1-semibold text-text-secondary">
+              <span>مكان الشارة</span>
               <select
                 value={config.badgePosition}
                 onChange={(e) => onChange({ ...config, badgePosition: e.target.value as CornerPosition })}
-                className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
+                className={SELECT_CLS}
               >
                 <option value="topRight">أعلى اليمين</option>
                 <option value="topLeft">أعلى اليسار</option>
@@ -702,12 +775,12 @@ export const HookIntroPanel: React.FC<Props> = ({
               </select>
             </label>
 
-            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-              فلتر الهوك
+            <label className="space-y-1 text-caption-1-semibold text-text-secondary">
+              <span>فلتر الهوك</span>
               <select
                 value={config.visualFilter}
                 onChange={(e) => onChange({ ...config, visualFilter: e.target.value as HookVisualFilter })}
-                className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
+                className={SELECT_CLS}
               >
                 <option value="monochrome">أبيض وأسود مع عنوان أصفر</option>
                 <option value="cinematicContrast">سينمائي حاد</option>
@@ -717,29 +790,24 @@ export const HookIntroPanel: React.FC<Props> = ({
               </select>
             </label>
 
-            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-              حركة الانتقال
+            <label className="space-y-1 text-caption-1-semibold text-text-secondary">
+              <span>حركة الانتقال</span>
               <select
                 value={config.transition}
                 onChange={(e) => onChange({ ...config, transition: e.target.value as HookTransition })}
-                className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
+                className={SELECT_CLS}
               >
                 <option value="glitch">جليتش سريع بين اللقطات وعند النهاية</option>
                 <option value="lightPulse">ومضة ضوئية بين اللقطات وعند النهاية</option>
                 <option value="smoothLeft">انزلاق ناعم لليسار</option>
-                <option value="whiteFlash">فلاش أبيض ⚡</option>
+                <option value="whiteFlash">فلاش أبيض</option>
                 <option value="fastDipToBlack">ومضة سوداء سريعة</option>
                 <option value="crossfade">تلاشي ناعم</option>
               </select>
             </label>
 
-            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-              <input type="checkbox" checked={config.openingImpact ?? false}
-                onChange={(e) => onChange({ ...config, openingImpact: e.target.checked })} />
-              {" "}ضربة صوتية في بداية الهوك
-            </label>
-            <label className="space-y-1 text-[11px] font-semibold text-text-secondary">
-              قص السكتات داخل الهوك
+            <label className="space-y-1 text-caption-1-semibold text-text-secondary">
+              <span>قص السكتات داخل الهوك</span>
               <select
                 value={hookSilenceMode}
                 onChange={(e) => {
@@ -747,7 +815,7 @@ export const HookIntroPanel: React.FC<Props> = ({
                   onChange({ ...config, silence: { ...SILENCE_PRESET_CONFIGS[mode] } });
                 }}
                 data-testid="hook-silence-mode"
-                className="w-full rounded-xl border border-border-button-default bg-background-primary-default px-2.5 py-1.5 text-xs text-text-primary"
+                className={SELECT_CLS}
               >
                 <option value="off">بدون قص</option>
                 <option value="auto">تلقائي — قص متوازن</option>
@@ -755,6 +823,16 @@ export const HookIntroPanel: React.FC<Props> = ({
               </select>
             </label>
           </div>
+
+          <Switch
+            size="sm"
+            isSelected={config.openingImpact ?? false}
+            onChange={(openingImpact) => onChange({ ...config, openingImpact })}
+          >
+            <span className="text-caption-1-semibold text-text-secondary">
+              ضربة صوتية في بداية الهوك
+            </span>
+          </Switch>
         </div>
       )}
     </div>

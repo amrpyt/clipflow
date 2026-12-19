@@ -1,8 +1,32 @@
 import React, { useEffect, useState } from "react";
-import { AlertCircle, FolderOpen, Loader2, RefreshCw, RotateCcw, Trash2, Upload, X, Youtube } from "lucide-react";
-import { api } from "../api";
-import type { AppSettings, PublicYoutubeAccount } from "../types";
-import { localizeError } from "../utils/errorLocalization";
+import {
+  RiDeleteBinLine,
+  RiFolderOpenLine,
+  RiRefreshLine,
+  RiRestartLine,
+  RiSaveLine,
+  RiUpload2Line,
+  RiYoutubeLine,
+} from "@remixicon/react";
+import { api } from "@/api";
+import { Chip } from "@/components/base/badges/chip";
+import { Button } from "@/components/base/buttons/button";
+import { Divider } from "@/components/base/divider/divider";
+import { Input } from "@/components/base/input/input";
+import {
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+} from "@/components/base/modal/modal";
+import { Notification } from "@/components/base/notification/notification";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/base/segmented-control/segmented-control";
+import { Spinner } from "@/components/base/spinner/spinner";
+import type { AppSettings, PublicYoutubeAccount } from "@/types";
+import { localizeError } from "@/utils/errorLocalization";
 
 export interface SettingsFeedback {
   text: string;
@@ -47,99 +71,79 @@ export const SettingsModal: React.FC<Props> = ({
     }
   }, [open, settings?.outputDir]);
 
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && !busy) onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, busy, onClose]);
-
-  if (!open) return null;
-
   function reportErr(err: unknown, fallback: string) {
     const raw = err instanceof Error ? err.message : fallback;
     onSettingsMsg({ text: localizeError(raw).friendly, tone: "error" });
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs"
-      onClick={() => {
-        if (!busy) onClose();
+    <Modal
+      isOpen={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !busy) onClose();
       }}
+      size="md"
+      aria-label="الإعدادات والحسابات"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="الحساب والإعدادات السريعة"
-        className="w-full max-w-md space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-slate-900">الحساب والإعدادات السريعة</h2>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onClose}
-            aria-label="إغلاق"
-            className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
+      <ModalHeader
+        title="الإعدادات والحسابات"
+        description="إدارة قنوات يوتيوب ومجلد الحفظ وسرعة التحميل ومحرك يوتيوب."
+      />
+      <ModalBody className="space-y-5 overscroll-contain">
         {!settings ? (
           loadError ? (
-            <div className="space-y-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-center text-xs text-rose-700">
-              <div className="flex items-center justify-center gap-1.5 font-semibold">
-                <AlertCircle className="h-4 w-4" />
-                <span>{loadError}</span>
-              </div>
-              <button
-                type="button"
-                onClick={onRetryLoad}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 font-semibold text-white hover:bg-rose-700"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                إعادة المحاولة
-              </button>
-            </div>
+            <Notification
+              status="error"
+              title="تعذر تحميل الإعدادات"
+              description={loadError}
+              actions={[{ label: "إعادة المحاولة", onClick: onRetryLoad, variant: "primary" }]}
+            />
           ) : (
-            <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-500">
-              <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
-              جاري تحميل الإعدادات...
+            <div className="flex items-center justify-center gap-2.5 py-10 text-body-2-regular text-text-secondary">
+              <Spinner size="sm" />
+              <span>جاري تحميل الإعدادات…</span>
             </div>
           )
         ) : (
           <>
             {settingsMsg && (
-              <div
-                className={`rounded-xl border px-3 py-2 text-xs ${
-                  settingsMsg.tone === "error"
-                    ? "border-rose-200 bg-rose-50 text-rose-700"
-                    : "border-emerald-200 bg-emerald-50 text-emerald-700"
-                }`}
-              >
-                {settingsMsg.text}
-              </div>
+              <Notification
+                status={settingsMsg.tone === "error" ? "error" : "success"}
+                title={settingsMsg.text}
+                dismissible
+                onDismiss={() => onSettingsMsg(null)}
+              />
             )}
 
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-700">قنوات اليوتيوب المربوطة</p>
+            {/* Connected YouTube Channels */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-body-2-semibold text-text-primary">قنوات يوتيوب المربوطة</h3>
+                <Chip variant="caption" color={accounts.length > 0 ? "lime" : "neutral"}>
+                  {accounts.length} {accounts.length === 1 ? "قناة" : "قنوات"}
+                </Chip>
+              </div>
               {accounts.length === 0 ? (
-                <p className="text-xs text-slate-500">مفيش قناة مربوطة لسه.</p>
+                <p className="text-caption-1-regular text-text-tertiary">
+                  لا توجد قنوات مربوطة بعد. اربط قناتك للنشر المباشر أو المجدول.
+                </p>
               ) : (
                 <div className="space-y-1.5">
                   {accounts.map((acc) => (
                     <div
                       key={acc.id}
-                      className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-xl border border-border-button-default bg-background-secondary-default px-3 py-2"
                     >
-                      <span className="font-semibold text-slate-800">{acc.channelTitle}</span>
-                      <button
+                      <span className="min-w-0 truncate text-body-2-medium text-text-primary">
+                        {acc.channelTitle}
+                      </span>
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="xs"
+                        iconOnly
+                        leadingIcon={RiDeleteBinLine}
+                        aria-label={`فصل قناة ${acc.channelTitle}`}
                         disabled={busy}
                         onClick={async () => {
                           setBusy(true);
@@ -147,39 +151,41 @@ export const SettingsModal: React.FC<Props> = ({
                             await api.deleteAccount(acc.id);
                             onAccountRemoved(acc.id);
                           } catch (err) {
-                            reportErr(err, "تعذر حذف القناة");
+                            reportErr(err, "تعذر فصل القناة. حاول مرة أخرى.");
                           } finally {
                             setBusy(false);
                           }
                         }}
-                        className="text-slate-400 hover:text-rose-600 disabled:opacity-40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      />
                     </div>
                   ))}
                 </div>
               )}
-              <button
+              <Button
                 type="button"
-                onClick={onConnectYoutube}
+                variant="primary"
+                size="small"
+                leadingIcon={RiYoutubeLine}
                 disabled={connecting || busy}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-60"
+                onClick={onConnectYoutube}
+                className="w-full"
               >
-                {connecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Youtube className="h-4 w-4" />}
-                ربط قناة يوتيوب بحساب جوجل
-              </button>
-            </div>
+                {connecting ? "جاري فتح صفحة Google…" : "ربط قناة يوتيوب"}
+              </Button>
+            </section>
 
-            <div className="space-y-2 border-t border-slate-100 pt-4">
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                  <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
-                  مكان حفظ الفيديوهات على الجهاز
-                </label>
+            <Divider />
+
+            {/* Output Directory */}
+            <section className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-body-2-semibold text-text-primary">مجلد حفظ المقاطع</h3>
                 <div className="flex items-center gap-1.5">
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={RiFolderOpenLine}
                     disabled={busy}
                     onClick={async () => {
                       setBusy(true);
@@ -189,47 +195,50 @@ export const SettingsModal: React.FC<Props> = ({
                           const saved = await api.saveSettings({ ...settings, outputDir: res.path });
                           onSettingsChange(saved);
                           setOutputDirDraft(saved.outputDir);
-                          onSettingsMsg({ text: "تم تغيير مجلد حفظ الفيديوهات بنجاح ✓", tone: "success" });
+                          onSettingsMsg({ text: "تم تحديث مجلد الحفظ.", tone: "success" });
                         }
                       } catch (err) {
-                        reportErr(err, "تعذر اختيار المجلد");
+                        reportErr(err, "تعذر اختيار المجلد.");
                       } finally {
                         setBusy(false);
                       }
                     }}
-                    className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-bold text-violet-700 hover:bg-violet-100 disabled:opacity-50"
                   >
-                    اختر مجلد...
-                  </button>
-                  <button
+                    اختيار مجلد
+                  </Button>
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="xs"
                     disabled={busy}
                     onClick={async () => {
                       setBusy(true);
                       try {
                         await api.openLocalFolder(settings.outputDir);
                       } catch (err) {
-                        reportErr(err, "تعذر فتح المجلد");
+                        reportErr(err, "تعذر فتح المجلد.");
                       } finally {
                         setBusy(false);
                       }
                     }}
-                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
                   >
-                    فتح
-                  </button>
+                    فتح المجلد
+                  </Button>
                 </div>
               </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  dir="ltr"
+              <div className="flex items-end gap-2">
+                <Input
+                  aria-label="مسار مجلد الحفظ"
+                  inputDir="ltr"
                   value={outputDirDraft}
-                  onChange={(e) => setOutputDirDraft(e.target.value)}
-                  className="flex-1 rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-800"
+                  onChange={(val) => setOutputDirDraft(val)}
+                  className="min-w-0 flex-1 font-mono"
                 />
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="medium"
+                  leadingIcon={RiSaveLine}
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
@@ -237,68 +246,75 @@ export const SettingsModal: React.FC<Props> = ({
                       const saved = await api.saveSettings({ ...settings, outputDir: outputDirDraft });
                       onSettingsChange(saved);
                       setOutputDirDraft(saved.outputDir);
-                      onSettingsMsg({ text: "تم حفظ مجلد الفيديوهات ✓", tone: "success" });
+                      onSettingsMsg({ text: "تم حفظ مسار المجلد.", tone: "success" });
                     } catch (err) {
-                      reportErr(err, "فشل حفظ الإعدادات");
+                      reportErr(err, "تعذر حفظ المسار.");
                     } finally {
                       setBusy(false);
                     }
                   }}
-                  className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
                 >
                   حفظ
-                </button>
+                </Button>
               </div>
-            </div>
+            </section>
 
-            <div className="space-y-2 border-t border-slate-100 pt-4">
-              <p className="text-xs font-semibold text-slate-700">سرعة التحميل المتوازي (عدد الفيديوهات سوا)</p>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    [2, "2 (هادي)"],
-                    [3, "3 (موصى به)"],
-                    [5, "5 (سريع)"],
-                  ] as const
-                ).map(([n, label]) => (
-                  <button
-                    key={n}
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        const saved = await api.saveSettings({ ...settings, maxConcurrentDownloads: n });
-                        onSettingsChange(saved);
-                        onSettingsMsg({
-                          text: `تم ضبط التحميل المتوازي على ${n} فيديوهات في نفس الوقت.`,
-                          tone: "success",
-                        });
-                      } catch (err) {
-                        reportErr(err, "فشل حفظ الإعداد");
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                    className={`rounded-xl border py-2 text-xs font-semibold transition disabled:opacity-50 ${
-                      settings.maxConcurrentDownloads === n
-                        ? "border-violet-400 bg-violet-50 text-violet-700"
-                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <Divider />
+
+            {/* Parallel Downloads */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-body-2-semibold text-text-primary">التحميل المتوازي</h3>
+                <span className="text-caption-1-regular text-text-tertiary">
+                  عدد المقاطع في وقت واحد
+                </span>
               </div>
-            </div>
+              <SegmentedControl
+                aria-label="عدد التحميلات المتوازية"
+                selectedKeys={[String(settings.maxConcurrentDownloads)]}
+                onSelectionChange={async (keys) => {
+                  const next = Number([...(keys as Set<string>)][0]);
+                  if (!Number.isFinite(next) || next === settings.maxConcurrentDownloads) return;
+                  setBusy(true);
+                  try {
+                    const saved = await api.saveSettings({ ...settings, maxConcurrentDownloads: next });
+                    onSettingsChange(saved);
+                    onSettingsMsg({
+                      text: `تم ضبط التحميل المتوازي على ${next} مقاطع.`,
+                      tone: "success",
+                    });
+                  } catch (err) {
+                    reportErr(err, "تعذر حفظ الإعداد.");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <SegmentedControlItem id="2">2 (متوازن)</SegmentedControlItem>
+                <SegmentedControlItem id="3">3 (موصى به)</SegmentedControlItem>
+                <SegmentedControlItem id="5">5 (سريع)</SegmentedControlItem>
+              </SegmentedControl>
+            </section>
 
-            <div className="space-y-2 border-t border-slate-100 pt-4">
-              <p className="text-xs font-semibold text-slate-700">
-                كوكيز يوتيوب {settings.cookiesFile ? "(مفعّل ✓)" : "(مطلوب لو يوتيوب طلب تأكيد)"}
+            <Divider />
+
+            {/* YouTube Cookies */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-body-2-semibold text-text-primary">كوكيز يوتيوب</h3>
+                <Chip variant="caption" color={settings.cookiesFile ? "lime" : "neutral"}>
+                  {settings.cookiesFile ? "مفعّل" : "اختياري"}
+                </Chip>
+              </div>
+              <p className="text-caption-1-regular text-text-tertiary">
+                مطلوب فقط إذا طلب يوتيوب تأكيد تسجيل الدخول على شبكتك.
               </p>
-              <div className="flex flex-wrap gap-2">
-                <button
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiRestartLine}
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
@@ -306,26 +322,25 @@ export const SettingsModal: React.FC<Props> = ({
                       const res = await api.autoImportCookies();
                       if (res.found && res.settings) {
                         onSettingsChange(res.settings);
-                        onSettingsMsg({ text: "تم سحب كوكيز يوتيوب تلقائياً من Downloads ✓", tone: "success" });
+                        onSettingsMsg({ text: "تم استيراد ملف الكوكيز من Downloads.", tone: "success" });
                       } else {
                         onSettingsMsg({
-                          text: "افتح يوتيوب في Chrome واضغط Export من إضافة Get cookies.txt LOCALLY أولاً.",
+                          text: "صدّر ملف cookies.txt من إضافة Get cookies.txt LOCALLY أولاً ثم أعد المحاولة.",
                           tone: "error",
                         });
                       }
                     } catch (err) {
-                      reportErr(err, "تعذر سحب الكوكيز");
+                      reportErr(err, "تعذر استيراد ملف الكوكيز.");
                     } finally {
                       setBusy(false);
                     }
                   }}
-                  className="flex-1 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-600 disabled:opacity-50"
                 >
-                  سحب تلقائي من Downloads
-                </button>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
-                  <Upload className="h-3.5 w-3.5" />
-                  اختيار ملف
+                  استيراد من Downloads
+                </Button>
+                <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-secondary transition-colors hover:bg-background-secondary-default hover:text-text-primary">
+                  <RiUpload2Line className="size-4 shrink-0" aria-hidden />
+                  <span>اختيار ملف</span>
                   <input
                     type="file"
                     accept=".txt"
@@ -339,9 +354,9 @@ export const SettingsModal: React.FC<Props> = ({
                       try {
                         const updated = await api.uploadCookies(f);
                         onSettingsChange(updated);
-                        onSettingsMsg({ text: "تم حفظ ملف الكوكيز بنجاح ✓", tone: "success" });
+                        onSettingsMsg({ text: "تم حفظ ملف الكوكيز.", tone: "success" });
                       } catch (err) {
-                        reportErr(err, "فشل رفع ملف الكوكيز");
+                        reportErr(err, "تعذر رفع ملف الكوكيز.");
                       } finally {
                         setBusy(false);
                       }
@@ -349,44 +364,51 @@ export const SettingsModal: React.FC<Props> = ({
                   />
                 </label>
               </div>
-            </div>
+            </section>
 
-            <div className="space-y-2 border-t border-slate-100 pt-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-semibold text-slate-700">محرك تحميل يوتيوب (yt-dlp)</p>
-                  <p className="text-[11px] text-slate-500">
-                    كل المحركات مدمجة داخل البرنامج — حدّث yt-dlp فقط لو يوتيوب غيّر حمايته.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  data-testid="update-ytdlp-btn"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await api.updateYtDlp();
-                      onSettingsMsg({
-                        text: "تم تحديث محرك يوتيوب (yt-dlp) لأحدث إصدار بنجاح ✓",
-                        tone: "success",
-                      });
-                    } catch (err) {
-                      reportErr(err, "تعذر تحديث محرك يوتيوب الآن");
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-700 hover:bg-violet-100 disabled:opacity-50"
-                >
-                  {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-                  تحديث yt-dlp
-                </button>
+            <Divider />
+
+            {/* Embedded yt-dlp engine updater */}
+            <section className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <h3 className="text-body-2-semibold text-text-primary">محرك يوتيوب (yt-dlp)</h3>
+                <p className="text-caption-1-regular text-text-tertiary">
+                  جميع المحركات مدمجة مسبقاً. حدّث yt-dlp عند تغيّر قيود يوتيوب ويعمل فوراً بدون إعادة تشغيل.
+                </p>
               </div>
-            </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="small"
+                leadingIcon={RiRefreshLine}
+                data-testid="update-ytdlp-btn"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await api.updateYtDlp();
+                    onSettingsMsg({
+                      text: "تم تحديث محرك يوتيوب (yt-dlp) ويعمل فوراً.",
+                      tone: "success",
+                    });
+                  } catch (err) {
+                    reportErr(err, "تعذر تحديث محرك يوتيوب.");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                تحديث المحرك
+              </Button>
+            </section>
           </>
         )}
-      </div>
-    </div>
+      </ModalBody>
+      <ModalFooter>
+        <Button type="button" variant="secondary" disabled={busy} onClick={onClose}>
+          إغلاق
+        </Button>
+      </ModalFooter>
+    </Modal>
   );
 };

@@ -14,6 +14,7 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
   const assets: Record<string, any>[] = [];
   const queued: any[] = [];
   const enqueueRequests: any[] = [];
+  const promptRequests: any[] = [];
   let nextId = 0;
   await page.addInitScript(() => {
     class MockEventSource {
@@ -76,6 +77,11 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
       if (options.onParseBulk) return options.onParseBulk(route, route.request().postDataJSON().text);
       return json({ clips: [] });
     }
+    if (pathname === "/api/videos/prompt/clips" && method === "POST") {
+      const body = route.request().postDataJSON();
+      promptRequests.push(body);
+      return json({ prompt: `MOCK_PROMPT format=${body.options?.videoFormat ?? "long"} hooks=${body.options?.includeHooks ?? true}` });
+    }
     if (pathname === "/api/template-bindings") return json([]);
     if (pathname === "/api/profiles" && method === "POST") {
       const body = route.request().postDataJSON();
@@ -106,5 +112,5 @@ export async function mockApplication(page: Page, options: MockOptions = {}) {
     if (pathname === "/api/settings") return json({ cookiesFile: "", outputDir: "C:\\isolated", maxConcurrentDownloads: 2, maxConcurrentRenders: 1, googleClientId: "", googleClientSecret: "" });
     return route.fulfill({ status: 404, body: `Unexpected mocked API ${method} ${pathname}` });
   });
-  return { compositions, profiles, assets, queued, enqueueRequests };
+  return { compositions, profiles, assets, queued, enqueueRequests, promptRequests };
 }

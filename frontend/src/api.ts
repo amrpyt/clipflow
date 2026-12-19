@@ -3,6 +3,7 @@ import type {
   AutomationProfile,
   BulkJob,
   ChannelBinding,
+  ClipPromptOptions,
   CompositionDocument,
   HealthResponse,
   HookIntroConfig,
@@ -115,10 +116,15 @@ export const api = {
       body: JSON.stringify({ url }),
     }),
 
-  buildClipPrompt: (videoTitle: string, goal: string, segments: TranscriptSegment[]) =>
+  buildClipPrompt: (
+    videoTitle: string,
+    goal: string,
+    segments: TranscriptSegment[],
+    options?: Partial<ClipPromptOptions>,
+  ) =>
     request<{ prompt: string }>("/api/videos/prompt/clips", {
       method: "POST",
-      body: JSON.stringify({ videoTitle, goal, segments }),
+      body: JSON.stringify({ videoTitle, goal, segments, options }),
     }),
 
   buildSeoPrompt: (clipTitle: string, clipTranscript: string) =>

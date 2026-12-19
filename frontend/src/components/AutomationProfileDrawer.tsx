@@ -1,19 +1,29 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Check,
-  Loader2,
-  Plus,
-  Rocket,
-  Sliders,
-  Sparkles,
-  Star,
-  Trash2,
-  X,
-} from "lucide-react";
-import { api } from "../api";
-import { createDefaultHookIntro } from "./HookIntroPanel";
-import { SILENCE_PRESET_OPTIONS } from "../editor/silencePresets";
-import { parsePublishTags } from "../pages/discoverModel";
+  RiAddLine,
+  RiCheckLine,
+  RiDeleteBinLine,
+  RiRocketLine,
+  RiSparkling2Line,
+  RiStarFill,
+} from "@remixicon/react";
+import { api } from "@/api";
+import { createDefaultHookIntro } from "@/components/HookIntroPanel";
+import { Chip } from "@/components/base/badges/chip";
+import { Button } from "@/components/base/buttons/button";
+import { Divider } from "@/components/base/divider/divider";
+import {
+  Drawer,
+  DrawerBody,
+  DrawerFooter,
+  DrawerHeader,
+} from "@/components/base/drawer/drawer";
+import { Input } from "@/components/base/input/input";
+import { Notification } from "@/components/base/notification/notification";
+import { Switch } from "@/components/base/switch/switch";
+import { Textarea } from "@/components/base/textarea/textarea";
+import { SILENCE_PRESET_OPTIONS } from "@/editor/silencePresets";
+import { parsePublishTags } from "@/pages/discoverModel";
 import type {
   AutomationProfile,
   CompositionDocument,
@@ -22,8 +32,9 @@ import type {
   QualityPreset,
   ScheduleMode,
   SilencePresetKind,
-} from "../types";
-import { localizeError } from "../utils/errorLocalization";
+} from "@/types";
+import { cx } from "@/utils/cx";
+import { localizeError } from "@/utils/errorLocalization";
 
 interface Props {
   open: boolean;
@@ -64,6 +75,9 @@ function makeBlankProfile(
   };
 }
 
+const SELECT_CLS =
+  "h-9 w-full rounded-lg border border-border-button-default bg-background-primary-default px-3 text-body-2-medium text-text-primary outline-none transition-colors hover:border-border-button-hover focus-visible:ring-2 focus-visible:ring-border-focus-ring";
+
 export const AutomationProfileDrawer: React.FC<Props> = ({
   open,
   profiles,
@@ -82,7 +96,6 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-
   const wasOpenRef = useRef(false);
   const lastEditIdRef = useRef<string | null | undefined>(undefined);
 
@@ -109,13 +122,11 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape" && !saving) onClose();
+      if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, saving, onClose]);
-
-  if (!open) return null;
+  }, [open, onClose]);
 
   function startEdit(p: AutomationProfile) {
     setFormError(null);
@@ -133,7 +144,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
     e.preventDefault();
     const trimmedName = draft.name.trim();
     if (!trimmedName) {
-      setFormError("اكتب اسم البروفايل الأول (مثال: مناظرات 16:9 أو شورتس).");
+      setFormError("أدخل اسماً للبروفايل مثل «مناظرات 16:9» أو «شورتس يومي».");
       return;
     }
     setSaving(true);
@@ -152,10 +163,9 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
       onProfilesChanged(fresh);
       setDraft(saved);
       setTagsText(saved.autoPublish.defaultTags.join(", "));
-      onNotify(`تم حفظ بروفايل «${saved.name}» بنجاح ✓`);
+      onNotify(`تم حفظ بروفايل «${saved.name}».`);
     } catch (err) {
-      const msg = localizeError(err instanceof Error ? err.message : "تعذر حفظ البروفايل").friendly;
-      setFormError(msg);
+      setFormError(localizeError(err instanceof Error ? err.message : "تعذر حفظ البروفايل.").friendly);
     } finally {
       setSaving(false);
     }
@@ -167,76 +177,56 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
       await api.deleteProfile(p.id);
       const fresh = await api.listProfiles();
       onProfilesChanged(fresh);
-      if (draft.id === p.id) {
-        startNew();
-      }
-      onNotify(`تم حذف بروفايل «${p.name}»`);
+      if (draft.id === p.id) startNew();
+      onNotify(`تم حذف بروفايل «${p.name}».`);
     } catch (err) {
-      onNotify(localizeError(err instanceof Error ? err.message : "تعذر حذف البروفايل").friendly, "error");
+      onNotify(localizeError(err instanceof Error ? err.message : "تعذر حذف البروفايل.").friendly, "error");
     } finally {
       setDeletingId(null);
     }
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-xs"
-      onClick={() => {
-        if (!saving) onClose();
+    <Drawer
+      isOpen={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
       }}
+      placement="end"
+      size="lg"
+      aria-label="بروفايلات الأوتوميشن"
+      className="overscroll-contain"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="بروفايلات الأوتوميشن"
-        data-testid="automation-profile-drawer"
-        onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl"
-      >
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-9 w-9 items-center justify-center rounded-2xl bg-violet-100 text-violet-700">
-              <Sliders className="h-4.5 w-4.5" />
-            </span>
-            <div>
-              <h2 className="text-sm font-extrabold text-slate-900">بروفايلات الأوتوميشن</h2>
-              <p className="text-[11px] text-slate-500">
-                اضبط القناة + القالب + السكتات + الهوك + النشر التلقائي مرة واحدة وطبّقها بضغطة.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            aria-label="إغلاق"
-            className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="flex-1 space-y-5 overflow-y-auto p-5">
+      <DrawerHeader
+        title="بروفايلات الأوتوميشن"
+        description="احفظ القناة والقالب وقص السكتات والهوك والنشر التلقائي في بروفايل واحد وطبّقه بضغطة."
+      />
+      <DrawerBody className="space-y-5 overscroll-contain">
+        <div data-testid="automation-profile-drawer" className="space-y-5">
           {/* Saved Profiles List */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-700">
-                البروفايلات المحفوظة ({profiles.length})
-              </span>
-              <button
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-body-2-semibold text-text-primary">البروفايلات المحفوظة</h3>
+                <Chip variant="caption" color="neutral" className="tabular-nums">
+                  {profiles.length}
+                </Chip>
+              </div>
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
+                leadingIcon={RiAddLine}
                 data-testid="profile-drawer-new-btn"
                 onClick={startNew}
-                className="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-bold text-violet-700 hover:bg-violet-100"
               >
-                <Plus className="h-3.5 w-3.5" />
                 بروفايل جديد
-              </button>
+              </Button>
             </div>
 
             {profiles.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center text-xs text-slate-500">
-                لا توجد بروفايلات بعد — أنشئ أول بروفايل أوتوميشن تحت وطبّقه على أي دفعة مقاطع بضغطة واحدة.
+              <div className="rounded-2xl border border-dashed border-border-button-default bg-background-secondary-default p-4 text-center text-body-2-regular text-text-tertiary">
+                لا توجد بروفايلات محفوظة بعد. أنشئ أول بروفايل في النموذج أدناه لتطبيقه على دفعاتك القادمة.
               </div>
             ) : (
               <div className="space-y-2">
@@ -248,24 +238,25 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                     <div
                       key={p.id}
                       data-testid={`saved-profile-item-${p.id}`}
-                      className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 transition ${
+                      className={cx(
+                        "flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 transition-colors",
                         selected
-                          ? "border-violet-400 bg-violet-50/70"
-                          : "border-slate-200 bg-white hover:border-slate-300"
-                      }`}
+                          ? "border-accent-500 bg-accent-50"
+                          : "border-border-button-default bg-background-primary-default hover:bg-background-secondary-default",
+                      )}
                     >
                       <button
                         type="button"
                         onClick={() => startEdit(p)}
-                        className="min-w-0 flex-1 text-right"
+                        className="min-w-0 flex-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                       >
                         <div className="flex items-center gap-1.5">
                           {p.isDefault && (
-                            <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-500" />
+                            <RiStarFill className="size-3.5 shrink-0 text-status-yellow-text" aria-hidden />
                           )}
-                          <span className="truncate text-xs font-bold text-slate-900">{p.name}</span>
+                          <span className="truncate text-body-2-semibold text-text-primary">{p.name}</span>
                         </div>
-                        <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                        <p className="mt-0.5 truncate text-caption-1-regular text-text-tertiary">
                           {channelTitle || "بدون قناة"} · {tplName || "قص فقط"} ·{" "}
                           {p.autoPublish.enabled
                             ? p.autoPublish.scheduleMode === "dailySlot"
@@ -274,88 +265,74 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                             : "نشر يدوي"}
                         </p>
                       </button>
-                      <div className="flex items-center gap-1.5">
-                        <button
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
                           type="button"
+                          variant="secondary"
+                          size="xs"
                           onClick={() => {
                             onApplyProfile(p);
                             onClose();
                           }}
-                          className="rounded-xl bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
                         >
                           تطبيق
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          leadingIcon={RiDeleteBinLine}
+                          aria-label={`حذف بروفايل ${p.name}`}
                           disabled={deletingId === p.id}
                           onClick={() => handleDelete(p)}
-                          aria-label={`حذف ${p.name}`}
-                          className="rounded-xl p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
-                        >
-                          {deletingId === p.id ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
-                          )}
-                        </button>
+                        />
                       </div>
                     </div>
                   );
                 })}
               </div>
             )}
-          </div>
+          </section>
+
+          <Divider />
 
           {/* Editor Form */}
-          <form onSubmit={handleSave} className="space-y-4 rounded-3xl border border-slate-200 bg-slate-50/50 p-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-extrabold text-slate-900">
+          <form id="automation-profile-form" onSubmit={handleSave} className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-body-medium text-text-primary">
                 {draft.id ? `تعديل «${draft.name || "البروفايل"}»` : "إنشاء بروفايل جديد"}
               </h3>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-caption-1-semibold text-text-secondary">
                 <input
                   type="checkbox"
                   data-testid="profile-default-checkbox"
                   checked={draft.isDefault}
                   onChange={(e) => setDraft((d) => ({ ...d, isDefault: e.target.checked }))}
-                  className="h-3.5 w-3.5 accent-violet-600"
+                  className="size-4 accent-accent-600"
                 />
-                تعيين كافتراضي
+                تعيين كبروفايل افتراضي
               </label>
             </div>
 
-            {formError && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
-                {formError}
-              </div>
-            )}
+            {formError && <Notification status="error" title={formError} />}
 
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                اسم البروفايل
-              </label>
-              <input
-                type="text"
-                data-testid="profile-name-input"
-                value={draft.name}
-                onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                placeholder="مثال: قناة المناظرات 16:9 — نشر يومي 8م"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-violet-500 focus:outline-none"
-              />
-            </div>
+            <Input
+              label="اسم البروفايل"
+              placeholder="مثال: مناظرات 16:9 — نشر يومي 20:00"
+              value={draft.name}
+              onChange={(val) => setDraft((d) => ({ ...d, name: val }))}
+              data-testid="profile-name-input"
+            />
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  قناة النشر
-                </label>
+              <div className="space-y-1.5">
+                <label className="block text-caption-1-semibold text-text-secondary">قناة النشر</label>
                 <select
                   data-testid="profile-channel-select"
                   value={draft.accountId ?? ""}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, accountId: e.target.value || null }))
-                  }
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                  onChange={(e) => setDraft((d) => ({ ...d, accountId: e.target.value || null }))}
+                  className={SELECT_CLS}
                 >
                   <option value="">بدون تحديد مسبق</option>
                   {accounts.map((acc) => (
@@ -366,17 +343,13 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                 </select>
               </div>
 
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  قالب الفيديو
-                </label>
+              <div className="space-y-1.5">
+                <label className="block text-caption-1-semibold text-text-secondary">قالب الفيديو</label>
                 <select
                   data-testid="profile-template-select"
                   value={draft.templateId ?? ""}
-                  onChange={(e) =>
-                    setDraft((d) => ({ ...d, templateId: e.target.value || null }))
-                  }
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                  onChange={(e) => setDraft((d) => ({ ...d, templateId: e.target.value || null }))}
+                  className={SELECT_CLS}
                 >
                   <option value="">بدون قالب (قص نظيف فقط)</option>
                   {compositions.map((c) => (
@@ -389,17 +362,15 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  الجودة الافتراضية
-                </label>
+              <div className="space-y-1.5">
+                <label className="block text-caption-1-semibold text-text-secondary">الجودة</label>
                 <select
                   data-testid="profile-quality-select"
                   value={draft.quality}
                   onChange={(e) =>
                     setDraft((d) => ({ ...d, quality: e.target.value as QualityPreset }))
                   }
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                  className={SELECT_CLS}
                 >
                   <option value="mp41080">عالية 1080p</option>
                   <option value="mp4720">متوسطة 720p</option>
@@ -407,10 +378,8 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                 </select>
               </div>
 
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  قص السكتات
-                </label>
+              <div className="space-y-1.5">
+                <label className="block text-caption-1-semibold text-text-secondary">قص السكتات</label>
                 <select
                   data-testid="profile-silence-select"
                   value={draft.silencePreset}
@@ -420,7 +389,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                       silencePreset: e.target.value as SilencePresetKind,
                     }))
                   }
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+                  className={SELECT_CLS}
                 >
                   {SILENCE_PRESET_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -432,37 +401,35 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
             </div>
 
             {/* Hook Intro defaults */}
-            <div className="space-y-2.5 rounded-2xl border border-violet-200/80 bg-white p-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={draft.hookIntro.enabled}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      hookIntro: { ...d.hookIntro, enabled: e.target.checked },
-                    }))
-                  }
-                  className="h-4 w-4 accent-violet-600"
-                />
-                <Sparkles className="h-3.5 w-3.5 text-violet-600" />
-                تفعيل انترو الهوك افتراضياً
-              </label>
+            <div className="space-y-3 rounded-2xl border border-border-button-default bg-background-secondary-default p-3.5">
+              <Switch
+                size="sm"
+                isSelected={draft.hookIntro.enabled}
+                onChange={(enabled) =>
+                  setDraft((d) => ({ ...d, hookIntro: { ...d.hookIntro, enabled } }))
+                }
+              >
+                <span className="inline-flex items-center gap-1.5 text-body-2-semibold text-text-primary">
+                  <RiSparkling2Line className="size-4 text-accent-600" aria-hidden />
+                  تفعيل انترو الهوك افتراضياً
+                </span>
+              </Switch>
+
               {draft.hookIntro.enabled && (
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <input
-                    type="text"
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <Input
+                    aria-label="نص شارة الهوك"
+                    placeholder="تشاهدون في هذه الحلقة"
                     value={draft.hookIntro.badgeText}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setDraft((d) => ({
                         ...d,
-                        hookIntro: { ...d.hookIntro, badgeText: e.target.value },
+                        hookIntro: { ...d.hookIntro, badgeText: val },
                       }))
                     }
-                    placeholder="نص شارة الهوك"
-                    className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
                   />
                   <select
+                    aria-label="حركة الانتقال"
                     value={draft.hookIntro.transition}
                     onChange={(e) =>
                       setDraft((d) => ({
@@ -473,7 +440,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                         },
                       }))
                     }
-                    className="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
+                    className={SELECT_CLS}
                   >
                     <option value="whiteFlash">فلاش أبيض</option>
                     <option value="fastDipToBlack">تعتيم سريع</option>
@@ -485,8 +452,8 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
             </div>
 
             {/* Auto-Publish & Daily Slot defaults */}
-            <div className="space-y-2.5 rounded-2xl border border-emerald-200/80 bg-white p-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-slate-800">
+            <div className="space-y-3 rounded-2xl border border-border-button-default bg-background-secondary-default p-3.5">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-body-2-semibold text-text-primary">
                 <input
                   type="checkbox"
                   data-testid="profile-autopublish-checkbox"
@@ -497,17 +464,17 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                       autoPublish: { ...d.autoPublish, enabled: e.target.checked },
                     }))
                   }
-                  className="h-4 w-4 accent-emerald-600"
+                  className="size-4 accent-accent-600"
                 />
-                <Rocket className="h-3.5 w-3.5 text-emerald-600" />
+                <RiRocketLine className="size-4 text-accent-600" aria-hidden />
                 تفعيل النشر التلقائي على يوتيوب
               </label>
 
               {draft.autoPublish.enabled && (
-                <div className="space-y-2.5 border-t border-emerald-100 pt-2.5 text-xs">
-                  <div className="grid gap-2 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                <div className="space-y-3 border-t border-separator-border pt-3">
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <div className="space-y-1">
+                      <label className="block text-caption-1-semibold text-text-secondary">
                         الخصوصية
                       </label>
                       <select
@@ -521,15 +488,15 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                             },
                           }))
                         }
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
+                        className={SELECT_CLS}
                       >
                         <option value="unlisted">غير مدرج</option>
                         <option value="public">علني</option>
                         <option value="private">خاص</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    <div className="space-y-1">
+                      <label className="block text-caption-1-semibold text-text-secondary">
                         توقيت النشر
                       </label>
                       <select
@@ -544,15 +511,15 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                             },
                           }))
                         }
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
+                        className={SELECT_CLS}
                       >
-                        <option value="now">فوري بعد الرندر</option>
-                        <option value="dailySlot">مجدول يومياً (توزيع تلقائي)</option>
+                        <option value="now">فوري بعد التجهيز</option>
+                        <option value="dailySlot">مجدول يومياً</option>
                       </select>
                     </div>
                     {draft.autoPublish.scheduleMode === "dailySlot" && (
-                      <div>
-                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                      <div className="space-y-1">
+                        <label className="block text-caption-1-semibold text-text-secondary">
                           الساعة اليومية
                         </label>
                         <input
@@ -566,66 +533,67 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                               autoPublish: { ...d.autoPublish, dailyHour: e.target.value },
                             }))
                           }
-                          className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                          className={cx(SELECT_CLS, "font-mono tabular-nums")}
                         />
                       </div>
                     )}
                   </div>
 
-                  <textarea
+                  <Textarea
+                    label="الوصف الافتراضي"
                     rows={2}
+                    placeholder="وصف مختصر يظهر مع الفيديوهات المنشورة على هذه القناة"
                     value={draft.autoPublish.defaultDescription}
-                    onChange={(e) =>
+                    onChange={(val) =>
                       setDraft((d) => ({
                         ...d,
-                        autoPublish: { ...d.autoPublish, defaultDescription: e.target.value },
+                        autoPublish: { ...d.autoPublish, defaultDescription: val },
                       }))
                     }
-                    placeholder="وصف افتراضي للفيديوهات المنشورة بهذه القناة..."
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
                   />
 
-                  <input
-                    type="text"
+                  <Input
+                    label="الوسوم الافتراضية"
+                    placeholder="مناظرة، حوار، شورتس"
                     value={tagsText}
-                    onChange={(e) => setTagsText(e.target.value)}
-                    placeholder="كلمات مفتاحية افتراضية مفصولة بفاصلة (مثال: مناظرة، حوار، شورتس)"
-                    className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs"
+                    onChange={(val) => setTagsText(val)}
                   />
 
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-slate-600">
-                    <input
-                      type="checkbox"
-                      checked={draft.autoPublish.deleteLocalAfterUpload}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          autoPublish: {
-                            ...d.autoPublish,
-                            deleteLocalAfterUpload: e.target.checked,
-                          },
-                        }))
-                      }
-                      className="h-3.5 w-3.5 accent-emerald-600"
-                    />
-                    حذف الملف المحلي تلقائياً بعد نجاح النشر على يوتيوب
-                  </label>
+                  <Switch
+                    size="sm"
+                    isSelected={draft.autoPublish.deleteLocalAfterUpload}
+                    onChange={(val) =>
+                      setDraft((d) => ({
+                        ...d,
+                        autoPublish: { ...d.autoPublish, deleteLocalAfterUpload: val },
+                      }))
+                    }
+                  >
+                    <span className="text-caption-1-medium text-text-secondary">
+                      حذف الملف المحلي بعد نجاح النشر على يوتيوب
+                    </span>
+                  </Switch>
                 </div>
               )}
             </div>
-
-            <button
-              type="submit"
-              data-testid="profile-save-btn"
-              disabled={saving}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-violet-600 px-4 py-2.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-violet-700 disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-              {draft.id ? "حفظ تعديلات البروفايل" : "حفظ البروفايل الجديد"}
-            </button>
           </form>
         </div>
-      </div>
-    </div>
+      </DrawerBody>
+      <DrawerFooter>
+        <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>
+          إغلاق
+        </Button>
+        <Button
+          type="submit"
+          form="automation-profile-form"
+          variant="primary"
+          leadingIcon={RiCheckLine}
+          data-testid="profile-save-btn"
+          disabled={saving}
+        >
+          {draft.id ? "حفظ التعديلات" : "حفظ البروفايل"}
+        </Button>
+      </DrawerFooter>
+    </Drawer>
   );
 };

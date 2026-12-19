@@ -1,46 +1,64 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlertCircle,
-  ArrowRight,
-  CheckCircle2,
-  ChevronDown,
-  Download,
-  ExternalLink,
-  Layers,
-  Loader2,
-  Palette,
-  Plus,
-  Power,
-  RefreshCw,
-  Settings,
-  Sliders,
-  Sparkles,
-  Trash2,
-  X,
-  Youtube,
-  Zap,
-} from "lucide-react";
-import { api, type BootstrapState, type UpdateInfo } from "./api";
-import { AutomationProfileDrawer } from "./components/AutomationProfileDrawer";
-import { BrandLogo } from "./components/BrandLogo";
-import { LiveProductionDock } from "./components/LiveProductionDock";
-import { SettingsModal, type SettingsFeedback } from "./components/SettingsModal";
-import { DiscoverPage } from "./pages/DiscoverPage";
-import { QueuePage } from "./pages/QueuePage";
-import { TemplateStudioPage } from "./pages/TemplateStudioPage";
-import { localizeError } from "./utils/errorLocalization";
-import { formatQueueProgress, isActiveJobStage } from "./utils/jobProgress";
+  RiAddLine,
+  RiArrowRightLine,
+  RiCheckboxCircleLine,
+  RiCommandLine,
+  RiDeleteBinLine,
+  RiDownloadLine,
+  RiExternalLinkLine,
+  RiFlashlightLine,
+  RiPaletteLine,
+  RiRefreshLine,
+  RiSettings3Line,
+  RiShutDownLine,
+  RiEqualizerLine,
+  RiSparkling2Line,
+  RiStackLine,
+  RiYoutubeLine,
+} from "@remixicon/react";
+import { api, type BootstrapState, type UpdateInfo } from "@/api";
+import { AutomationProfileDrawer } from "@/components/AutomationProfileDrawer";
+import { BrandLogo } from "@/components/BrandLogo";
+import { LiveProductionDock } from "@/components/LiveProductionDock";
+import { SettingsModal, type SettingsFeedback } from "@/components/SettingsModal";
+import { ThemeToggle, applyTheme, useThemeMode } from "@/components/application/theme/theme-toggle";
+import { Chip } from "@/components/base/badges/chip";
+import { Counter } from "@/components/base/badges/counter";
+import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcrumb";
+import { Button } from "@/components/base/buttons/button";
+import {
+  CommandPalette,
+  CommandPaletteItem,
+  CommandPaletteSection,
+} from "@/components/base/command-palette/command-palette";
+import { Kbd } from "@/components/base/kbd/kbd";
+import { Notification } from "@/components/base/notification/notification";
+import {
+  Popover,
+  PopoverHeader,
+  PopoverTrigger,
+} from "@/components/base/popover/popover";
+import { ProgressBar } from "@/components/base/progress/progress";
+import { Spinner } from "@/components/base/spinner/spinner";
+import { toast } from "@/components/base/toast/toast";
+import { DiscoverPage } from "@/pages/DiscoverPage";
+import { QueuePage } from "@/pages/QueuePage";
+import { TemplateStudioPage } from "@/pages/TemplateStudioPage";
 import type {
   AppSettings,
   AutomationProfile,
   BulkJob,
-  FrameSource,
-  JobProgressEvent,
   ChannelBinding,
   CompositionDocument,
+  FrameSource,
+  JobProgressEvent,
   MediaAsset,
   PublicYoutubeAccount,
-} from "./types";
+} from "@/types";
+import { cx } from "@/utils/cx";
+import { localizeError } from "@/utils/errorLocalization";
+import { formatQueueProgress, isActiveJobStage } from "@/utils/jobProgress";
 
 function applyProgress(job: BulkJob, ev: JobProgressEvent): BulkJob {
   return {
@@ -78,23 +96,11 @@ export default function App() {
   const [accounts, setAccounts] = useState<PublicYoutubeAccount[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [channelsMenuOpen, setChannelsMenuOpen] = useState(false);
-  const channelsMenuRef = useRef<HTMLDivElement | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
-
-  useEffect(() => {
-    function onDocClick(e: MouseEvent) {
-      if (channelsMenuRef.current && !channelsMenuRef.current.contains(e.target as Node)) {
-        setChannelsMenuOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, []);
   const [connecting, setConnecting] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<SettingsFeedback | null>(null);
   const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ text: string; tone: "success" | "error" } | null>(null);
-  const toastTimerRef = useRef<number | undefined>(undefined);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [bootstrapPollEpoch, setBootstrapPollEpoch] = useState(0);
   const [retryingBootstrap, setRetryingBootstrap] = useState(false);
@@ -111,18 +117,19 @@ export default function App() {
   const [updatingApp, setUpdatingApp] = useState(false);
   const unmountedRef = useRef(false);
   const jobsRef = useRef<BulkJob[]>([]);
+  const themeMode = useThemeMode();
 
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
   const [jobLoad, setJobLoad] = useState<"loading" | "ready" | "error">("loading");
   const pendingEvents = useRef<Map<string, JobProgressEvent> | null>(null);
   const refreshAgain = useRef(false);
+
   const refreshJobs = useCallback(async () => {
     if (pendingEvents.current) {
       refreshAgain.current = true;
@@ -134,7 +141,7 @@ export default function App() {
       pendingEvents.current = events;
       try {
         const snapshot = await api.listJobs();
-        const latest = snapshot.map(job => {
+        const latest = snapshot.map((job) => {
           const event = events.get(job.id);
           return event ? applyProgress(job, event) : job;
         });
@@ -148,27 +155,64 @@ export default function App() {
       }
     } while (refreshAgain.current && !unmountedRef.current);
   }, []);
+
   useEffect(() => {
-    api.health().then((h) => {
-      if (h?.version) setAppVersion(h.version);
-      if (typeof h?.desktop === "boolean") setIsDesktop(h.desktop);
-    }).catch(() => {});
+    api
+      .health()
+      .then((h) => {
+        if (h?.version) setAppVersion(h.version);
+        if (typeof h?.desktop === "boolean") setIsDesktop(h.desktop);
+      })
+      .catch(() => {});
     api.checkUpdate().then(setUpdateInfo).catch(() => {});
   }, []);
+
+  const notify = useCallback((msg: string, tone: "success" | "error" = "success") => {
+    if (tone === "error") {
+      toast.error(msg, { duration: 5500 });
+    } else {
+      toast.success(msg, { duration: 3600 });
+    }
+  }, []);
+
+  function openSettingsModal() {
+    setSettingsMsg(null);
+    setSettingsLoadError(null);
+    setSettingsOpen(true);
+    if (!settings) {
+      api
+        .getSettings()
+        .then(setSettings)
+        .catch((err) =>
+          setSettingsLoadError(
+            localizeError(err instanceof Error ? err.message : "تعذر تحميل الإعدادات").friendly,
+          ),
+        );
+    }
+  }
+
+  function openTemplateStudio() {
+    setStudio((current) => current ?? { sourceId: "", key: 0 });
+    setTab("studio");
+    setStudioView("template");
+  }
 
   async function handleShutdownApp() {
     if (activeJobsCount > 0) {
       const ok = window.confirm(
-        `يوجد حالياً ${activeJobsCount} مهمة شغالة — هل أنت متأكد من إغلاق ClipFlow وإيقافها؟`,
+        `يوجد حالياً ${activeJobsCount} مهمة نشطة — هل تريد إغلاق ClipFlow وإيقافها؟`,
       );
       if (!ok) return;
     }
     try {
       await api.shutdownApp();
-      notify("تم إغلاق ClipFlow — يمكنك إغلاق النافذة الآن.");
+      notify("تم إغلاق ClipFlow. يمكنك إغلاق النافذة الآن.");
       setTimeout(() => window.close(), 350);
     } catch (err) {
-      notify(localizeError(err instanceof Error ? err.message : "تعذر إغلاق البرنامج الآن").friendly, "error");
+      notify(
+        localizeError(err instanceof Error ? err.message : "تعذر إغلاق البرنامج الآن").friendly,
+        "error",
+      );
     }
   }
 
@@ -181,13 +225,15 @@ export default function App() {
         setUpdateBanner(null);
         notify(
           info.updateAvailable
-            ? `تحديث جديد متاح: v${info.latestVersion}!`
-            : `أنت على أحدث إصدار (v${info.currentVersion}) ✓`,
+            ? `تحديث جديد متاح: v${info.latestVersion}`
+            : `أنت على أحدث إصدار (v${info.currentVersion})`,
         );
       }
     } catch (err) {
       if (manual) {
-        const loc = localizeError(err instanceof Error ? err.message : "تعذر الاتصال بـ GitHub لفحص التحديثات");
+        const loc = localizeError(
+          err instanceof Error ? err.message : "تعذر الاتصال بـ GitHub لفحص التحديثات",
+        );
         notify(loc.friendly, "error");
       }
     } finally {
@@ -199,7 +245,7 @@ export default function App() {
     setUpdatingApp(true);
     setUpdateBanner({
       tone: "info",
-      text: "جاري تحميل التحديث والتحقق من التوقيع الرقمي وإعادة التشغيل تلقائياً...",
+      text: "جاري تنزيل التحديث والتحقق من التوقيع الرقمي وإعادة التشغيل تلقائياً…",
     });
     const prevVersion = appVersion;
     try {
@@ -207,15 +253,14 @@ export default function App() {
       if (!res.restarting) {
         setUpdatingApp(false);
         setUpdateBanner(null);
-        notify(`أنت بالفعل على أحدث إصدار (v${res.latestVersion}) ✓`);
+        notify(`أنت بالفعل على أحدث إصدار (v${res.latestVersion})`);
         return;
       }
       const targetVer = res.latestVersion;
       setUpdateBanner({
         tone: "info",
-        text: `تم التحقق من التحديث v${targetVer} — جاري إعادة تشغيل ClipFlow...`,
+        text: `تم التحقق من التحديث v${targetVer} — جاري إعادة تشغيل ClipFlow…`,
       });
-      // Poll /api/health up to 65s (matches watchdog restart + Windows Defender scan window).
       const deadline = Date.now() + 65_000;
       let sawDisconnect = false;
       let oldVersionHits = 0;
@@ -237,7 +282,7 @@ export default function App() {
                 setUpdatingApp(false);
                 setUpdateBanner({
                   tone: "error",
-                  text: `تراجع التحديث التلقائي تلقائياً للنسخة السابقة (v${prevVersion}) لحماية البرنامج — تقدر تحمّل النسخة الجديدة من GitHub مباشرة.`,
+                  text: `تراجع التحديث التلقائي إلى الإصدار السابق (v${prevVersion}) لحماية البرنامج. يمكنك تنزيل الإصدار الجديد من GitHub مباشرة.`,
                 });
                 return;
               }
@@ -251,12 +296,12 @@ export default function App() {
       setUpdatingApp(false);
       setUpdateBanner({
         tone: "error",
-        text: "انتهت مهلة انتظار إعادة التشغيل التلقائي — اضغط «إعادة تحميل الصفحة» أو افتح ClipFlow مرة أخرى.",
+        text: "انتهت مهلة انتظار إعادة التشغيل التلقائي. اضغط «إعادة تحميل الصفحة» أو افتح ClipFlow مرة أخرى.",
         canReload: true,
       });
     } catch (err) {
       setUpdatingApp(false);
-      const loc = localizeError(err instanceof Error ? err.message : "فشل التحديث التلقائي");
+      const loc = localizeError(err instanceof Error ? err.message : "تعذر تطبيق التحديث التلقائي");
       setUpdateBanner({
         tone: "error",
         text: loc.friendly,
@@ -265,7 +310,6 @@ export default function App() {
     }
   }
 
-  // Poll first-run auto-bootstrapper while downloading or before first error; stop polling on failure until Retry.
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
@@ -289,15 +333,6 @@ export default function App() {
       if (timer) window.clearTimeout(timer);
     };
   }, [bootstrapPollEpoch]);
-
-  const notify = useCallback((msg: string, tone: "success" | "error" = "success") => {
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    setToast({ text: msg, tone });
-    toastTimerRef.current = window.setTimeout(
-      () => setToast((cur) => (cur?.text === msg ? null : cur)),
-      tone === "error" ? 5500 : 3200,
-    );
-  }, []);
 
   const loadAll = useCallback(async () => {
     if (!pendingEvents.current) void refreshJobs();
@@ -341,7 +376,6 @@ export default function App() {
         setJobs(next);
       },
       () => {
-        // Resync full jobs list after SSE reconnect so no progress event is ever missed.
         refreshJobs();
       },
     );
@@ -354,11 +388,11 @@ export default function App() {
       const { url } = await api.getYoutubeAuthUrl();
       const popup = window.open(url, "_blank", "width=560,height=700");
       if (!popup && !isDesktop) {
-        notify("المتصفح منع فتح نافذة Google — اسمح بالنوافذ المنبثقة وحاول تاني.", "error");
+        notify("منع المتصفح فتح نافذة Google. اسمح بالنوافذ المنبثقة ثم حاول مرة أخرى.", "error");
         return;
       }
       if (!popup && isDesktop) {
-        notify("تم فتح تسجيل الدخول في متصفحك — أكمل ربط القناة هناك وسنحدث قائمتك تلقائياً.");
+        notify("تم فتح تسجيل الدخول في متصفحك. أكمل ربط القناة وسنحدّث القائمة تلقائياً.");
       }
       const deadline = Date.now() + 90_000;
       const beforeSig = accounts.map((a) => `${a.id}:${a.channelTitle}`).join("|");
@@ -371,7 +405,7 @@ export default function App() {
           const freshSig = fresh.map((a) => `${a.id}:${a.channelTitle}`).join("|");
           if (fresh.length > accounts.length || freshSig !== beforeSig) {
             setAccounts(fresh);
-            notify("تم ربط قناة يوتيوب بنجاح!");
+            notify("تم ربط قناة يوتيوب.");
             linked = true;
             break;
           }
@@ -383,11 +417,14 @@ export default function App() {
         const freshSig = fresh?.map((a) => `${a.id}:${a.channelTitle}`).join("|") ?? "";
         if (fresh && (fresh.length > accounts.length || freshSig !== beforeSig)) {
           setAccounts(fresh);
-          notify("تم ربط قناة يوتيوب بنجاح!");
+          notify("تم ربط قناة يوتيوب.");
         }
       }
     } catch (err) {
-      notify(localizeError(err instanceof Error ? err.message : "تعذر بدء ربط قناة يوتيوب").friendly, "error");
+      notify(
+        localizeError(err instanceof Error ? err.message : "تعذر بدء ربط قناة يوتيوب").friendly,
+        "error",
+      );
     } finally {
       if (!unmountedRef.current) setConnecting(false);
     }
@@ -396,417 +433,437 @@ export default function App() {
   const activeJobs = jobs.filter((j) => isActiveJobStage(j.stage));
   const activeJobsCount = activeJobs.length;
   const readyJobsCount = jobs.filter((j) => j.stage === "ready").length;
-  const hasLiveDock = tab === "studio" && studioView === "clips" && (activeJobsCount > 0 || readyJobsCount > 0);
+  const hasLiveDock =
+    tab === "studio" && studioView === "clips" && (activeJobsCount > 0 || readyJobsCount > 0);
   const leadActivePct = activeJobs.length > 0 ? formatQueueProgress(activeJobs[0]).overallPct : 0;
 
   useEffect(() => {
     if (activeJobs.length > 0) {
       document.title = `(${leadActivePct}%) ClipFlow Studio`;
     } else if (readyJobsCount > 0) {
-      document.title = "✓ جاهز للنشر — ClipFlow Studio";
+      document.title = "جاهز للنشر — ClipFlow Studio";
     } else {
       document.title = "ClipFlow Studio";
     }
   }, [activeJobs.length, leadActivePct, readyJobsCount]);
 
-  const navItems: { id: Tab; testId: string; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: "studio", testId: "nav-studio", label: "الاستوديو", icon: <Sparkles className="h-4 w-4" /> },
+  const navItems: {
+    id: Tab;
+    testId: string;
+    label: string;
+    Icon: typeof RiSparkling2Line;
+    badge?: number;
+  }[] = [
+    { id: "studio", testId: "nav-studio", label: "الاستوديو", Icon: RiSparkling2Line },
     {
       id: "production",
       testId: "nav-production",
       label: "الإنتاج والنشر",
-      icon: <Layers className="h-4 w-4" />,
+      Icon: RiStackLine,
       badge: activeJobsCount > 0 ? activeJobsCount : readyJobsCount > 0 ? readyJobsCount : undefined,
     },
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+    <div className="min-h-screen bg-background-full text-text-primary">
+      <header className="sticky top-0 z-30 border-b border-separator-border bg-background-primary-default/95 backdrop-blur">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+          {/* Brand */}
           <div className="flex items-center gap-2.5">
-            <BrandLogo size={36} className="shrink-0 drop-shadow-xs" />
-            <div className="flex items-center gap-1.5">
-              <span className="text-lg font-bold tracking-tight text-slate-900">ClipFlow</span>
+            <BrandLogo size={34} className="shrink-0" />
+            <div className="flex items-center gap-2">
+              <span className="text-title-2-semibold text-text-primary">ClipFlow</span>
               {appVersion && (
-                <span
-                  dir="ltr"
-                  className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500"
-                >
+                <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
                   v{appVersion}
-                </span>
+                </Chip>
               )}
             </div>
           </div>
-          <nav className="flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100/80 p-1">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={item.testId}
-                onClick={() => {
-                  if (item.id === "studio" && tab === "studio") setStudioView("clips");
-                  setTab(item.id);
-                }}
-                className={`inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-semibold transition ${
-                  tab === item.id
-                    ? "bg-white text-violet-700 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-                {item.badge !== undefined && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold ${
-                      tab === item.id ? "bg-violet-100 text-violet-700" : "bg-slate-200 text-slate-700"
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            ))}
+
+          {/* Primary 2-workspace navigation */}
+          <nav
+            aria-label="التنقل الرئيسي"
+            className="flex items-center gap-1 rounded-2lg bg-segmented-control-background p-1"
+          >
+            {navItems.map((item) => {
+              const selected = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={item.testId}
+                  aria-current={selected ? "page" : undefined}
+                  onClick={() => {
+                    if (item.id === "studio" && tab === "studio") setStudioView("clips");
+                    setTab(item.id);
+                  }}
+                  className={cx(
+                    "inline-flex cursor-pointer items-center gap-2 rounded-md px-3.5 py-1.5 text-body-medium transition-colors outline-none",
+                    "focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                    selected
+                      ? "bg-segmented-control-selected-background text-text-primary shadow-2xs"
+                      : "text-text-secondary hover:text-text-primary",
+                  )}
+                >
+                  <item.Icon
+                    className={cx(
+                      "size-4 shrink-0",
+                      selected ? "text-accent-600" : "text-foreground-icon-secondary",
+                    )}
+                    aria-hidden
+                  />
+                  <span>{item.label}</span>
+                  {item.badge !== undefined && (
+                    <Counter color={selected ? "primary" : "neutral"} className="tabular-nums">
+                      {item.badge}
+                    </Counter>
+                  )}
+                </button>
+              );
+            })}
           </nav>
-          <div className="flex items-center gap-2">
-            <button
+
+          {/* Header Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
               type="button"
+              variant="secondary"
+              size="small"
+              leadingIcon={RiCommandLine}
+              onClick={() => setPaletteOpen(true)}
+              aria-label="فتح لوحة الأوامر السريعة"
+              className="hidden lg:inline-flex"
+            >
+              <span>أوامر</span>
+              <Kbd dir="ltr">Ctrl+K</Kbd>
+            </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="small"
+              leadingIcon={RiEqualizerLine}
               data-testid="open-profiles-btn"
               onClick={() => {
                 setEditingProfileId(null);
                 setProfilesDrawerOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs font-bold text-violet-700 transition hover:bg-violet-100"
             >
-              <Sliders className="h-3.5 w-3.5" />
               <span className="hidden md:inline">البروفايلات</span>
               {profiles.length > 0 && (
-                <span className="rounded-full bg-violet-600 px-1.5 py-0.2 text-[10px] text-white">
+                <Counter color="primary" className="tabular-nums">
                   {profiles.length}
-                </span>
+                </Counter>
               )}
-            </button>
+            </Button>
+
             {updateInfo?.updateAvailable ? (
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="small"
+                leadingIcon={updatingApp ? undefined : RiDownloadLine}
                 data-testid="auto-update-btn"
                 disabled={updatingApp}
                 onClick={handleApplyUpdate}
-                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-60"
               >
-                {updatingApp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                {updatingApp ? "جاري التحديث..." : `تحديث v${updateInfo.latestVersion}`}
-              </button>
+                {updatingApp && <Spinner size="xs" className="text-current" />}
+                {updatingApp ? "جاري التحديث…" : `تحديث v${updateInfo.latestVersion}`}
+              </Button>
             ) : (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="small"
+                leadingIcon={RiRefreshLine}
                 data-testid="check-update-btn"
                 disabled={checkingUpdate}
                 onClick={() => handleCheckUpdate(true)}
-                title={updateInfo ? `الإصدار الحالي v${updateInfo.currentVersion} — فحص التحديثات` : "فحص التحديثات"}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                title={
+                  updateInfo
+                    ? `الإصدار الحالي v${updateInfo.currentVersion} — فحص التحديثات`
+                    : "فحص التحديثات"
+                }
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
                 <span className="hidden sm:inline">تحديث</span>
-              </button>
+              </Button>
             )}
+
             {activeJobsCount > 0 && tab !== "production" && (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="small"
+                leadingIcon={RiFlashlightLine}
                 onClick={() => setTab("production")}
-                className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-700 hover:bg-violet-100"
+                className="font-mono tabular-nums"
               >
-                <Zap className="h-3.5 w-3.5 animate-pulse text-amber-500" />
-                <span>{leadActivePct}%</span>
-              </button>
+                {leadActivePct}%
+              </Button>
             )}
-            <div ref={channelsMenuRef} className="relative">
-              {accounts.length > 0 ? (
-                <button
-                  type="button"
-                  data-testid="channels-menu-btn"
-                  onClick={() => setChannelsMenuOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>قنواتي ({accounts.length})</span>
-                  <ChevronDown className="h-3.5 w-3.5 text-emerald-600" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="channels-menu-btn"
-                  onClick={() => setChannelsMenuOpen((v) => !v)}
-                  disabled={connecting}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-red-700 disabled:opacity-60"
-                >
-                  {connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Youtube className="h-4 w-4" />}
-                  ربط قناة يوتيوب
-                </button>
-              )}
 
-              {channelsMenuOpen && (
-                <div
-                  data-testid="channels-menu"
-                  className="absolute end-0 top-full z-40 mt-2 w-72 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl"
-                >
-                  <div className="mb-1.5 px-2 pt-1 text-xs font-bold text-slate-800">
-                    قنوات يوتيوب المربوطة ({accounts.length})
-                  </div>
+            {/* Connected YouTube Channels Popover */}
+            <PopoverTrigger isOpen={channelsMenuOpen} onOpenChange={setChannelsMenuOpen}>
+              <Button
+                type="button"
+                variant={accounts.length > 0 ? "secondary" : "primary"}
+                size="small"
+                leadingIcon={accounts.length > 0 ? RiCheckboxCircleLine : RiYoutubeLine}
+                data-testid="channels-menu-btn"
+                disabled={connecting}
+              >
+                {accounts.length > 0 ? `قنواتي (${accounts.length})` : "ربط قناة يوتيوب"}
+              </Button>
+              <Popover placement="bottom end" showArrow className="w-80">
+                <div data-testid="channels-menu" className="space-y-3">
+                  <PopoverHeader
+                    title={`قنوات يوتيوب المربوطة (${accounts.length})`}
+                    description={
+                      accounts.length === 0
+                        ? "اربط قناة واحدة أو أكثر لاختيار قناة النشر لكل مقطع."
+                        : "اختر القناة المناسبة لكل مقطع من داخل الاستوديو."
+                    }
+                  />
 
-                  {accounts.length > 0 ? (
-                    <div className="mb-2 max-h-48 space-y-1 overflow-y-auto">
+                  {accounts.length > 0 && (
+                    <div className="max-h-48 space-y-1.5 overflow-y-auto overscroll-contain">
                       {accounts.map((acc) => (
                         <div
                           key={acc.id}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-2.5 py-2 text-xs"
+                          className="flex items-center justify-between gap-2 rounded-xl border border-separator-border bg-background-secondary-default px-2.5 py-2"
                         >
                           <div className="flex min-w-0 items-center gap-2">
-                            <Youtube className="h-3.5 w-3.5 shrink-0 text-red-600" />
-                            <span className="truncate font-semibold text-slate-900">{acc.channelTitle}</span>
+                            <RiYoutubeLine className="size-4 shrink-0 text-status-rose-text" aria-hidden />
+                            <span className="truncate text-body-2-medium text-text-primary">
+                              {acc.channelTitle}
+                            </span>
                           </div>
-                          <button
+                          <Button
                             type="button"
-                            title="فصل القناة"
+                            variant="ghost"
+                            size="xs"
+                            iconOnly
+                            leadingIcon={RiDeleteBinLine}
+                            aria-label={`فصل قناة ${acc.channelTitle}`}
                             onClick={async () => {
                               try {
                                 await api.deleteAccount(acc.id);
                                 setAccounts((prev) => prev.filter((a) => a.id !== acc.id));
-                                notify(`تم فصل قناة "${acc.channelTitle}"`);
+                                notify(`تم فصل قناة «${acc.channelTitle}».`);
                               } catch (err) {
                                 notify(
-                                  localizeError(err instanceof Error ? err.message : "تعذر فصل القناة").friendly,
+                                  localizeError(
+                                    err instanceof Error ? err.message : "تعذر فصل القناة",
+                                  ).friendly,
                                   "error",
                                 );
                               }
                             }}
-                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          />
                         </div>
                       ))}
                     </div>
-                  ) : (
-                    <p className="mb-2 px-2 text-[11px] text-slate-500">
-                      اربط قناة واحدة أو أكتر عشان تختار لكل فيديو القناة اللي هينزل عليها.
-                    </p>
                   )}
 
-                  <button
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="small"
+                    leadingIcon={RiAddLine}
                     data-testid="connect-new-channel-btn"
                     disabled={connecting}
                     onClick={() => {
                       setChannelsMenuOpen(false);
                       handleConnectYoutube();
                     }}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-red-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-red-700 disabled:opacity-60"
+                    className="w-full"
                   >
-                    {connecting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                     ربط قناة يوتيوب جديدة
-                  </button>
+                  </Button>
 
-                  <p className="mt-2 rounded-xl bg-slate-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-500">
-                    لو ظهرت شاشة تحذير من Google اضغط <strong>إعدادات متقدمة ← المتابعة</strong> (طبيعي للتطبيقات المحلية).
+                  <p className="rounded-lg bg-background-secondary-default px-2.5 py-2 text-caption-1-regular leading-relaxed text-text-tertiary">
+                    إذا ظهرت شاشة تحذير من Google اختر <strong>إعدادات متقدمة ← المتابعة</strong>{" "}
+                    (سلوك معتاد للتطبيقات المحلية).
                   </p>
                 </div>
-              )}
-            </div>
-            <button
+              </Popover>
+            </PopoverTrigger>
+
+            {/* BoardUI Light / Dark Mode Switch */}
+            <ThemeToggle appearance="segmented" size="small" />
+
+            <Button
               type="button"
-              onClick={() => {
-                setSettingsMsg(null);
-                setSettingsLoadError(null);
-                setSettingsOpen(true);
-                if (!settings) {
-                  api
-                    .getSettings()
-                    .then(setSettings)
-                    .catch((err) =>
-                      setSettingsLoadError(
-                        localizeError(err instanceof Error ? err.message : "تعذر تحميل الإعدادات").friendly,
-                      ),
-                    );
-                }
-              }}
+              variant="secondary"
+              size="small"
+              iconOnly
+              leadingIcon={RiSettings3Line}
               aria-label="الإعدادات"
               title="الإعدادات"
-              className="rounded-full border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-            <button
+              onClick={openSettingsModal}
+            />
+
+            <Button
               type="button"
+              variant="secondary"
+              size="small"
+              iconOnly
+              leadingIcon={RiShutDownLine}
               data-testid="quit-app-btn"
-              onClick={handleShutdownApp}
               aria-label="إغلاق البرنامج"
               title="إغلاق ClipFlow من الخلفية"
-              className="rounded-full border border-slate-200 bg-white p-2 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
-            >
-              <Power className="h-4 w-4" />
-            </button>
+              onClick={handleShutdownApp}
+            />
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6">
         {updateBanner && (
-          <div
-            className={`mb-5 rounded-2xl border p-4 text-xs shadow-sm ${
-              updateBanner.tone === "error"
-                ? "border-rose-200 bg-rose-50 text-rose-800"
-                : "border-violet-200 bg-violet-50 text-violet-900"
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold">
-                {updateBanner.tone === "info" ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-violet-600" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 text-rose-600" />
-                )}
-                <span>{updateBanner.text}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {updateBanner.canReload && (
-                  <button
-                    type="button"
-                    onClick={() => window.location.reload()}
-                    className="rounded-lg bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800"
-                  >
-                    إعادة تحميل الصفحة
-                  </button>
-                )}
-                {updateBanner.tone === "error" && updateInfo?.releaseUrl && (
-                  <a
-                    href={updateInfo.releaseUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    تحميل يدوي من GitHub
-                  </a>
-                )}
-                {!updatingApp && (
-                  <button
-                    type="button"
-                    onClick={() => setUpdateBanner(null)}
-                    aria-label="إغلاق"
-                    className="rounded-lg p-1 hover:bg-black/5"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
+          <div className="mb-5">
+            <Notification
+              status={updateBanner.tone === "error" ? "error" : "information"}
+              title={updateBanner.text}
+              dismissible={!updatingApp}
+              onDismiss={() => setUpdateBanner(null)}
+              actions={[
+                ...(updateBanner.canReload
+                  ? [{ label: "إعادة تحميل الصفحة", onClick: () => window.location.reload(), variant: "primary" as const }]
+                  : []),
+                ...(updateBanner.tone === "error" && updateInfo?.releaseUrl
+                  ? [
+                      {
+                        label: "تنزيل يدوي من GitHub",
+                        onClick: () => window.open(updateInfo.releaseUrl!, "_blank", "noreferrer"),
+                        variant: "secondary" as const,
+                      },
+                    ]
+                  : []),
+              ]}
+            />
             {updateBanner.technical && (
-              <details className="mt-2">
-                <summary className="cursor-pointer font-semibold opacity-80">التفاصيل التقنية</summary>
-                <pre dir="ltr" className="mt-1 overflow-x-auto rounded-lg bg-white/80 p-2 font-mono text-[11px] text-slate-700">
+              <details className="mt-2 rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2 text-caption-1-regular">
+                <summary className="cursor-pointer font-semibold text-text-secondary">
+                  التفاصيل التقنية
+                </summary>
+                <pre
+                  dir="ltr"
+                  className="mt-1.5 overflow-x-auto rounded-lg bg-background-primary-default p-2 font-mono text-caption-1-regular text-text-secondary"
+                >
                   {updateBanner.technical}
                 </pre>
               </details>
             )}
           </div>
         )}
-        {bootstrap && !bootstrap.ready && (() => {
-          const isFailed = !bootstrap.downloading && !!bootstrap.error;
-          const locBootErr = bootstrap.error ? localizeError(bootstrap.error) : null;
-          return (
-            <div
-              className={`mb-5 rounded-2xl border bg-white p-5 shadow-sm ${
-                isFailed ? "border-rose-200" : "border-indigo-200"
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  {bootstrap.downloading ? (
-                    <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-                  ) : (
-                    <AlertCircle className="h-5 w-5 text-rose-600" />
-                  )}
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      {bootstrap.downloading
-                        ? "جاري تجهيز محرك الفيديو تلقائياً (لأول مرة فقط)"
-                        : "توقف تجهيز محرك الفيديو — اضغط «إعادة المحاولة»"}
-                    </h3>
-                    <p className="text-xs text-slate-600">{bootstrap.step}</p>
+
+        {bootstrap &&
+          !bootstrap.ready &&
+          (() => {
+            const isFailed = !bootstrap.downloading && !!bootstrap.error;
+            const locBootErr = bootstrap.error ? localizeError(bootstrap.error) : null;
+            const pct = Math.round(bootstrap.progress * 100);
+            return (
+              <div className="mb-5 space-y-3 rounded-2xl border border-border-button-default bg-background-primary-default p-5 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    {bootstrap.downloading ? (
+                      <Spinner size="sm" />
+                    ) : (
+                      <Chip variant="caption" color="rose">
+                        متوقف
+                      </Chip>
+                    )}
+                    <div>
+                      <h3 className="text-body-medium text-text-primary">
+                        {bootstrap.downloading
+                          ? "جاري تجهيز محرك الفيديو تلقائياً (للمرة الأولى فقط)"
+                          : "توقف تجهيز محرك الفيديو — اضغط «إعادة المحاولة»"}
+                      </h3>
+                      <p className="text-caption-1-regular text-text-secondary">{bootstrap.step}</p>
+                    </div>
                   </div>
+                  <Chip
+                    variant="bold"
+                    color={isFailed ? "rose" : "purple"}
+                    dir="ltr"
+                    className="font-mono tabular-nums"
+                  >
+                    {pct}%
+                  </Chip>
                 </div>
-                <span
-                  dir="ltr"
-                  className={`rounded-xl px-3 py-1 font-mono text-sm font-bold ${
-                    isFailed ? "bg-rose-50 text-rose-700" : "bg-indigo-50 text-indigo-700"
-                  }`}
-                >
-                  {Math.round(bootstrap.progress * 100)}%
-                </span>
-              </div>
-              {bootstrap.missing.length > 0 && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="font-semibold text-slate-500">الأدوات المطلوبة:</span>
-                  {bootstrap.missing.map((tool) => (
-                    <span
-                      key={tool}
-                      dir="ltr"
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono font-semibold text-slate-700"
-                    >
-                      {tool}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                <div
-                  style={{ width: `${Math.max(4, Math.round(bootstrap.progress * 100))}%` }}
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    isFailed ? "bg-rose-500" : "bg-indigo-600"
-                  }`}
+
+                {bootstrap.missing.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-caption-1-semibold text-text-tertiary">الأدوات المطلوبة:</span>
+                    {bootstrap.missing.map((tool) => (
+                      <Chip key={tool} variant="caption" color="soft" dir="ltr" className="font-mono">
+                        {tool}
+                      </Chip>
+                    ))}
+                  </div>
+                )}
+
+                <ProgressBar
+                  aria-label="تقدم تجهيز محرك الفيديو"
+                  value={Math.max(4, pct)}
+                  size="lg"
+                  showValueLabel={false}
                 />
-              </div>
-              {!bootstrap.downloading && (
-                <div className="mt-3 space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span>{locBootErr?.friendly ?? "بعض الأدوات الأساسية لم تكتمل بعد — اضغط إعادة المحاولة."}</span>
-                    <button
-                      type="button"
-                      disabled={retryingBootstrap}
-                      onClick={async () => {
-                        setRetryingBootstrap(true);
-                        try {
-                          const next = await api.startBootstrap();
-                          setBootstrap(next);
-                          setBootstrapPollEpoch((n) => n + 1);
-                        } catch (err) {
-                          notify(
-                            localizeError(err instanceof Error ? err.message : "تعذر إعادة تحميل الأدوات").friendly,
-                            "error",
-                          );
-                        } finally {
-                          setRetryingBootstrap(false);
-                        }
-                      }}
-                      className="rounded-lg bg-rose-600 px-3 py-1 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                    >
-                      {retryingBootstrap ? "جاري البدء..." : "إعادة المحاولة"}
-                    </button>
+
+                {!bootstrap.downloading && (
+                  <div className="space-y-2">
+                    <Notification
+                      status="error"
+                      title={
+                        locBootErr?.friendly ??
+                        "لم يكتمل تنزيل بعض الأدوات الأساسية. اضغط «إعادة المحاولة»."
+                      }
+                      dismissible={false}
+                      actions={[
+                        {
+                          label: retryingBootstrap ? "جاري البدء…" : "إعادة المحاولة",
+                          variant: "primary",
+                          onClick: async () => {
+                            setRetryingBootstrap(true);
+                            try {
+                              const next = await api.startBootstrap();
+                              setBootstrap(next);
+                              setBootstrapPollEpoch((n) => n + 1);
+                            } catch (err) {
+                              notify(
+                                localizeError(
+                                  err instanceof Error ? err.message : "تعذر إعادة تحميل الأدوات",
+                                ).friendly,
+                                "error",
+                              );
+                            } finally {
+                              setRetryingBootstrap(false);
+                            }
+                          },
+                        },
+                      ]}
+                    />
+                    {locBootErr?.technical && (
+                      <details className="rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2 text-caption-1-regular">
+                        <summary className="cursor-pointer font-semibold text-text-secondary">
+                          التفاصيل التقنية
+                        </summary>
+                        <pre
+                          dir="ltr"
+                          className="mt-1.5 overflow-x-auto rounded-lg bg-background-primary-default p-2 font-mono text-caption-1-regular text-text-secondary"
+                        >
+                          {locBootErr.technical}
+                        </pre>
+                      </details>
+                    )}
                   </div>
-                  {locBootErr?.technical && (
-                    <details>
-                      <summary className="cursor-pointer font-semibold opacity-80">التفاصيل التقنية</summary>
-                      <pre dir="ltr" className="mt-1 overflow-x-auto rounded-lg bg-white/80 p-2 font-mono text-[11px] text-slate-700">
-                        {locBootErr.technical}
-                      </pre>
-                    </details>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })()}
+                )}
+              </div>
+            );
+          })()}
+
         <div
           className={tab === "studio" && studioView === "clips" ? undefined : "hidden"}
           aria-hidden={tab !== "studio" || studioView !== "clips"}
@@ -822,46 +879,53 @@ export default function App() {
               setEditingProfileId(editId ?? null);
               setProfilesDrawerOpen(true);
             }}
-            onOpenTemplateStudio={() => {
-              setStudio((current) => current ?? { sourceId: "", key: 0 });
-              setTab("studio");
-              setStudioView("template");
-            }}
+            onOpenTemplateStudio={openTemplateStudio}
             onConnectYoutube={handleConnectYoutube}
             onNotify={notify}
             onSources={setSources}
             onEditFrame={(id) => {
-              if (editorDirty.current && !window.confirm("في تعديلات مش محفوظة. نحتفظ بمسودة ونفتح المقطع؟")) return;
-              setStudio(current => ({ sourceId: id, key: (current?.key ?? 0) + 1 }));
+              if (
+                editorDirty.current &&
+                !window.confirm("توجد تعديلات غير محفوظة. هل تريد الاحتفاظ بمسودة وفتح المقطع؟")
+              ) {
+                return;
+              }
+              setStudio((current) => ({ sourceId: id, key: (current?.key ?? 0) + 1 }));
               setTab("studio");
               setStudioView("template");
             }}
             onJobsQueued={() => {
               refreshJobs();
-              notify("تمت الإضافة لخط الإنتاج — تابع التقدم من الشريط السفلي أو افتح الإنتاج!");
+              notify("تمت الإضافة إلى خط الإنتاج. تابع التقدم من الشريط السفلي أو افتح الإنتاج.");
             }}
           />
         </div>
+
         {studio && (
           <div hidden={!(tab === "studio" && studioView === "template")}>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-violet-200/80 bg-white px-4 py-2.5 shadow-xs">
-              <div className="flex items-center gap-2.5">
-                <button
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-border-button-default bg-background-primary-default px-4 py-2.5 shadow-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiArrowRightLine}
                   data-testid="back-to-studio-btn"
                   onClick={() => setStudioView("clips")}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
                 >
-                  <ArrowRight className="h-3.5 w-3.5" />
                   رجوع للاستوديو
-                </button>
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700">
-                  <Palette className="h-3.5 w-3.5 text-violet-600" />
-                  محرر القوالب المرئي
-                </span>
+                </Button>
+                <Breadcrumb aria-label="مسار الاستوديو" className="w-auto">
+                  <BreadcrumbItem icon={RiSparkling2Line} onClick={() => setStudioView("clips")}>
+                    الاستوديو
+                  </BreadcrumbItem>
+                  <BreadcrumbItem icon={RiPaletteLine} current>
+                    محرر القوالب المرئي
+                  </BreadcrumbItem>
+                </Breadcrumb>
               </div>
-              <span className="text-[11px] text-slate-500">
-                بطاقات المقاطع محفوظة في الاستوديو كما تركتها ✓
+              <span className="text-caption-1-medium text-text-tertiary">
+                بطاقات المقاطع محفوظة في الاستوديو كما تركتها
               </span>
             </div>
             <TemplateStudioPage
@@ -877,6 +941,7 @@ export default function App() {
             />
           </div>
         )}
+
         {tab === "production" && (
           <QueuePage
             jobs={jobs}
@@ -890,26 +955,67 @@ export default function App() {
       </main>
 
       {hasLiveDock && (
-        <LiveProductionDock
-          jobs={jobs}
-          onOpenProduction={() => setTab("production")}
-        />
+        <LiveProductionDock jobs={jobs} onOpenProduction={() => setTab("production")} />
       )}
 
-      {toast && (
-        <div
-          className={`fixed left-5 z-50 flex items-center gap-2 rounded-2xl px-4 py-3 text-xs font-semibold text-white shadow-xl transition-all ${
-            hasLiveDock ? "bottom-24" : "bottom-5"
-          } ${toast.tone === "error" ? "bg-rose-700" : "bg-slate-900"}`}
-        >
-          {toast.tone === "error" ? (
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-200" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-          )}
-          <span>{toast.text}</span>
-        </div>
-      )}
+      {/* BoardUI Command Palette (Ctrl+K) */}
+      <CommandPalette
+        isOpen={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        aria-label="لوحة الأوامر السريعة"
+        placeholder="ابحث عن شاشة أو إجراء…"
+        emptyState="لا توجد نتائج مطابقة"
+        onAction={(key) => {
+          if (key === "studio") {
+            setTab("studio");
+            setStudioView("clips");
+          } else if (key === "production") {
+            setTab("production");
+          } else if (key === "templates") {
+            openTemplateStudio();
+          } else if (key === "profiles") {
+            setEditingProfileId(null);
+            setProfilesDrawerOpen(true);
+          } else if (key === "settings") {
+            openSettingsModal();
+          } else if (key === "youtube") {
+            void handleConnectYoutube();
+          } else if (key === "theme") {
+            applyTheme(themeMode === "dark" ? "light" : "dark");
+          } else if (key === "update") {
+            void handleCheckUpdate(true);
+          }
+        }}
+      >
+        <CommandPaletteSection title="التنقل">
+          <CommandPaletteItem id="studio" icon={RiSparkling2Line}>
+            الانتقال إلى الاستوديو
+          </CommandPaletteItem>
+          <CommandPaletteItem id="production" icon={RiStackLine}>
+            الانتقال إلى الإنتاج والنشر
+          </CommandPaletteItem>
+          <CommandPaletteItem id="templates" icon={RiPaletteLine}>
+            فتح محرر القوالب المرئي
+          </CommandPaletteItem>
+        </CommandPaletteSection>
+        <CommandPaletteSection title="إجراءات سريعة">
+          <CommandPaletteItem id="profiles" icon={RiEqualizerLine}>
+            إدارة بروفايلات الأوتوميشن
+          </CommandPaletteItem>
+          <CommandPaletteItem id="settings" icon={RiSettings3Line}>
+            فتح الإعدادات والحسابات
+          </CommandPaletteItem>
+          <CommandPaletteItem id="youtube" icon={RiYoutubeLine}>
+            ربط قناة يوتيوب جديدة
+          </CommandPaletteItem>
+          <CommandPaletteItem id="theme" icon={RiExternalLinkLine}>
+            {themeMode === "dark" ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
+          </CommandPaletteItem>
+          <CommandPaletteItem id="update" icon={RiRefreshLine}>
+            فحص التحديثات
+          </CommandPaletteItem>
+        </CommandPaletteSection>
+      </CommandPalette>
 
       <AutomationProfileDrawer
         open={profilesDrawerOpen}

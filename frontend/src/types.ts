@@ -47,6 +47,21 @@ export interface ParsedClipRange {
   title: string;
   startSec: number;
   endSec: number;
+  hooks?: HookMoment[];
+  description?: string | null;
+  tags?: string[];
+}
+
+export type PromptVideoFormat = "long" | "shorts" | "mixed";
+
+export interface ClipPromptOptions {
+  videoFormat: PromptVideoFormat;
+  durationHint: string;
+  clipCount: number;
+  includeHooks: boolean;
+  hookCountPerClip: number;
+  includeSeo: boolean;
+  extraNotes: string;
 }
 
 export interface SilenceConfig {

@@ -1,24 +1,21 @@
-@import "tailwindcss";
+@import "./styles/globals.css";
 
-/* BoardUI-inspired semantic design tokens (Light Mode + ClipFlow Violet/Indigo Accent) */
+/* ClipFlow brand accent ramp mapped onto BoardUI semantic tokens (light + dark automatic). */
 @theme {
-  --color-background-full: #f8fafc;
-  --color-background-primary-default: #ffffff;
-  --color-background-secondary-default: #f1f5f9;
-  --color-background-secondary-hover: #e2e8f0;
-  --color-text-primary: #0f172a;
-  --color-text-secondary: #475569;
-  --color-text-tertiary: #64748b;
-  --color-text-placeholder: #94a3b8;
-  --color-border-button-default: #e2e8f0;
-  --color-separator-border: #e2e8f0;
-  --color-border-focus-ring: #7c3aed;
-  --color-accent-50: #f5f3ff;
-  --color-accent-100: #ede9fe;
-  --color-accent-200: #ddd6fe;
-  --color-accent-500: #8b5cf6;
-  --color-accent-600: #7c3aed;
-  --color-accent-700: #6d28d9;
+  --color-accent-50:  var(--color-violet-50);
+  --color-accent-100: var(--color-violet-100);
+  --color-accent-200: var(--color-violet-200);
+  --color-accent-300: var(--color-violet-300);
+  --color-accent-400: var(--color-violet-400);
+  --color-accent-500: var(--color-violet-500);
+  --color-accent-600: var(--color-violet-600);
+  --color-accent-700: var(--color-violet-700);
+  --color-accent-800: var(--color-violet-800);
+  --color-accent-900: var(--color-violet-900);
+  --color-accent-950: var(--color-violet-950);
+
+  --font-sans: "Google Sans", "Noto Sans Arabic", system-ui, -apple-system, sans-serif,
+               "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
 }
 
 @keyframes clipflow-shimmer {
@@ -34,12 +31,20 @@
   animation: clipflow-shimmer 1.6s infinite linear;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .animate-shimmer {
+    animation: none;
+  }
+}
+
 @layer base {
+  html {
+    scroll-padding-block-start: 4.5rem;
+  }
+
   html,
   body {
     font-family: "Google Sans", "Noto Sans Arabic", system-ui, -apple-system, sans-serif;
-    background-color: var(--color-background-full);
-    color: var(--color-text-primary);
   }
 
   ::-webkit-scrollbar {
@@ -47,14 +52,14 @@
     height: 8px;
   }
   ::-webkit-scrollbar-track {
-    background: #f8fafc;
+    background: var(--color-background-full);
   }
   ::-webkit-scrollbar-thumb {
-    background: #cbd5e1;
+    background: var(--color-border-button-default);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #94a3b8;
+    background: var(--color-text-tertiary);
   }
 }
 
@@ -70,8 +75,10 @@
     display: none;
   }
 }
-.studio-grid > * { min-width: 0; }
+.studio-grid > * {
+  min-width: 0;
+}
 main :is(button, summary, input, select):focus-visible {
-  outline: 2px solid #6d28d9;
+  outline: 2px solid var(--color-border-focus-ring);
   outline-offset: 2px;
 }

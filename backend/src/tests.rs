@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use crate::adapters::auto_editor::parse_v3_segments;
 use crate::adapters::ffmpeg_compositor::generate_rounded_mask_png;
 use crate::adapters::yt_dlp::{parse_json3_transcript, parse_vtt_transcript};
-use crate::domain::clip::{build_clip_finder_prompt, build_seo_ab_prompt, parse_bulk_timestamps};
+use crate::domain::clip::{
+    ClipPromptOptions, PromptVideoFormat, build_clip_finder_prompt, build_seo_ab_prompt,
+    parse_bulk_timestamps,
+};
 use crate::domain::template::{
     BackgroundSpec, FrameStyle, LogoOverlay, SilenceConfig, VideoTemplate,
 };
@@ -177,8 +180,51 @@ fn parses_json3_and_vtt_transcripts_and_builds_prompts() {
     assert_eq!(segs2.len(), 1);
     assert_eq!(segs2[0].text, "أهلاً بالجميع");
 
-    let clip_prompt = build_clip_finder_prompt("مناظرة", "مكالمات", &segs);
-    assert!(clip_prompt.contains("MM:SS - MM:SS"));
+    let clip_prompt =
+        build_clip_finder_prompt("مناظرة", "مكالمات", &segs, &ClipPromptOptions::default());
+    assert!(clip_prompt.contains("HH:MM:SS - HH:MM:SS"));
+    assert!(clip_prompt.contains("CLIP:"));
+    assert!(clip_prompt.contains("HOOK:"));
+
+    let shorts_prompt = build_clip_finder_prompt(
+        "مناظرة",
+        "أقوى الردود",
+        &segs,
+        &ClipPromptOptions {
+            video_format: PromptVideoFormat::Shorts,
+            duration_hint: "30-45 ثانية".into(),
+            clip_count: 4,
+            include_hooks: true,
+            hook_count_per_clip: 2,
+            include_seo: true,
+            extra_notes: "ركز على الجمل الحاسمة".into(),
+        },
+    );
+    assert!(shorts_prompt.contains("Shorts"));
+    assert!(shorts_prompt.contains("30-45 ثانية"));
+    assert!(shorts_prompt.contains("DESC:"));
+
+    let structured = "\
+=== CLIP 1 ===
+CLIP: 01:10:00 - 01:25:00 | أقوى مواجهة في البث
+HOOK: 01:12:10 - 01:12:16 | سؤال صادم
+HOOK: 01:20:00 - 01:20:06 | الرد القاطع
+HOOK: 02:30:00 - 02:30:05 | خارج نطاق المقطع
+DESC: حوار قوي يناقش الفكرة كاملة باختصار.
+TAGS: مناظرة، حوار، يوتيوب
+";
+    let parsed = parse_bulk_timestamps(structured);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].start_sec, 4200.0);
+    assert_eq!(parsed[0].end_sec, 5100.0);
+    assert_eq!(parsed[0].hooks.len(), 2);
+    assert_eq!(parsed[0].hooks[0].label, "سؤال صادم");
+    assert_eq!(
+        parsed[0].description.as_deref(),
+        Some("حوار قوي يناقش الفكرة كاملة باختصار.")
+    );
+    assert_eq!(parsed[0].tags, vec!["مناظرة", "حوار", "يوتيوب"]);
+
     let seo_prompt = build_seo_ab_prompt("كليب 1", "مرحبا بكم");
     assert!(seo_prompt.contains("A/B Testing"));
     let _ = KeptSegment {

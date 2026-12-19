@@ -1,5 +1,13 @@
 import React, { useState } from "react";
-import { Check, Copy, ExternalLink, Loader2, Sparkles } from "lucide-react";
+import {
+  RiCheckLine,
+  RiExternalLinkLine,
+  RiFileCopyLine,
+  RiLoader4Line,
+  RiRobot2Line,
+  RiSparkling2Line,
+} from "@remixicon/react";
+import { Button } from "@/components/base/buttons/button";
 import { cx } from "@/utils/cx";
 
 interface Props {
@@ -8,91 +16,106 @@ interface Props {
   onNotify: (msg: string) => void;
   compact?: boolean;
   labelPrefix?: string;
+  className?: string;
 }
 
+type AiTarget = "deepseek" | "chatgpt" | "gemini" | "copy";
+
 /**
- * 1-Click ChatGPT & Gemini workflow launcher:
- * Copies the full structured prompt to clipboard AND opens ChatGPT or Gemini immediately.
+ * One-click DeepSeek, ChatGPT & Gemini workflow launcher built with BoardUI Button.
+ * Copies the structured prompt to clipboard and opens the selected assistant in the default browser.
  */
 export const AiLaunchButtons: React.FC<Props> = ({
   getPrompt,
   onNotify,
   compact = false,
   labelPrefix = "",
+  className,
 }) => {
-  const [busy, setBusy] = useState<"chatgpt" | "gemini" | "copy" | null>(null);
+  const [busy, setBusy] = useState<AiTarget | null>(null);
   const [copied, setCopied] = useState(false);
 
-  async function launch(target: "chatgpt" | "gemini" | "copy") {
+  async function launch(target: AiTarget) {
     setBusy(target);
     try {
       const prompt = await getPrompt();
       await navigator.clipboard.writeText(prompt);
-      if (target === "chatgpt") {
-        // Pass ?q= directly when short enough for URL, otherwise clipboard is already ready for Ctrl+V
+      if (target === "deepseek") {
+        window.open("https://chat.deepseek.com/", "_blank", "noopener,noreferrer");
+        onNotify("تم نسخ البرومبت وفتح DeepSeek. اضغط Ctrl+V للإرسال.");
+      } else if (target === "chatgpt") {
         const url =
           prompt.length <= 1800
             ? `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`
             : "https://chatgpt.com/";
         window.open(url, "_blank", "noopener,noreferrer");
-        onNotify("تم نسخ البرومبت وفتح ChatGPT — اضغط Ctrl+V لو النص طويل!");
+        onNotify("تم نسخ البرومبت وفتح ChatGPT. اضغط Ctrl+V عند الحاجة.");
       } else if (target === "gemini") {
         window.open("https://gemini.google.com/app", "_blank", "noopener,noreferrer");
-        onNotify("تم نسخ البرومبت وفتح Gemini — اضغط Ctrl+V للإرسال!");
+        onNotify("تم نسخ البرومبت وفتح Gemini. اضغط Ctrl+V للإرسال.");
       } else {
         setCopied(true);
-        onNotify("تم نسخ البرومبت للحافظة!");
-        setTimeout(() => setCopied(false), 2200);
+        onNotify("تم نسخ البرومبت.");
+        window.setTimeout(() => setCopied(false), 2200);
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "تعذر تجهيز البرومبت");
+      onNotify(err instanceof Error ? err.message : "تعذر تجهيز البرومبت. حاول مرة أخرى.");
     } finally {
       setBusy(null);
     }
   }
 
-  const baseCls = compact
-    ? "inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition-colors disabled:opacity-50"
-    : "inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors disabled:opacity-50";
+  const size = compact ? "small" : "medium";
 
   return (
-    <div className="inline-flex flex-wrap items-center gap-1.5">
-      <button
+    <div className={cx("inline-flex flex-wrap items-center gap-2", className)}>
+      <Button
         type="button"
+        variant="primary"
+        size={size}
+        data-testid="open-deepseek-btn"
+        disabled={busy !== null}
+        leadingIcon={busy === "deepseek" ? RiLoader4Line : RiRobot2Line}
+        onClick={() => launch("deepseek")}
+      >
+        {labelPrefix ? `${labelPrefix} DeepSeek` : "فتح في DeepSeek"}
+      </Button>
+
+      <Button
+        type="button"
+        variant="secondary"
+        size={size}
         data-testid="open-chatgpt-btn"
         disabled={busy !== null}
+        leadingIcon={busy === "chatgpt" ? RiLoader4Line : RiExternalLinkLine}
         onClick={() => launch("chatgpt")}
-        className={cx(baseCls, "bg-emerald-600 text-white shadow-xs hover:bg-emerald-700")}
       >
-        {busy === "chatgpt" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ExternalLink className="h-3.5 w-3.5" />}
-        {labelPrefix ? `${labelPrefix} ChatGPT` : "افتح في ChatGPT"}
-      </button>
+        {labelPrefix ? `${labelPrefix} ChatGPT` : "فتح في ChatGPT"}
+      </Button>
 
-      <button
+      <Button
         type="button"
+        variant="secondary"
+        size={size}
         data-testid="open-gemini-btn"
         disabled={busy !== null}
+        leadingIcon={busy === "gemini" ? RiLoader4Line : RiSparkling2Line}
         onClick={() => launch("gemini")}
-        className={cx(baseCls, "bg-indigo-600 text-white shadow-xs hover:bg-indigo-700")}
       >
-        {busy === "gemini" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-        {labelPrefix ? `${labelPrefix} Gemini` : "افتح في Gemini"}
-      </button>
+        {labelPrefix ? `${labelPrefix} Gemini` : "فتح في Gemini"}
+      </Button>
 
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size={size}
         data-testid="copy-prompt-only-btn"
         disabled={busy !== null}
+        leadingIcon={copied ? RiCheckLine : RiFileCopyLine}
         onClick={() => launch("copy")}
-        title="نسخ البرومبت فقط"
-        className={cx(
-          baseCls,
-          "border border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-secondary-default hover:text-text-primary",
-        )}
       >
-        {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-        {copied ? "تم النسخ" : "نسخ"}
-      </button>
+        {copied ? "تم النسخ" : "نسخ البرومبت"}
+      </Button>
     </div>
   );
 };
