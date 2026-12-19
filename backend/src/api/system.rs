@@ -273,15 +273,33 @@ pub(super) async fn pick_local_folder() -> Result<Json<Value>, DomainError> {
     }
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn format_windows_explorer_select_arg(path: &std::path::Path) -> String {
+    let clean = crate::adapters::tool_locator::ffmpeg_friendly_path(path);
+    let win_path = clean
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_start_matches(r"\\?\")
+        .replace('"', "");
+    format!("/select,\"{win_path}\"")
+}
+
 pub(super) fn reveal_in_os(path: &std::path::Path) {
     let clean = crate::adapters::tool_locator::ffmpeg_friendly_path(path);
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new("explorer.exe");
         if clean.is_file() {
-            cmd.arg(format!("/select,{}", clean.to_string_lossy()));
+            // Windows Explorer requires `/select,"C:\path with spaces\file.mp4"` (NOT `"/select,..."`).
+            cmd.raw_arg(format_windows_explorer_select_arg(&clean));
         } else {
-            cmd.arg(&clean);
+            let win_dir = clean
+                .to_string_lossy()
+                .replace('/', "\\")
+                .trim_start_matches(r"\\?\")
+                .to_string();
+            cmd.arg(&win_dir);
         }
         let _ = cmd.spawn();
     }
@@ -418,5 +436,20 @@ fn open_native_video_dialog() -> Result<Option<PathBuf>, DomainError> {
         Err(DomainError::InvalidInput(
             "Native file dialog is supported on Windows".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_windows_explorer_select_arg;
+    use std::path::Path;
+
+    #[test]
+    fn windows_explorer_select_quotes_path_after_comma_for_spaces_and_arabic() {
+        let raw = Path::new(r"\\?\C:/Users/Amrem/Downloads/ClipFlow/مقطع تجريبي, 1.mp4");
+        assert_eq!(
+            format_windows_explorer_select_arg(raw),
+            r#"/select,"C:\Users\Amrem\Downloads\ClipFlow\مقطع تجريبي, 1.mp4""#
+        );
     }
 }
