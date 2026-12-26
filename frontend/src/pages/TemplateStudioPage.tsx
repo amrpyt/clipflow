@@ -8,7 +8,7 @@ import { Notification } from "@/components/base/notification/notification";
 import { Spinner } from "@/components/base/spinner/spinner";
 import { EditorCanvas } from "../editor/EditorCanvas";
 import { EditorToolbar } from "../editor/EditorToolbar";
-import { Inspector } from "../editor/Inspector";
+import { Inspector, type InspectorTabId } from "../editor/Inspector";
 import { LayerPanel } from "../editor/LayerPanel";
 import {
   clearEditorDraft,
@@ -64,6 +64,9 @@ export const TemplateStudioPage: React.FC<Props> = ({
       : selectInitialEditorDocument(initialCompositions)),
   );
   const [panel, setPanel] = useState<"layers" | "properties" | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>("appearance");
+  const [cropMode, setCropMode] = useState(false);
+  const [frameAspect, setFrameAspect] = useState(16 / 9);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -671,19 +674,47 @@ export const TemplateStudioPage: React.FC<Props> = ({
           frameUrl={frame}
           authoritativePreviewUrl={previewUrl}
           showAuthoritative={showAuthoritative}
-          onToggleAuthoritative={setShowAuthoritative}
-          onSelectLayer={(id) => dispatch({ type: "SELECT_LAYER", layerId: id })}
+          onToggleAuthoritative={(show) => {
+            if (show) setCropMode(false);
+            setShowAuthoritative(show);
+          }}
+          onSelectLayer={(id) => {
+            const nextLayer = state.doc.layers.find((l) => l.id === id);
+            if (!nextLayer || nextLayer.kind !== "sourceVideo") setCropMode(false);
+            dispatch({ type: "SELECT_LAYER", layerId: id });
+          }}
           onBeginInteraction={() => dispatch({ type: "BEGIN_INTERACTION" })}
           onUpdateLayerTransient={(layerId, patch) =>
             dispatch({ type: "UPDATE_LAYER_TRANSIENT", layerId, patch })
           }
           onCommitInteraction={() => dispatch({ type: "COMMIT_INTERACTION" })}
+          cropMode={cropMode}
+          onChangeCropMode={(next) => {
+            if (next) setInspectorTab("crop");
+            setCropMode(next);
+          }}
+          onFrameAspectChange={setFrameAspect}
         />
 
         <Inspector
           doc={state.doc}
           selectedLayer={selectedLayer}
           assets={assets}
+          activeTab={inspectorTab}
+          onTabChange={(next) => {
+            setInspectorTab(next);
+            if (next === "crop" && selectedLayer?.kind === "sourceVideo" && !selectedLayer.locked && !showAuthoritative) {
+              setCropMode(true);
+            } else {
+              setCropMode(false);
+            }
+          }}
+          frameAspect={frameAspect}
+          cropMode={cropMode}
+          onToggleCropMode={(next) => {
+            if (next) setShowAuthoritative(false);
+            setCropMode(next);
+          }}
           onUpdateLayer={(layerId, patch) => dispatch({ type: "UPDATE_LAYER", layerId, patch })}
           onUpdateCanvas={(patch) => dispatch({ type: "UPDATE_CANVAS", patch })}
           onUpdateAudio={(patch) => dispatch({ type: "UPDATE_AUDIO", patch })}

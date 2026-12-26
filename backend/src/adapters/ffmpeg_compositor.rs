@@ -221,6 +221,29 @@ pub fn build_concat_audio_manifest(input_video: &Path, segs: &[KeptSegment]) -> 
     out
 }
 
+fn probe_video_dimensions(ffprobe: &Path, input: &Path) -> Option<(u32, u32)> {
+    let clean_input = crate::adapters::tool_locator::ffmpeg_friendly_path(input);
+    let out = bg_command(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+        ])
+        .arg(&clean_input)
+        .bounded_output(30)
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains('x'))?;
+    let (w, h) = line.trim().split_once('x')?;
+    let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+    (w >= 2 && h >= 2).then_some((w, h))
+}
+
 fn probe_video_fps(ffprobe: &Path, input: &Path) -> Option<RationalFps> {
     let clean_input = crate::adapters::tool_locator::ffmpeg_friendly_path(input);
     // Prefer `avg_frame_rate` so VFR phone/OBS clips with timebase r_frame_rate=1000/1 aren't inflated to 120fps.
@@ -401,7 +424,12 @@ impl VideoCompositorPort for FfmpegCompositor {
 
         tokio::task::spawn_blocking(move || {
             let work = crate::adapters::workspace::managed_tempdir(".tmp-preview-")?;
-            let probe = crate::adapters::render_plan::SourceProbe::default();
+            let (src_w, src_h) = image::image_dimensions(&frame_path).unwrap_or((1920, 1080));
+            let probe = crate::adapters::render_plan::SourceProbe {
+                width: src_w,
+                height: src_h,
+                ..Default::default()
+            };
             let built = crate::adapters::render_plan::compile_render_plan(
                 &doc,
                 &probe,
@@ -522,7 +550,13 @@ impl VideoCompositorPort for FfmpegCompositor {
                 .unwrap_or(true);
             let output_rate = if doc.canvas.fps_mode == "fixed" { doc.canvas.fixed_fps.unwrap_or(raw_fps) } else { raw_fps };
             let source_fps = output_rate.as_f64();
+            let (src_w, src_h) = ffprobe
+                .as_deref()
+                .and_then(|fp| probe_video_dimensions(fp, &req.input_video))
+                .unwrap_or((doc.canvas.width, doc.canvas.height));
             let probe = crate::adapters::render_plan::SourceProbe {
+                width: src_w,
+                height: src_h,
                 fps: raw_fps,
                 has_audio,
             };

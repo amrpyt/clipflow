@@ -4,6 +4,10 @@ import {
   RiCropLine,
   RiDragMove2Line,
   RiEqualizerLine,
+  RiFlipHorizontalLine,
+  RiFlipVerticalLine,
+  RiFullscreenLine,
+  RiRestartLine,
   RiUpload2Line,
   RiVolumeUpLine,
 } from "@remixicon/react";
@@ -22,11 +26,18 @@ import type {
 } from "@/types";
 import { cx } from "@/utils/cx";
 import { DEFAULT_CAPTION_STYLE } from "./captionCues";
-import { clamp, opacityToPct, pctToOpacity } from "./geometry";
+import {
+  clamp,
+  clampCrop,
+  computeAspectCrop,
+  getCroppedAspect,
+  opacityToPct,
+  pctToOpacity,
+} from "./geometry";
 import { detectSilencePresetId, SILENCE_PRESET_CONFIGS, SILENCE_PRESET_OPTIONS } from "./silencePresets";
 import { CaptionCueEditor } from "./CaptionCueEditor";
 
-type TabId = "transform" | "appearance" | "crop" | "audio" | "captions";
+export type InspectorTabId = "transform" | "appearance" | "crop" | "audio" | "captions";
 
 const QUICK_CORNERS = [
   { label: "أعلى اليمين", x: 0.88, y: 0.12 },
@@ -36,10 +47,23 @@ const QUICK_CORNERS = [
   { label: "أسفل اليسار", x: 0.12, y: 0.88 },
 ];
 
+const FIT_OPTIONS = [
+  { value: "contain", label: "احتواء كامل" },
+  { value: "cover", label: "ملء الإطار" },
+  { value: "fill", label: "تمديد" },
+] as const;
+
+const RADIUS_PRESETS_PX = [0, 16, 32, 48, 64] as const;
+
 interface Props {
   doc: CompositionDocument;
   selectedLayer: LayerSpec | null;
   assets: MediaAsset[];
+  activeTab?: InspectorTabId;
+  onTabChange?: (tab: InspectorTabId) => void;
+  frameAspect?: number;
+  cropMode?: boolean;
+  onToggleCropMode?: (active: boolean) => void;
   onUpdateLayer: (layerId: string, patch: Partial<LayerSpec>) => void;
   onUpdateCanvas: (patch: Partial<CanvasSpec>) => void;
   onUpdateAudio: (patch: Partial<AudioPolicy>) => void;
@@ -55,6 +79,11 @@ export const Inspector: React.FC<Props> = ({
   doc,
   selectedLayer,
   assets,
+  activeTab,
+  onTabChange,
+  frameAspect = 16 / 9,
+  cropMode = false,
+  onToggleCropMode,
   onUpdateLayer,
   onUpdateCanvas,
   onUpdateAudio,
@@ -65,7 +94,13 @@ export const Inspector: React.FC<Props> = ({
   onUploadBackground,
   onUploadVideoBackground,
 }) => {
-  const [tab, setTab] = useState<TabId>("appearance");
+  const [localTab, setLocalTab] = useState<InspectorTabId>("appearance");
+  const tab = activeTab ?? localTab;
+  const setTab = (next: InspectorTabId) => {
+    setLocalTab(next);
+    onTabChange?.(next);
+  };
+
   const bgUploadRef = useRef<HTMLInputElement | null>(null);
   const bgVideoUploadRef = useRef<HTMLInputElement | null>(null);
   const bgAssets = assets.filter((a) => a.kind === "background");
@@ -81,6 +116,7 @@ export const Inspector: React.FC<Props> = ({
   const textGesture = { onFocus: onBeginInteraction, onBlur: onCommitInteraction };
 
   const activeSilenceId = detectSilencePresetId(doc.silence);
+  const minCanvasDim = Math.max(1, Math.min(doc.canvas.width, doc.canvas.height));
 
   return (
     <aside className="flex flex-col gap-3 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-xs">
@@ -121,7 +157,7 @@ export const Inspector: React.FC<Props> = ({
           {selectedLayer ? (
             <div className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default p-3">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-caption-1-semibold text-text-primary whitespace-nowrap">
+                <label className="whitespace-nowrap text-caption-1-semibold text-text-primary">
                   الشفافية
                 </label>
                 <div className="flex items-center gap-1" dir="ltr">
@@ -149,6 +185,7 @@ export const Inspector: React.FC<Props> = ({
 
               <input
                 type="range"
+                dir="ltr"
                 {...rangeGesture}
                 data-testid="opacity-slider"
                 min={0}
@@ -195,31 +232,102 @@ export const Inspector: React.FC<Props> = ({
             </div>
           )}
 
-          {selectedLayer?.kind === "sourceVideo" && (
-            <div className="flex flex-col gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default p-3">
-              <div className="flex items-center justify-between text-caption-1-semibold text-text-primary">
-                <span>استدارة الزوايا</span>
-                <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
-                  {Math.round(selectedLayer.cornerRadius * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                {...rangeGesture}
-                min={0}
-                max={15}
-                step={0.5}
-                disabled={selectedLayer.locked}
-                value={Number((selectedLayer.cornerRadius * 100).toFixed(1))}
-                onChange={(e) =>
-                  onUpdateLayer(selectedLayer.id, {
-                    cornerRadius: clamp(Number(e.target.value) / 100, 0, 0.5),
-                  })
-                }
-                className="w-full accent-accent-600"
-              />
-            </div>
-          )}
+          {selectedLayer?.kind === "sourceVideo" && (() => {
+            const radiusPx = Math.round(selectedLayer.cornerRadius * minCanvasDim);
+            const currentFit = selectedLayer.transform.fit || "contain";
+            return (
+              <>
+                <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-3">
+                  <div className="text-caption-1-semibold text-text-primary">طريقة ملاءمة الفيديو</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {FIT_OPTIONS.map((opt) => {
+                      const active = currentFit === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          data-testid={`fit-mode-${opt.value}`}
+                          disabled={selectedLayer.locked}
+                          onClick={() =>
+                            onUpdateLayer(selectedLayer.id, {
+                              transform: { ...selectedLayer.transform, fit: opt.value },
+                            })
+                          }
+                          className={cx(
+                            "cursor-pointer rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-50",
+                            active
+                              ? "border-accent-500 bg-accent-600 text-white"
+                              : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover hover:text-text-primary",
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-text-tertiary">
+                    {currentFit === "contain"
+                      ? "يلتف القص والزوايا حول الفيديو مباشرة بدون أي حواف سوداء."
+                      : currentFit === "cover"
+                        ? "يملأ الإطار بالكامل مع اقتصاص الأطراف الزائدة للحفاظ على النسبة."
+                        : "يمدّد الفيديو ليطابق عرض وارتفاع الإطار تماماً."}
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-3">
+                  <div className="flex items-center justify-between text-caption-1-semibold text-text-primary">
+                    <span>استدارة الزوايا</span>
+                    <span dir="ltr" className="font-mono text-[11px] tabular-nums text-text-secondary">
+                      {radiusPx}px · {(selectedLayer.cornerRadius * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    dir="ltr"
+                    {...rangeGesture}
+                    data-testid="corner-radius-slider"
+                    min={0}
+                    max={25}
+                    step={0.5}
+                    disabled={selectedLayer.locked}
+                    value={Number((selectedLayer.cornerRadius * 100).toFixed(1))}
+                    onChange={(e) =>
+                      onUpdateLayer(selectedLayer.id, {
+                        cornerRadius: clamp(Number(e.target.value) / 100, 0, 0.5),
+                      })
+                    }
+                    className="w-full accent-accent-600"
+                  />
+                  <div className="grid grid-cols-5 gap-1" dir="ltr">
+                    {RADIUS_PRESETS_PX.map((px) => {
+                      const active = Math.abs(radiusPx - px) <= 1;
+                      return (
+                        <button
+                          key={px}
+                          type="button"
+                          data-testid={`corner-radius-preset-${px}`}
+                          disabled={selectedLayer.locked}
+                          onClick={() =>
+                            onUpdateLayer(selectedLayer.id, {
+                              cornerRadius: clamp(px / minCanvasDim, 0, 0.5),
+                            })
+                          }
+                          className={cx(
+                            "cursor-pointer rounded-lg border py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors disabled:opacity-50",
+                            active
+                              ? "border-accent-500 bg-accent-600 text-white"
+                              : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover hover:text-text-primary",
+                          )}
+                        >
+                          {px}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
 
           <div className="flex flex-col gap-2.5 rounded-xl border border-separator-border bg-background-secondary-default p-3">
             <div className="text-caption-1-semibold text-text-primary">خلفية الفيديو</div>
@@ -439,6 +547,39 @@ export const Inspector: React.FC<Props> = ({
                   inputClassName="font-mono tabular-nums"
                 />
                 <Input
+                  label="Height (%)"
+                  type="number"
+                  size="small"
+                  dir="ltr"
+                  data-testid="layer-height-input"
+                  isDisabled={selectedLayer.locked}
+                  placeholder="تلقائي"
+                  onFocus={onBeginInteraction}
+                  onBlur={onCommitInteraction}
+                  value={
+                    selectedLayer.transform.height != null
+                      ? String(Math.round(selectedLayer.transform.height * 100))
+                      : ""
+                  }
+                  onChange={(val) => {
+                    if (val.trim() === "") {
+                      onUpdateLayer(selectedLayer.id, {
+                        transform: { ...selectedLayer.transform, height: null },
+                      });
+                      return;
+                    }
+                    const raw = Number(val);
+                    if (!Number.isFinite(raw)) return;
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: {
+                        ...selectedLayer.transform,
+                        height: clamp(raw / 100, 0.03, 1.6),
+                      },
+                    });
+                  }}
+                  inputClassName="font-mono tabular-nums"
+                />
+                <Input
                   label="Rotation (°)"
                   type="number"
                   size="small"
@@ -457,6 +598,87 @@ export const Inspector: React.FC<Props> = ({
                   }}
                   inputClassName="font-mono tabular-nums"
                 />
+                {selectedLayer.transform.height != null && (
+                  <div className="flex items-end">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="small"
+                      disabled={selectedLayer.locked}
+                      className="w-full"
+                      onClick={() =>
+                        onUpdateLayer(selectedLayer.id, {
+                          transform: { ...selectedLayer.transform, height: null },
+                        })
+                      }
+                    >
+                      ارتفاع تلقائي
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                <Button
+                  type="button"
+                  variant={selectedLayer.transform.flipH ? "primary" : "secondary"}
+                  size="xs"
+                  data-testid="flip-h-btn"
+                  disabled={selectedLayer.locked}
+                  leadingIcon={RiFlipHorizontalLine}
+                  onClick={() =>
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: {
+                        ...selectedLayer.transform,
+                        flipH: !selectedLayer.transform.flipH,
+                      },
+                    })
+                  }
+                >
+                  قلب أفقي
+                </Button>
+                <Button
+                  type="button"
+                  variant={selectedLayer.transform.flipV ? "primary" : "secondary"}
+                  size="xs"
+                  data-testid="flip-v-btn"
+                  disabled={selectedLayer.locked}
+                  leadingIcon={RiFlipVerticalLine}
+                  onClick={() =>
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: {
+                        ...selectedLayer.transform,
+                        flipV: !selectedLayer.transform.flipV,
+                      },
+                    })
+                  }
+                >
+                  قلب رأسي
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  data-testid="fit-canvas-btn"
+                  disabled={selectedLayer.locked}
+                  leadingIcon={RiFullscreenLine}
+                  onClick={() =>
+                    onUpdateLayer(selectedLayer.id, {
+                      transform: {
+                        ...selectedLayer.transform,
+                        x: 0.5,
+                        y: 0.5,
+                        width: 1,
+                        height: null,
+                        anchorX: 0.5,
+                        anchorY: 0.5,
+                        rotationDeg: 0,
+                      },
+                    })
+                  }
+                >
+                  ملء الشاشة
+                </Button>
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -494,43 +716,150 @@ export const Inspector: React.FC<Props> = ({
 
       {tab === "crop" && (
         <div className="flex flex-col gap-3">
-          {selectedLayer?.kind === "sourceVideo" ? (
-            (["left", "right", "top", "bottom"] as const).map((side) => {
-              const labels = {
-                left: "قص يسار",
-                right: "قص يمين",
-                top: "قص أعلى",
-                bottom: "قص أسفل",
-              };
-              const pct = Math.round(selectedLayer.crop[side] * 100);
-              return (
-                <div key={side} className="flex flex-col gap-1">
-                  <div className="flex justify-between text-caption-1-semibold text-text-primary">
-                    <span>{labels[side]}</span>
-                    <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
-                      {pct}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    {...rangeGesture}
-                    data-testid={`crop-${side}-slider`}
-                    min={0}
-                    max={45}
-                    step={1}
+          {selectedLayer?.kind === "sourceVideo" ? (() => {
+            const c = clampCrop(selectedLayer.crop);
+            const keepW = Math.max(0.05, 1 - c.left - c.right);
+            const keepH = Math.max(0.05, 1 - c.top - c.bottom);
+            const croppedAspect = getCroppedAspect(c, frameAspect);
+            return (
+              <>
+                {onToggleCropMode && (
+                  <Button
+                    type="button"
+                    variant={cropMode ? "primary" : "secondary"}
+                    size="small"
+                    data-testid="inspector-crop-mode-btn"
                     disabled={selectedLayer.locked}
-                    value={pct}
-                    onChange={(e) =>
-                      onUpdateLayer(selectedLayer.id, {
-                        crop: { ...selectedLayer.crop, [side]: Number(e.target.value) / 100 },
-                      })
-                    }
-                    className="w-full accent-accent-600"
-                  />
+                    leadingIcon={RiCropLine}
+                    onClick={() => onToggleCropMode(!cropMode)}
+                  >
+                    {cropMode ? "إنهاء أداة القص التفاعلية" : "تعديل القص على الشاشة"}
+                  </Button>
+                )}
+
+                <div className="flex items-center justify-between rounded-xl border border-separator-border bg-background-secondary-default px-3 py-2 text-caption-1-medium">
+                  <span className="text-text-secondary">الجزء الظاهر</span>
+                  <span dir="ltr" className="font-mono font-semibold text-text-primary tabular-nums">
+                    {Math.round(keepW * 100)}% × {Math.round(keepH * 100)}% ({croppedAspect.toFixed(2)}:1)
+                  </span>
                 </div>
-              );
-            })
-          ) : (
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="text-caption-1-semibold text-text-primary">مقاسات سريعة</div>
+                  <div className="grid grid-cols-4 gap-1" dir="ltr">
+                    {(
+                      [
+                        { id: "16-9", label: "16:9", crop: computeAspectCrop(frameAspect, 16 / 9) },
+                        { id: "4-3", label: "4:3", crop: computeAspectCrop(frameAspect, 4 / 3) },
+                        { id: "1-1", label: "1:1", crop: computeAspectCrop(frameAspect, 1) },
+                        { id: "9-16", label: "9:16", crop: computeAspectCrop(frameAspect, 9 / 16) },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`crop-preset-${preset.id}`}
+                        disabled={selectedLayer.locked}
+                        onClick={() => onUpdateLayer(selectedLayer.id, { crop: preset.crop })}
+                        className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 font-mono text-[11px] font-semibold text-text-primary transition-colors hover:bg-background-primary-hover disabled:opacity-50"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      data-testid="crop-preset-half-right"
+                      disabled={selectedLayer.locked}
+                      onClick={() =>
+                        onUpdateLayer(selectedLayer.id, {
+                          crop: { left: 0.5, top: 0, right: 0, bottom: 0 },
+                        })
+                      }
+                      className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 text-[11px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
+                    >
+                      نصف يمين
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="crop-preset-half-left"
+                      disabled={selectedLayer.locked}
+                      onClick={() =>
+                        onUpdateLayer(selectedLayer.id, {
+                          crop: { left: 0, top: 0, right: 0.5, bottom: 0 },
+                        })
+                      }
+                      className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 text-[11px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
+                    >
+                      نصف يسار
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="crop-preset-reset"
+                      disabled={selectedLayer.locked}
+                      onClick={() =>
+                        onUpdateLayer(selectedLayer.id, {
+                          crop: { left: 0, top: 0, right: 0, bottom: 0 },
+                        })
+                      }
+                      className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-border-button-default bg-background-primary-default py-1 text-[11px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
+                    >
+                      <RiRestartLine className="size-3" aria-hidden />
+                      إعادة ضبط
+                    </button>
+                  </div>
+                </div>
+
+                {(["left", "right", "top", "bottom"] as const).map((side) => {
+                  const labels = {
+                    left: "قص يسار",
+                    right: "قص يمين",
+                    top: "قص أعلى",
+                    bottom: "قص أسفل",
+                  };
+                  const pct = Math.round(selectedLayer.crop[side] * 100);
+                  return (
+                    <div key={side} className="flex flex-col gap-1">
+                      <div className="flex justify-between text-caption-1-semibold text-text-primary">
+                        <span>{labels[side]}</span>
+                        <span dir="ltr" className="font-mono tabular-nums text-text-secondary">
+                          {pct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        dir="ltr"
+                        {...rangeGesture}
+                        data-testid={`crop-${side}-slider`}
+                        min={0}
+                        max={90}
+                        step={1}
+                        disabled={selectedLayer.locked}
+                        value={pct}
+                        onChange={(e) => {
+                          const raw = Number(e.target.value) / 100;
+                          const opposite =
+                            side === "left"
+                              ? "right"
+                              : side === "right"
+                                ? "left"
+                                : side === "top"
+                                  ? "bottom"
+                                  : "top";
+                          const capped = clamp(raw, 0, Math.max(0, 0.95 - selectedLayer.crop[opposite]));
+                          onUpdateLayer(selectedLayer.id, {
+                            crop: clampCrop({ ...selectedLayer.crop, [side]: capped }),
+                          });
+                        }}
+                        className="w-full accent-accent-600"
+                      />
+                    </div>
+                  );
+                })}
+              </>
+            );
+          })() : (
             <div className="rounded-xl border border-dashed border-border-button-default bg-background-secondary-default p-3 text-center text-caption-1-regular text-text-secondary">
               القص متاح لطبقة «الفيديو الأساسي». اخترها من قائمة الطبقات.
             </div>

@@ -8,12 +8,16 @@ use std::path::{Path, PathBuf};
 
 use crate::adapters::ffmpeg_compositor::{BuiltFiltergraph, ExtraInput, generate_rounded_mask_png};
 use crate::domain::captions::{CaptionCue, format_ass_subtitle};
-use crate::domain::composition::{CanvasBackground, CompositionDocument, LayerSpec};
+use crate::domain::composition::{
+    CanvasBackground, CompositionDocument, LayerSpec, SourceVideoLayer,
+};
 use crate::domain::edit_plan::{EditPlan, RationalFps};
 use crate::domain::error::{AppResult, DomainError};
 
 #[derive(Clone, Copy, Debug)]
 pub struct SourceProbe {
+    pub width: u32,
+    pub height: u32,
     pub fps: RationalFps,
     pub has_audio: bool,
 }
@@ -21,10 +25,61 @@ pub struct SourceProbe {
 impl Default for SourceProbe {
     fn default() -> Self {
         Self {
+            width: 1920,
+            height: 1080,
             fps: RationalFps::default(),
             has_audio: true,
         }
     }
+}
+
+fn round_even_clamp(val: f64, min: u32, max: u32) -> u32 {
+    let clamped = val.round().clamp(min as f64, max as f64) as u32;
+    let even = (clamped / 2) * 2;
+    even.max(min)
+}
+
+/// Compute the cropped source aspect ratio and exact even fitted `(vw, vh)` dimensions.
+/// Guarantees zero black letterbox padding in `"contain"` mode so rounded corners always hug
+/// the actual visible cropped video frame.
+pub(crate) fn compute_source_frame_dims(
+    v: &SourceVideoLayer,
+    probe: &SourceProbe,
+    cw: u32,
+    ch: u32,
+) -> (u32, u32, u32, u32) {
+    let keep_w = (1.0 - v.crop.left - v.crop.right).clamp(0.05, 1.0) as f64;
+    let keep_h = (1.0 - v.crop.top - v.crop.bottom).clamp(0.05, 1.0) as f64;
+    let safe_sw = probe.width.max(2) as f64;
+    let safe_sh = probe.height.max(2) as f64;
+    let cropped_aspect = ((safe_sw * keep_w) / (safe_sh * keep_h)).clamp(0.05, 20.0);
+
+    let tw = round_even_clamp(
+        cw as f64 * v.transform.width as f64,
+        32,
+        cw.saturating_mul(2).max(32),
+    );
+    let th = match v.transform.height {
+        Some(h) if h > 0.0 => {
+            round_even_clamp(ch as f64 * h as f64, 32, ch.saturating_mul(2).max(32))
+        }
+        _ => round_even_clamp(tw as f64 / cropped_aspect, 32, ch.saturating_mul(2).max(32)),
+    };
+
+    if v.transform.fit == "cover" || v.transform.fit == "fill" {
+        return (tw, th, tw, th);
+    }
+
+    // "contain": fit the cropped source tightly inside (tw, th) with NO black padding.
+    let box_aspect = tw as f64 / th as f64;
+    let (vw, vh) = if cropped_aspect > box_aspect {
+        let h = round_even_clamp(tw as f64 / cropped_aspect, 2, th);
+        (tw, h)
+    } else {
+        let w = round_even_clamp(th as f64 * cropped_aspect, 2, tw);
+        (w, th)
+    };
+    (tw, th, vw, vh)
 }
 
 /// Compile a validated [`CompositionDocument`] into a deterministic FFmpeg [`BuiltFiltergraph`].
@@ -217,12 +272,7 @@ pub fn compile_render_plan(
                 if !v.visible || v.opacity <= 0.0 {
                     continue;
                 }
-                let tw = (((cw as f32 * v.transform.width).round() as u32).max(32) / 2) * 2;
-                let th = (((ch as f32 * v.transform.height.unwrap_or(v.transform.width)).round()
-                    as u32)
-                    .max(32)
-                    / 2)
-                    * 2;
+                let (tw, th, vw, vh) = compute_source_frame_dims(v, probe, cw, ch);
 
                 let mut chain = Vec::new();
                 // Independent source crop BEFORE scale/fit/corner-radius
@@ -244,16 +294,16 @@ pub fn compile_render_plan(
                 match v.transform.fit.as_str() {
                     "cover" => {
                         chain.push(format!(
-                            "scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th}"
+                            "scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,crop={tw}:{th},setsar=1"
                         ));
                     }
                     "fill" => {
-                        chain.push(format!("scale={tw}:{th}"));
+                        chain.push(format!("scale={tw}:{th}:flags=lanczos,setsar=1"));
                     }
                     _ => {
-                        chain.push(format!(
-                            "scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black"
-                        ));
+                        // Tightly scaled cropped frame with ZERO black letterbox padding so rounded
+                        // corners always wrap the visible video edges directly.
+                        chain.push(format!("scale={vw}:{vh}:flags=lanczos,setsar=1"));
                     }
                 }
                 chain.push("format=rgba".into());
@@ -265,7 +315,7 @@ pub fn compile_render_plan(
                     let mask_path =
                         temp_dir.join(format!("clipflow-mask-{}.png", uuid::Uuid::new_v4()));
                     temp_files.push(mask_path.clone());
-                    generate_rounded_mask_png(tw, th, radius_px, &mask_path)?;
+                    generate_rounded_mask_png(vw, vh, radius_px, &mask_path)?;
                     let m_idx = extra_inputs.len() + 1;
                     extra_inputs.push(ExtraInput {
                         path: mask_path.clone(),
@@ -297,19 +347,18 @@ pub fn compile_render_plan(
                 }
 
                 let next = format!("[comp_{idx_layer}]");
+                let box_x = cw as f32 * v.transform.x - tw as f32 * v.transform.anchor_x;
+                let box_y = ch as f32 * v.transform.y - th as f32 * v.transform.anchor_y;
                 if v.transform.rotation_deg.abs() > 0.05 {
-                    let x_expr =
-                        format!("(W*{:.5})-(w*{:.5})", v.transform.x, v.transform.anchor_x);
-                    let y_expr =
-                        format!("(H*{:.5})-(h*{:.5})", v.transform.y, v.transform.anchor_y);
+                    // Rotate around the center of the layer box (identical to CSS transform-origin: center).
+                    let center_x = box_x + tw as f32 * 0.5;
+                    let center_y = box_y + th as f32 * 0.5;
                     filters.push(format!(
-                        "{cur}{v_lbl}overlay=x='{x_expr}':y='{y_expr}'{shortest}{next}"
+                        "{cur}{v_lbl}overlay=x='{center_x:.2}-(w/2)':y='{center_y:.2}-(h/2)'{shortest}{next}"
                     ));
                 } else {
-                    let ox = (cw as f32 * v.transform.x - tw as f32 * v.transform.anchor_x).round()
-                        as i32;
-                    let oy = (ch as f32 * v.transform.y - th as f32 * v.transform.anchor_y).round()
-                        as i32;
+                    let ox = (box_x + (tw as f32 - vw as f32) * 0.5).round() as i32;
+                    let oy = (box_y + (th as f32 - vh as f32) * 0.5).round() as i32;
                     filters.push(format!("{cur}{v_lbl}overlay={ox}:{oy}{shortest}{next}"));
                 }
                 cur = next;

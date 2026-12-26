@@ -1,13 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
-import { RiEyeLine, RiGridLine, RiZoomInLine, RiZoomOutLine } from "@remixicon/react";
+import {
+  RiCheckLine,
+  RiCropLine,
+  RiEyeLine,
+  RiGridLine,
+  RiRestartLine,
+  RiZoomInLine,
+  RiZoomOutLine,
+} from "@remixicon/react";
 import { api } from "@/api";
 import { Chip } from "@/components/base/badges/chip";
 import { Button } from "@/components/base/buttons/button";
-import type { CompositionDocument, LayerSpec } from "@/types";
+import type { CompositionDocument, CropRect, LayerSpec, SourceVideoLayer } from "@/types";
 import { cx } from "@/utils/cx";
 import {
   canvasToViewport,
   clamp,
+  clampCrop,
+  computeSourceVideoLayout,
+  getCroppedAspect,
   snapToGuides,
   viewportDeltaToNormalized,
 } from "./geometry";
@@ -23,18 +34,36 @@ interface Props {
   onBeginInteraction: () => void;
   onUpdateLayerTransient: (layerId: string, patch: Partial<LayerSpec>) => void;
   onCommitInteraction: () => void;
+  cropMode?: boolean;
+  onChangeCropMode?: (active: boolean) => void;
+  onFrameAspectChange?: (aspect: number) => void;
 }
 
-// Match the renderer's order: crop the source first, then fit it inside the layer.
-function frameBox(layer: Extract<LayerSpec, { kind: "sourceVideo" }>, aspect: number, width: number, height: number) {
-  const { crop, transform } = layer;
-  if (transform.fit === "fill") return { width, height };
-  const ratio = (aspect * (1 - crop.left - crop.right)) / (1 - crop.top - crop.bottom);
-  const fitWidth = (ratio > width / height) !== (transform.fit === "cover");
-  return fitWidth ? { width, height: width / ratio } : { width: height * ratio, height };
-}
-
+type ResizeCorner = "nw" | "ne" | "sw" | "se";
 type DragMode = "move" | "resize";
+type CropHandle = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se" | "pan";
+
+const RESIZE_CORNERS: { id: ResizeCorner; sx: -1 | 1; sy: -1 | 1; pos: string; cursor: string }[] = [
+  { id: "nw", sx: -1, sy: -1, pos: "-top-1.5 -left-1.5", cursor: "cursor-nwse-resize" },
+  { id: "ne", sx: 1, sy: -1, pos: "-top-1.5 -right-1.5", cursor: "cursor-nesw-resize" },
+  { id: "sw", sx: -1, sy: 1, pos: "-bottom-1.5 -left-1.5", cursor: "cursor-nesw-resize" },
+  { id: "se", sx: 1, sy: 1, pos: "-bottom-1.5 -right-1.5", cursor: "cursor-nwse-resize" },
+];
+
+function formatAspectLabel(aspect: number): string {
+  const presets: [number, string][] = [
+    [16 / 9, "16:9"],
+    [4 / 3, "4:3"],
+    [1, "1:1"],
+    [4 / 5, "4:5"],
+    [9 / 16, "9:16"],
+    [21 / 9, "21:9"],
+  ];
+  for (const [ratio, label] of presets) {
+    if (Math.abs(aspect - ratio) < 0.04) return label;
+  }
+  return `${aspect.toFixed(2)}:1`;
+}
 
 export const EditorCanvas: React.FC<Props> = ({
   doc,
@@ -47,8 +76,12 @@ export const EditorCanvas: React.FC<Props> = ({
   onBeginInteraction,
   onUpdateLayerTransient,
   onCommitInteraction,
+  cropMode = false,
+  onChangeCropMode,
+  onFrameAspectChange,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const cropStageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [zoom, setZoom] = useState(1);
   const [showGuides, setShowGuides] = useState(true);
@@ -59,9 +92,29 @@ export const EditorCanvas: React.FC<Props> = ({
   const dragRef = useRef<{
     mode: DragMode;
     layer: LayerSpec;
+    corner?: ResizeCorner;
+    visW: number;
+    visH: number;
     startClientX: number;
     startClientY: number;
   } | null>(null);
+
+  const cropDragRef = useRef<{
+    handle: CropHandle;
+    layerId: string;
+    startCrop: CropRect;
+    startClientX: number;
+    startClientY: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const selectedLayer = doc.layers.find((l) => l.id === selectedLayerId) ?? null;
+  const selectedSource: SourceVideoLayer | null =
+    selectedLayer?.kind === "sourceVideo" ? selectedLayer : null;
+  const cropActive = Boolean(
+    cropMode && selectedSource && !selectedSource.locked && !showAuthoritative,
+  );
 
   useEffect(() => {
     const el = stageRef.current;
@@ -74,9 +127,38 @@ export const EditorCanvas: React.FC<Props> = ({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [showAuthoritative, authoritativePreviewUrl]);
+  }, [showAuthoritative, authoritativePreviewUrl, cropActive]);
 
-  function handlePointerDown(e: React.PointerEvent, layer: LayerSpec, mode: DragMode) {
+  useEffect(() => {
+    if (!cropActive || !onChangeCropMode) return;
+    function onKey(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "Escape" || e.key === "Enter") {
+        e.preventDefault();
+        onChangeCropMode?.(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cropActive, onChangeCropMode]);
+
+  function recordFrameAspect(img: HTMLImageElement) {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const ar = img.naturalWidth / img.naturalHeight;
+      setFrameAspect(ar);
+      onFrameAspectChange?.(ar);
+    }
+  }
+
+  function handlePointerDown(
+    e: React.PointerEvent,
+    layer: LayerSpec,
+    mode: DragMode,
+    visW: number,
+    visH: number,
+    corner?: ResizeCorner,
+  ) {
     e.stopPropagation();
     onSelectLayer(layer.id);
     if (layer.locked) return;
@@ -85,6 +167,9 @@ export const EditorCanvas: React.FC<Props> = ({
     dragRef.current = {
       mode,
       layer,
+      corner,
+      visW: Math.max(12, visW),
+      visH: Math.max(12, visH),
       startClientX: e.clientX,
       startClientY: e.clientY,
     };
@@ -106,20 +191,28 @@ export const EditorCanvas: React.FC<Props> = ({
       onUpdateLayerTransient(d.layer.id, {
         transform: { ...d.layer.transform, x: snapped.x, y: snapped.y },
       });
-    } else {
-      const nextWidth = clamp(d.layer.transform.width + dx, 0.03, 1.6);
-      const nextHeight =
-        d.layer.transform.height != null
-          ? clamp(
-              d.layer.transform.height * (nextWidth / Math.max(0.01, d.layer.transform.width)),
-              0.03,
-              1.6,
-            )
-          : null;
-      onUpdateLayerTransient(d.layer.id, {
-        transform: { ...d.layer.transform, width: nextWidth, height: nextHeight },
-      });
+      return;
     }
+
+    const cornerDef = RESIZE_CORNERS.find((c) => c.id === (d.corner ?? "se"))!;
+    const rad = (-d.layer.transform.rotationDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const localDx = dxPx * cos - dyPx * sin;
+    const localDy = dxPx * sin + dyPx * cos;
+    const rx = (cornerDef.sx * localDx) / d.visW;
+    const ry = (cornerDef.sy * localDy) / d.visH;
+    // Center-anchored uniform resize feels predictable when framing a video inside a template.
+    const factor = clamp(1 + (Math.abs(rx) >= Math.abs(ry) ? rx * 2 : ry * 2), 0.1, 8);
+    const nextWidth = clamp(d.layer.transform.width * factor, 0.03, 1.6);
+    const appliedScale = nextWidth / Math.max(0.01, d.layer.transform.width);
+    const nextHeight =
+      d.layer.transform.height != null
+        ? clamp(d.layer.transform.height * appliedScale, 0.03, 1.6)
+        : null;
+    onUpdateLayerTransient(d.layer.id, {
+      transform: { ...d.layer.transform, width: nextWidth, height: nextHeight },
+    });
   }
 
   function handlePointerUp() {
@@ -129,78 +222,151 @@ export const EditorCanvas: React.FC<Props> = ({
     onCommitInteraction();
   }
 
+  function handleCropPointerDown(e: React.PointerEvent, handle: CropHandle) {
+    if (!selectedSource || !cropStageRef.current) return;
+    e.stopPropagation();
+    const bounds = cropStageRef.current.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    onBeginInteraction();
+    cropDragRef.current = {
+      handle,
+      layerId: selectedSource.id,
+      startCrop: { ...selectedSource.crop },
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      width: bounds.width,
+      height: bounds.height,
+    };
+  }
+
+  function handleCropPointerMove(e: React.PointerEvent) {
+    const d = cropDragRef.current;
+    if (!d) return;
+    const dx = (e.clientX - d.startClientX) / d.width;
+    const dy = (e.clientY - d.startClientY) / d.height;
+    const s = d.startCrop;
+    const minKeep = 0.05;
+
+    let next: CropRect;
+    if (d.handle === "pan") {
+      const keepW = Math.max(minKeep, 1 - s.left - s.right);
+      const keepH = Math.max(minKeep, 1 - s.top - s.bottom);
+      const left = clamp(s.left + dx, 0, Math.max(0, 1 - keepW));
+      const top = clamp(s.top + dy, 0, Math.max(0, 1 - keepH));
+      next = { left, right: Math.max(0, 1 - keepW - left), top, bottom: Math.max(0, 1 - keepH - top) };
+    } else {
+      let { left, right, top, bottom } = s;
+      if (d.handle.includes("w")) left = clamp(s.left + dx, 0, 1 - s.right - minKeep);
+      if (d.handle.includes("e")) right = clamp(s.right - dx, 0, 1 - s.left - minKeep);
+      if (d.handle.includes("n")) top = clamp(s.top + dy, 0, 1 - s.bottom - minKeep);
+      if (d.handle.includes("s")) bottom = clamp(s.bottom - dy, 0, 1 - s.top - minKeep);
+      next = clampCrop({ left, right, top, bottom });
+    }
+    onUpdateLayerTransient(d.layerId, { crop: next });
+  }
+
+  function handleCropPointerUp() {
+    if (!cropDragRef.current) return;
+    cropDragRef.current = null;
+    onCommitInteraction();
+  }
+
   const aspectRatio = `${doc.canvas.width} / ${doc.canvas.height}`;
   const bg = doc.canvas.background;
+  const stageMinDim = Math.min(stageSize.width, stageSize.height);
 
   return (
     <section className="flex flex-col gap-3 rounded-2xl border border-border-button-default bg-background-primary-default p-3.5 shadow-xs">
-      {/* Stage header: Live vs Authoritative toggle + editor-only zoom */}
+      {/* Stage header: Live vs Authoritative toggle + Crop tool + editor-only zoom */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-xl border border-separator-border bg-background-secondary-default p-0.5">
-          <button
-            type="button"
-            data-testid="view-live-btn"
-            onClick={() => onToggleAuthoritative(false)}
-            className={cx(
-              "cursor-pointer rounded-lg px-2.5 py-1 text-caption-1-semibold transition-colors",
-              !showAuthoritative
-                ? "bg-background-primary-default text-text-primary shadow-xs"
-                : "text-text-secondary hover:text-text-primary",
-            )}
-          >
-            المحرر التفاعلي
-          </button>
-          <button
-            type="button"
-            data-testid="view-ffmpeg-btn"
-            disabled={!authoritativePreviewUrl}
-            onClick={() => onToggleAuthoritative(true)}
-            className={cx(
-              "inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-caption-1-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-              showAuthoritative
-                ? "bg-background-primary-default text-accent-600 shadow-xs"
-                : "text-text-secondary hover:text-text-primary",
-            )}
-          >
-            <RiEyeLine className="size-3.5" aria-hidden />
-            النتيجة النهائية
-          </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1 rounded-xl border border-separator-border bg-background-secondary-default p-0.5">
+            <button
+              type="button"
+              data-testid="view-live-btn"
+              onClick={() => onToggleAuthoritative(false)}
+              className={cx(
+                "cursor-pointer rounded-lg px-2.5 py-1 text-caption-1-semibold transition-colors",
+                !showAuthoritative
+                  ? "bg-background-primary-default text-text-primary shadow-xs"
+                  : "text-text-secondary hover:text-text-primary",
+              )}
+            >
+              المحرر التفاعلي
+            </button>
+            <button
+              type="button"
+              data-testid="view-ffmpeg-btn"
+              disabled={!authoritativePreviewUrl}
+              onClick={() => {
+                onChangeCropMode?.(false);
+                onToggleAuthoritative(true);
+              }}
+              className={cx(
+                "inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 text-caption-1-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40",
+                showAuthoritative
+                  ? "bg-background-primary-default text-accent-600 shadow-xs"
+                  : "text-text-secondary hover:text-text-primary",
+              )}
+            >
+              <RiEyeLine className="size-3.5" aria-hidden />
+              النتيجة النهائية
+            </button>
+          </div>
+
+          {selectedSource && !selectedSource.locked && !showAuthoritative && onChangeCropMode && (
+            <Button
+              type="button"
+              variant={cropActive ? "primary" : "secondary"}
+              size="xs"
+              data-testid="toggle-crop-mode-btn"
+              leadingIcon={cropActive ? RiCheckLine : RiCropLine}
+              onClick={() => onChangeCropMode(!cropActive)}
+            >
+              {cropActive ? "تم القص" : "أداة القص"}
+            </Button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5" dir="ltr">
-          <Button
-            type="button"
-            variant={showGuides ? "primary" : "secondary"}
-            size="xs"
-            iconOnly
-            aria-label="خطوط الأمان"
-            title="خطوط المنطقة الآمنة"
-            leadingIcon={RiGridLine}
-            onClick={() => setShowGuides((v) => !v)}
-          />
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            iconOnly
-            aria-label="تصغير"
-            title="تصغير"
-            leadingIcon={RiZoomOutLine}
-            onClick={() => setZoom((z) => clamp(Number((z - 0.15).toFixed(2)), 0.5, 1.5))}
-          />
-          <span className="w-11 text-center font-mono text-caption-1-semibold text-text-secondary tabular-nums">
-            {Math.round(zoom * 100)}%
-          </span>
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            iconOnly
-            aria-label="تكبير"
-            title="تكبير"
-            leadingIcon={RiZoomInLine}
-            onClick={() => setZoom((z) => clamp(Number((z + 0.15).toFixed(2)), 0.5, 1.5))}
-          />
+          {!cropActive && (
+            <>
+              <Button
+                type="button"
+                variant={showGuides ? "primary" : "secondary"}
+                size="xs"
+                iconOnly
+                aria-label="خطوط الأمان"
+                title="خطوط المنطقة الآمنة"
+                leadingIcon={RiGridLine}
+                onClick={() => setShowGuides((v) => !v)}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                iconOnly
+                aria-label="تصغير"
+                title="تصغير"
+                leadingIcon={RiZoomOutLine}
+                onClick={() => setZoom((z) => clamp(Number((z - 0.15).toFixed(2)), 0.5, 1.5))}
+              />
+              <span className="w-11 text-center font-mono text-caption-1-semibold text-text-secondary tabular-nums">
+                {Math.round(zoom * 100)}%
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                iconOnly
+                aria-label="تكبير"
+                title="تكبير"
+                leadingIcon={RiZoomInLine}
+                onClick={() => setZoom((z) => clamp(Number((z + 0.15).toFixed(2)), 0.5, 1.5))}
+              />
+            </>
+          )}
           <Chip variant="caption" color="soft" className="ms-1 font-mono tabular-nums">
             {doc.canvas.width}×{doc.canvas.height}
           </Chip>
@@ -209,17 +375,204 @@ export const EditorCanvas: React.FC<Props> = ({
 
       {/* Stage viewport */}
       <div
-        className="relative flex min-h-[380px] items-center justify-center overflow-auto rounded-xl border border-separator-border bg-background-secondary-default p-4"
-        onClick={() => onSelectLayer(null)}
+        className="relative flex min-h-[380px] flex-col items-center justify-center gap-3 overflow-auto rounded-xl border border-separator-border bg-background-secondary-default p-4"
+        onClick={() => {
+          if (!cropActive) onSelectLayer(null);
+        }}
       >
         {showAuthoritative && authoritativePreviewUrl ? (
           <img
             data-testid="authoritative-preview-img"
             src={authoritativePreviewUrl}
-            alt="FFmpeg Preview"
+            alt="النتيجة النهائية من المحرك"
             style={{ transform: `scale(${zoom})`, transformOrigin: "center" }}
             className="max-h-[460px] max-w-full rounded-lg border border-border-button-default shadow-md"
           />
+        ) : cropActive && selectedSource ? (
+          (() => {
+            const c = clampCrop(selectedSource.crop);
+            const keepW = Math.max(0.05, 1 - c.left - c.right);
+            const keepH = Math.max(0.05, 1 - c.top - c.bottom);
+            const croppedAspect = getCroppedAspect(c, frameAspect);
+            const radiusRatio = clamp(selectedSource.cornerRadius, 0, 0.5);
+            const previewRadius = `${Math.min(48, Math.round(radiusRatio * 360))}px`;
+            return (
+              <div className="flex w-full flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+                <div
+                  ref={cropStageRef}
+                  data-testid="crop-editor-stage"
+                  style={{
+                    aspectRatio: String(clamp(frameAspect, 0.25, 4)),
+                    width: frameAspect < 1 ? "auto" : "100%",
+                    height: frameAspect < 1 ? "380px" : "auto",
+                    maxWidth: "100%",
+                    maxHeight: "380px",
+                  }}
+                  className="relative rounded-lg shadow-lg ring-1 ring-border-button-default select-none touch-none"
+                >
+                  {/* Inner clipped frame holds media + 4 scrims so crop handles at 0% are never cut in half. */}
+                  <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg bg-slate-950">
+                    {frameUrl ? (
+                      <img
+                        src={frameUrl}
+                        alt="الإطار الأصلي للقص"
+                        draggable={false}
+                        onLoad={(e) => recordFrameAspect(e.currentTarget)}
+                        className="h-full w-full object-fill"
+                      />
+                    ) : (
+                      <div
+                        className="flex h-full w-full items-center justify-center text-white/60"
+                        style={{
+                          background:
+                            "repeating-linear-gradient(45deg, #1b2847, #1b2847 18px, #23335a 18px, #23335a 36px)",
+                        }}
+                      >
+                        <span className="rounded-full bg-black/50 px-3 py-1 text-caption-1-medium backdrop-blur-sm">
+                          اسحب الحواف لضبط القص — حمّل لقطة لرؤية الصورة الحقيقية
+                        </span>
+                      </div>
+                    )}
+
+                    {/* 4 outer scrims leaving the active crop window completely crisp */}
+                    <div
+                      className="absolute top-0 right-0 left-0 bg-black/60"
+                      style={{ height: `${c.top * 100}%` }}
+                    />
+                    <div
+                      className="absolute right-0 bottom-0 left-0 bg-black/60"
+                      style={{ height: `${c.bottom * 100}%` }}
+                    />
+                    <div
+                      className="absolute left-0 bg-black/60"
+                      style={{
+                        top: `${c.top * 100}%`,
+                        bottom: `${c.bottom * 100}%`,
+                        width: `${c.left * 100}%`,
+                      }}
+                    />
+                    <div
+                      className="absolute right-0 bg-black/60"
+                      style={{
+                        top: `${c.top * 100}%`,
+                        bottom: `${c.bottom * 100}%`,
+                        width: `${c.right * 100}%`,
+                      }}
+                    />
+                  </div>
+
+                  {/* Active interactive crop window */}
+                  <div
+                    data-testid="crop-window"
+                    onPointerDown={(e) => handleCropPointerDown(e, "pan")}
+                    onPointerMove={handleCropPointerMove}
+                    onPointerUp={handleCropPointerUp}
+                    onPointerCancel={handleCropPointerUp}
+                    style={{
+                      left: `${c.left * 100}%`,
+                      top: `${c.top * 100}%`,
+                      width: `${keepW * 100}%`,
+                      height: `${keepH * 100}%`,
+                      borderRadius: previewRadius,
+                    }}
+                    className="absolute z-10 cursor-move ring-2 ring-accent-500 shadow-[0_0_0_1px_rgba(255,255,255,0.85)]"
+                  >
+                    {/* Rule-of-thirds guides */}
+                    <div className="pointer-events-none absolute inset-0 overflow-hidden" style={{ borderRadius: previewRadius }}>
+                      <div className="absolute inset-y-0 left-1/3 w-px bg-white/30" />
+                      <div className="absolute inset-y-0 left-2/3 w-px bg-white/30" />
+                      <div className="absolute inset-x-0 top-1/3 h-px bg-white/30" />
+                      <div className="absolute inset-x-0 top-2/3 h-px bg-white/30" />
+                    </div>
+
+                    {/* Live readout pill */}
+                    <div
+                      dir="ltr"
+                      className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/75 px-2 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs"
+                    >
+                      {Math.round(keepW * 100)}% × {Math.round(keepH * 100)}% · {formatAspectLabel(croppedAspect)}
+                    </div>
+
+                    {/* 4 draggable edges */}
+                    {(
+                      [
+                        { h: "n", testId: "top", cls: "-top-1.5 inset-x-4 h-3 cursor-ns-resize flex items-center justify-center", bar: "h-1 w-10" },
+                        { h: "s", testId: "bottom", cls: "-bottom-1.5 inset-x-4 h-3 cursor-ns-resize flex items-center justify-center", bar: "h-1 w-10" },
+                        { h: "w", testId: "left", cls: "-left-1.5 inset-y-4 w-3 cursor-ew-resize flex items-center justify-center", bar: "w-1 h-10" },
+                        { h: "e", testId: "right", cls: "-right-1.5 inset-y-4 w-3 cursor-ew-resize flex items-center justify-center", bar: "w-1 h-10" },
+                      ] as const
+                    ).map((edge) => (
+                      <div
+                        key={edge.h}
+                        data-testid={`crop-handle-${edge.testId}`}
+                        onPointerDown={(e) => handleCropPointerDown(e, edge.h)}
+                        onPointerMove={handleCropPointerMove}
+                        onPointerUp={handleCropPointerUp}
+                        onPointerCancel={handleCropPointerUp}
+                        className={cx("absolute", edge.cls)}
+                      >
+                        <div className={cx("rounded-full bg-white shadow ring-1 ring-accent-600", edge.bar)} />
+                      </div>
+                    ))}
+
+                    {/* 4 draggable corners */}
+                    {(
+                      [
+                        { h: "nw", cls: "-top-2 -left-2 cursor-nwse-resize" },
+                        { h: "ne", cls: "-top-2 -right-2 cursor-nesw-resize" },
+                        { h: "sw", cls: "-bottom-2 -left-2 cursor-nesw-resize" },
+                        { h: "se", cls: "-bottom-2 -right-2 cursor-nwse-resize" },
+                      ] as const
+                    ).map((corner) => (
+                      <div
+                        key={corner.h}
+                        onPointerDown={(e) => handleCropPointerDown(e, corner.h)}
+                        onPointerMove={handleCropPointerMove}
+                        onPointerUp={handleCropPointerUp}
+                        onPointerCancel={handleCropPointerUp}
+                        className={cx(
+                          "absolute size-4 rounded-full border-2 border-white bg-accent-600 shadow",
+                          corner.cls,
+                        )}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <span className="text-caption-1-regular text-text-secondary">
+                    اسحب الحواف أو الزوايا للقص، أو اسحب المنتصف للتحريك.
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    data-testid="crop-reset-btn"
+                    leadingIcon={RiRestartLine}
+                    onClick={() => {
+                      onBeginInteraction();
+                      onUpdateLayerTransient(selectedSource.id, {
+                        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+                      });
+                      onCommitInteraction();
+                    }}
+                  >
+                    إعادة ضبط
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    data-testid="crop-done-btn"
+                    leadingIcon={RiCheckLine}
+                    onClick={() => onChangeCropMode?.(false)}
+                  >
+                    تم
+                  </Button>
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <div
             ref={stageRef}
@@ -288,14 +641,15 @@ export const EditorCanvas: React.FC<Props> = ({
               />
             ))}
 
-            {/* Layers in paint order */}
+            {/* Layers in exact z-order */}
             {doc.layers.map((layer, idx) => {
               if (!layer.visible) return null;
               const isSelected = layer.id === selectedLayerId;
+              const isSource = layer.kind === "sourceVideo";
               const fallbackAspect =
                 layer.kind === "image"
                   ? assetAspects[layer.assetId] ?? 1
-                  : doc.canvas.width / Math.max(1, doc.canvas.height);
+                  : getCroppedAspect(layer.crop, frameAspect);
               const rect = canvasToViewport(
                 layer.transform,
                 doc.canvas.width,
@@ -304,111 +658,157 @@ export const EditorCanvas: React.FC<Props> = ({
                 stageSize.height,
                 fallbackAspect,
               );
+
+              const sourceLayout = isSource
+                ? computeSourceVideoLayout(
+                    layer.crop,
+                    layer.transform.fit,
+                    frameAspect,
+                    rect.width,
+                    rect.height,
+                  )
+                : null;
+
+              const drawRect = sourceLayout
+                ? {
+                    left: rect.left + sourceLayout.visibleRect.left,
+                    top: rect.top + sourceLayout.visibleRect.top,
+                    width: sourceLayout.visibleRect.width,
+                    height: sourceLayout.visibleRect.height,
+                  }
+                : rect;
+
               const rot = layer.transform.rotationDeg;
               const sx = layer.transform.flipH ? -1 : 1;
               const sy = layer.transform.flipV ? -1 : 1;
+              const radiusPx = isSource
+                ? Math.min(drawRect.width * 0.5, drawRect.height * 0.5, layer.cornerRadius * stageMinDim)
+                : 0;
+              const croppedPct = isSource
+                ? layer.crop.left + layer.crop.right + layer.crop.top + layer.crop.bottom > 0.005
+                : false;
 
               return (
                 <div
                   key={layer.id}
                   data-testid={`canvas-layer-${layer.id}`}
-                  onPointerDown={(e) => handlePointerDown(e, layer, "move")}
+                  onPointerDown={(e) =>
+                    handlePointerDown(e, layer, "move", drawRect.width, drawRect.height)
+                  }
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
                   onPointerCancel={handlePointerUp}
+                  onDoubleClick={(e) => {
+                    if (isSource && !layer.locked && onChangeCropMode) {
+                      e.stopPropagation();
+                      onSelectLayer(layer.id);
+                      onChangeCropMode(true);
+                    }
+                  }}
                   style={{
-                    left: `${rect.left}px`,
-                    top: `${rect.top}px`,
-                    width: `${rect.width}px`,
-                    height: `${rect.height}px`,
+                    left: `${drawRect.left}px`,
+                    top: `${drawRect.top}px`,
+                    width: `${drawRect.width}px`,
+                    height: `${drawRect.height}px`,
                     zIndex: idx + 1,
-                    transform: `rotate(${rot}deg) scale(${sx}, ${sy})`,
+                    transform: `rotate(${rot}deg)`,
+                    borderRadius: isSource ? `${radiusPx}px` : undefined,
                   }}
                   className={cx(
-                    "absolute",
+                    "absolute touch-none",
                     layer.locked ? "cursor-not-allowed" : "cursor-move",
                     isSelected && "ring-2 ring-accent-500",
                   )}
                 >
-                  {layer.kind === "sourceVideo" ? (
-                    <div
-                      style={{
-                        opacity: layer.opacity,
-                        borderRadius: `${
-                          layer.cornerRadius * Math.min(stageSize.width, stageSize.height)
-                        }px`,
-                        clipPath: frameUrl
-                          ? undefined
-                          : `inset(${layer.crop.top * 100}% ${layer.crop.right * 100}% ${
-                              layer.crop.bottom * 100
-                            }% ${layer.crop.left * 100}%)`,
-                        background: frameUrl
-                          ? "#000"
-                          : "linear-gradient(135deg, #25365e 0%, #37568a 50%, #4b739c 100%)",
-                      }}
-                      className="flex h-full w-full items-center justify-center overflow-hidden text-white/80 shadow-inner"
-                    >
-                      {frameUrl ? (
-                        <div
-                          className="relative shrink-0 overflow-hidden"
-                          style={frameBox(layer, frameAspect, rect.width, rect.height)}
-                        >
-                          <img
-                            data-testid="source-frame"
-                            alt="لقطة من الفيديو"
-                            draggable={false}
-                            onLoad={(e) =>
-                              setFrameAspect(
-                                e.currentTarget.naturalWidth / e.currentTarget.naturalHeight,
-                              )
-                            }
-                            src={frameUrl}
-                            className="pointer-events-none absolute max-w-none"
-                            style={{
-                              width: `${100 / (1 - layer.crop.left - layer.crop.right)}%`,
-                              height: `${100 / (1 - layer.crop.top - layer.crop.bottom)}%`,
-                              transform: `translate(${-100 * layer.crop.left}%, ${-100 * layer.crop.top}%)`,
-                              top: 0,
-                              left: 0,
-                            }}
-                          />
-                        </div>
+                  {/* Visual content clipped tightly to the visible frame (zero black letterbox bars). */}
+                  <div
+                    style={{
+                      opacity: layer.opacity,
+                      borderRadius: isSource ? `${radiusPx}px` : undefined,
+                      transform: sx === -1 || sy === -1 ? `scale(${sx}, ${sy})` : undefined,
+                    }}
+                    className={cx(
+                      "relative h-full w-full",
+                      isSource && "overflow-hidden shadow-md",
+                    )}
+                  >
+                    {isSource && sourceLayout ? (
+                      frameUrl ? (
+                        <img
+                          data-testid="source-frame"
+                          alt="لقطة من الفيديو"
+                          draggable={false}
+                          onLoad={(e) => recordFrameAspect(e.currentTarget)}
+                          src={frameUrl}
+                          className="pointer-events-none absolute max-w-none"
+                          style={{
+                            left: `${sourceLayout.mediaRect.left}px`,
+                            top: `${sourceLayout.mediaRect.top}px`,
+                            width: `${sourceLayout.mediaRect.width}px`,
+                            height: `${sourceLayout.mediaRect.height}px`,
+                          }}
+                        />
                       ) : (
-                        <span className="rounded-full bg-black/35 px-3 py-1 text-caption-1-medium backdrop-blur-sm">
-                          صورة تجريبية
-                        </span>
-                      )}
-                    </div>
-                  ) : (
-                    <img
-                      src={api.assetFileUrl(layer.assetId)}
-                      alt="Logo"
-                      draggable={false}
-                      onLoad={(e) => {
-                        const img = e.currentTarget;
-                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                          const ar = img.naturalWidth / img.naturalHeight;
-                          setAssetAspects((prev) =>
-                            prev[layer.assetId] === ar ? prev : { ...prev, [layer.assetId]: ar },
-                          );
-                        }
-                      }}
-                      style={{ opacity: layer.opacity }}
-                      className="pointer-events-none h-full w-full object-contain"
-                    />
-                  )}
+                        <div
+                          className="flex h-full w-full flex-col items-center justify-center gap-1 text-white/85"
+                          style={{
+                            background:
+                              "linear-gradient(135deg, #25365e 0%, #37568a 50%, #4b739c 100%)",
+                          }}
+                        >
+                          <span className="rounded-full bg-black/35 px-3 py-1 text-caption-1-medium backdrop-blur-sm">
+                            صورة تجريبية
+                          </span>
+                          {croppedPct && (
+                            <span
+                              dir="ltr"
+                              className="rounded-full bg-black/30 px-2 py-0.5 font-mono text-[10px] tabular-nums"
+                            >
+                              {formatAspectLabel(sourceLayout.croppedAspect)}
+                            </span>
+                          )}
+                        </div>
+                      )
+                    ) : (
+                      layer.kind === "image" && (
+                        <img
+                          src={api.assetFileUrl(layer.assetId)}
+                          alt="شعار"
+                          draggable={false}
+                          onLoad={(e) => {
+                            const img = e.currentTarget;
+                            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                              const ar = img.naturalWidth / img.naturalHeight;
+                              setAssetAspects((prev) =>
+                                prev[layer.assetId] === ar ? prev : { ...prev, [layer.assetId]: ar },
+                              );
+                            }
+                          }}
+                          className="pointer-events-none h-full w-full object-contain"
+                        />
+                      )
+                    )}
+                  </div>
 
-                  {/* Resize handle (bottom-right) */}
-                  {isSelected && !layer.locked && (
-                    <div
-                      data-testid={`resize-handle-${layer.id}`}
-                      onPointerDown={(e) => handlePointerDown(e, layer, "resize")}
-                      onPointerMove={handlePointerMove}
-                      onPointerUp={handlePointerUp}
-                      onPointerCancel={handlePointerUp}
-                      className="absolute -right-1.5 -bottom-1.5 size-3.5 cursor-nwse-resize rounded-full border-2 border-white bg-accent-600 shadow"
-                    />
-                  )}
+                  {/* 4 corner resize handles wrapping the exact visible frame */}
+                  {isSelected && !layer.locked &&
+                    RESIZE_CORNERS.map((c) => (
+                      <div
+                        key={c.id}
+                        data-testid={c.id === "se" ? `resize-handle-${layer.id}` : `resize-handle-${c.id}-${layer.id}`}
+                        onPointerDown={(e) =>
+                          handlePointerDown(e, layer, "resize", drawRect.width, drawRect.height, c.id)
+                        }
+                        onPointerMove={handlePointerMove}
+                        onPointerUp={handlePointerUp}
+                        onPointerCancel={handlePointerUp}
+                        className={cx(
+                          "absolute size-3.5 rounded-full border-2 border-white bg-accent-600 shadow transition-transform hover:scale-125",
+                          c.pos,
+                          c.cursor,
+                        )}
+                      />
+                    ))}
                 </div>
               );
             })}
@@ -433,7 +833,7 @@ export const EditorCanvas: React.FC<Props> = ({
                       hex.length === 3
                         ? hex
                             .split("")
-                            .map((c) => c + c)
+                            .map((ch) => ch + ch)
                             .join("")
                         : hex.slice(0, 6);
                     const safeHex = /^[0-9a-fA-F]{6}$/.test(full) ? full : "000000";

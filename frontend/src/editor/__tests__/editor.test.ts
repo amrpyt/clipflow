@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   canvasToViewport,
   clampCrop,
+  computeAspectCrop,
+  computeSourceVideoLayout,
+  getCroppedAspect,
   layerRectInCanvas,
   opacityToPct,
   pctToOpacity,
@@ -72,6 +75,44 @@ describe("editor geometry", () => {
     expect(opacityToPct(0)).toBe(0);
     expect(opacityToPct(0.5)).toBe(50);
     expect(opacityToPct(1)).toBe(100);
+  });
+
+  test("contain layout shrinks visible frame tightly around cropped video with zero letterbox", () => {
+    const crop = { left: 0.1, right: 0.1, top: 0.25, bottom: 0.25 };
+    const layout = computeSourceVideoLayout(crop, "contain", 16 / 9, 800, 450);
+    // Cropped aspect = (16/9) * 0.8 / 0.5 = 2.8444 -> fits width=800, height=281.25 centered vertically
+    expect(layout.croppedAspect).toBeCloseTo((16 / 9) * (0.8 / 0.5), 3);
+    expect(layout.visibleRect.width).toBeCloseTo(800, 2);
+    expect(layout.visibleRect.height).toBeCloseTo(800 / layout.croppedAspect, 2);
+    expect(layout.visibleRect.top).toBeCloseTo((450 - layout.visibleRect.height) / 2, 2);
+    expect(layout.mediaRect.left).toBeCloseTo(-0.1 * (800 / 0.8), 2);
+    expect(layout.mediaRect.top).toBeCloseTo(-0.25 * (layout.visibleRect.height / 0.5), 2);
+  });
+
+  test("cover and fill layouts fill the entire box and crop offsets stay centered", () => {
+    const crop = { left: 0.1, right: 0.1, top: 0.25, bottom: 0.25 };
+    const cover = computeSourceVideoLayout(crop, "cover", 16 / 9, 800, 450);
+    expect(cover.visibleRect).toEqual({ left: 0, top: 0, width: 800, height: 450 });
+    expect(cover.mediaRect.width).toBeGreaterThan(800);
+    expect(cover.mediaRect.height).toBeCloseTo(900, 2);
+
+    const fill = computeSourceVideoLayout(crop, "fill", 16 / 9, 800, 450);
+    expect(fill.visibleRect).toEqual({ left: 0, top: 0, width: 800, height: 450 });
+    expect(fill.mediaRect.width).toBeCloseTo(1000, 2);
+    expect(fill.mediaRect.height).toBeCloseTo(900, 2);
+  });
+
+  test("computeAspectCrop produces symmetric safe crop matching requested aspect", () => {
+    const square = computeAspectCrop(16 / 9, 1);
+    expect(square.top).toBe(0);
+    expect(square.bottom).toBe(0);
+    expect(square.left).toBeCloseTo(square.right, 4);
+    expect(getCroppedAspect(square, 16 / 9)).toBeCloseTo(1, 2);
+
+    const wide = computeAspectCrop(9 / 16, 16 / 9);
+    expect(wide.left).toBe(0);
+    expect(wide.right).toBe(0);
+    expect(wide.top + wide.bottom).toBeLessThanOrEqual(0.9501);
   });
 });
 

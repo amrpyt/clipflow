@@ -100,6 +100,117 @@ export function clampCrop(crop: CropRect): CropRect {
   return { left, top, right, bottom };
 }
 
+export interface SourceVideoLayout {
+  /** Tight visible frame inside layer box coordinates (0..boxW, 0..boxH). */
+  visibleRect: PixelRect;
+  /** Uncropped media rectangle inside visibleRect coordinates (0..visibleRect.width, ...). */
+  mediaRect: PixelRect;
+  /** Cropped source aspect ratio `(srcAspect * keepW) / keepH`. */
+  croppedAspect: number;
+}
+
+export function getCroppedAspect(crop: CropRect, srcAspect: number): number {
+  const c = clampCrop(crop);
+  const keepW = clamp(1 - c.left - c.right, 0.05, 1);
+  const keepH = clamp(1 - c.top - c.bottom, 0.05, 1);
+  return clamp((clamp(srcAspect, 0.05, 20) * keepW) / keepH, 0.05, 20);
+}
+
+/**
+ * Compute exact visible frame & uncropped media geometry for a `sourceVideo` layer.
+ * Mirrors backend `compute_source_frame_dims`: crop first, then fit tightly inside
+ * `(boxW, boxH)` with ZERO black letterbox padding in `"contain"` mode so rounded
+ * corners and selection rings always wrap the actual visible video edges.
+ */
+export function computeSourceVideoLayout(
+  crop: CropRect,
+  fit: string,
+  srcAspect: number,
+  boxW: number,
+  boxH: number,
+): SourceVideoLayout {
+  const c = clampCrop(crop);
+  const keepW = clamp(1 - c.left - c.right, 0.05, 1);
+  const keepH = clamp(1 - c.top - c.bottom, 0.05, 1);
+  const safeW = Math.max(1, boxW);
+  const safeH = Math.max(1, boxH);
+  const croppedAspect = getCroppedAspect(c, srcAspect);
+
+  if (fit === "fill") {
+    const mediaW = safeW / keepW;
+    const mediaH = safeH / keepH;
+    return {
+      visibleRect: { left: 0, top: 0, width: safeW, height: safeH },
+      mediaRect: {
+        left: -c.left * mediaW,
+        top: -c.top * mediaH,
+        width: mediaW,
+        height: mediaH,
+      },
+      croppedAspect,
+    };
+  }
+
+  const boxAspect = safeW / safeH;
+
+  if (fit === "cover") {
+    const croppedW = croppedAspect > boxAspect ? safeH * croppedAspect : safeW;
+    const croppedH = croppedAspect > boxAspect ? safeH : safeW / croppedAspect;
+    const croppedLeft = (safeW - croppedW) * 0.5;
+    const croppedTop = (safeH - croppedH) * 0.5;
+    const mediaW = croppedW / keepW;
+    const mediaH = croppedH / keepH;
+    return {
+      visibleRect: { left: 0, top: 0, width: safeW, height: safeH },
+      mediaRect: {
+        left: croppedLeft - c.left * mediaW,
+        top: croppedTop - c.top * mediaH,
+        width: mediaW,
+        height: mediaH,
+      },
+      croppedAspect,
+    };
+  }
+
+  // "contain": tight visible frame centered inside layer box, ZERO letterbox padding.
+  const vw = croppedAspect > boxAspect ? safeW : safeH * croppedAspect;
+  const vh = croppedAspect > boxAspect ? safeW / croppedAspect : safeH;
+  const mediaW = vw / keepW;
+  const mediaH = vh / keepH;
+  return {
+    visibleRect: {
+      left: (safeW - vw) * 0.5,
+      top: (safeH - vh) * 0.5,
+      width: vw,
+      height: vh,
+    },
+    mediaRect: {
+      left: -c.left * mediaW,
+      top: -c.top * mediaH,
+      width: mediaW,
+      height: mediaH,
+    },
+    croppedAspect,
+  };
+}
+
+/** Symmetrically crop an uncropped source of `srcAspect` to match `targetAspect`. */
+export function computeAspectCrop(srcAspect: number, targetAspect: number): CropRect {
+  const src = clamp(srcAspect, 0.05, 20);
+  const tgt = clamp(targetAspect, 0.05, 20);
+  if (Math.abs(src - tgt) < 0.005) {
+    return { left: 0, top: 0, right: 0, bottom: 0 };
+  }
+  if (src > tgt) {
+    const keepW = clamp(tgt / src, 0.05, 1);
+    const side = (1 - keepW) * 0.5;
+    return clampCrop({ left: side, top: 0, right: side, bottom: 0 });
+  }
+  const keepH = clamp(src / tgt, 0.05, 1);
+  const side = (1 - keepH) * 0.5;
+  return clampCrop({ left: 0, top: side, right: 0, bottom: side });
+}
+
 /** Snap normalized anchor position to center / safe-area guides within threshold. */
 export function snapToGuides(x: number, y: number, threshold = 0.015): SnapResult {
   let outX = x;

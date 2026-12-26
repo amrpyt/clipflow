@@ -303,6 +303,7 @@ fn builds_o1_ram_concat_audio_manifest_and_matches_60fps_with_dynaudnorm() {
     let probe = crate::adapters::render_plan::SourceProbe {
         fps: crate::domain::edit_plan::RationalFps { num: 60, den: 1 },
         has_audio: true,
+        ..Default::default()
     };
     let temp_dir = tempfile::tempdir().unwrap();
     let built = crate::adapters::render_plan::compile_render_plan(
@@ -2399,6 +2400,7 @@ fn render_plan_handles_video_only_no_audio_and_hidden_blurred_source() {
     let probe = SourceProbe {
         fps: RationalFps { num: 30, den: 1 },
         has_audio: false,
+        ..Default::default()
     };
     let temp_dir = tempfile::tempdir().unwrap();
     let built = compile_render_plan(
@@ -2966,6 +2968,149 @@ async fn regression_rounding_opacity_and_preview_export_agree() {
     assert!(decoded.status.success());
     let frame = image::load_from_memory(&decoded.stdout).unwrap().to_rgb8();
     assert!(frame.get_pixel(160, 90)[0].abs_diff(red) <= 12);
+}
+
+#[tokio::test]
+async fn regression_crop_and_rounded_corners_have_no_black_bars() {
+    use crate::adapters::{ffmpeg_compositor::FfmpegCompositor, tool_locator::ToolPaths};
+    use crate::domain::{
+        composition::{CanvasBackground, CompositionDocument, CropRect, LayerSpec},
+        edit_plan::EditPlan,
+    };
+    use crate::ports::compositor::{RenderRequest, VideoCompositorPort};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let tools = ToolPaths::discover();
+    let ff = tools
+        .ffmpeg
+        .as_ref()
+        .expect("FFmpeg required for media gate");
+    let dir = tempfile::tempdir().unwrap();
+    let frame = dir.path().join("frame.png");
+    image::RgbImage::from_pixel(320, 180, image::Rgb([240, 0, 0]))
+        .save(&frame)
+        .unwrap();
+    let source = dir.path().join("source.mkv");
+    assert!(
+        std::process::Command::new(ff)
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-loop",
+                "1",
+                "-framerate",
+                "24000/1001",
+                "-i"
+            ])
+            .arg(&frame)
+            .args(["-t", "2", "-c:v", "ffv1"])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut doc = CompositionDocument::neutral();
+    doc.canvas.width = 320;
+    doc.canvas.height = 180;
+    doc.canvas.background = CanvasBackground::Solid {
+        color: "#00FF00".into(),
+    };
+    if let LayerSpec::SourceVideo(layer) = &mut doc.layers[0] {
+        layer.transform.x = 0.5;
+        layer.transform.y = 0.5;
+        layer.transform.width = 0.8;
+        layer.transform.height = Some(0.8);
+        layer.transform.fit = "contain".into();
+        layer.crop = CropRect {
+            left: 0.1,
+            right: 0.1,
+            top: 0.25,
+            bottom: 0.25,
+        };
+        layer.corner_radius = 0.08;
+    }
+
+    let compositor = FfmpegCompositor::new(tools.clone());
+    let assert_clean_frame = |img: &image::RgbImage, label: &str| {
+        // Center must be cropped red video.
+        let center = img.get_pixel(160, 90);
+        assert!(
+            center[0] > 180 && center[1] < 50,
+            "{label}: center should be red, got {center:?}"
+        );
+        // Regions where old letterbox bars lived must show the green background, NOT black.
+        for (x, y) in [(160, 26), (160, 152)] {
+            let px = img.get_pixel(x, y);
+            assert!(
+                px[1] > 180 && px[0] < 50,
+                "{label}: ({x},{y}) should be green background (no black bar), got {px:?}"
+            );
+        }
+        // Tight rounded outer corners of visible cropped frame (32..288, 45..135) must be green.
+        for (x, y) in [(33, 46), (286, 46), (33, 133), (286, 133)] {
+            let px = img.get_pixel(x, y);
+            assert!(
+                px[1] > 180 && px[0] < 50,
+                "{label}: rounded corner ({x},{y}) should show green background, got {px:?}"
+            );
+        }
+    };
+
+    let preview_bytes = compositor
+        .render_composition_preview(&frame, &doc, &HashMap::new())
+        .await
+        .unwrap();
+    let preview_img = image::load_from_memory(&preview_bytes).unwrap().to_rgb8();
+    assert_clean_frame(&preview_img, "preview");
+
+    let output = dir.path().join("out_crop.mp4");
+    let plan = EditPlan::build(0, 0, 1_000_000, 2_000_000, None).unwrap();
+    compositor
+        .render_single_pass(
+            RenderRequest {
+                input_video: source.clone(),
+                output_video: output.clone(),
+                template: None,
+                composition: Some(doc.clone()),
+                asset_paths: HashMap::new(),
+                kept_segments: None,
+                edit_plan: Some(plan),
+            },
+            Arc::new(AtomicBool::new(false)),
+            Box::new(|_, _| {}),
+        )
+        .await
+        .unwrap();
+    let decoded = std::process::Command::new(ff)
+        .args(["-v", "error", "-i"])
+        .arg(output)
+        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success());
+    let export_img = image::load_from_memory(&decoded.stdout).unwrap().to_rgb8();
+    assert_clean_frame(&export_img, "export");
+
+    // Also verify `height: None` + `"cover"` + `"fill"` compile and render cleanly.
+    for (fit, h) in [("contain", None), ("cover", Some(0.8)), ("fill", Some(0.8))] {
+        let mut variant = doc.clone();
+        if let LayerSpec::SourceVideo(layer) = &mut variant.layers[0] {
+            layer.transform.fit = fit.into();
+            layer.transform.height = h;
+        }
+        let bytes = compositor
+            .render_composition_preview(&frame, &variant, &HashMap::new())
+            .await
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        let center = img.get_pixel(160, 90);
+        assert!(
+            center[0] > 180 && center[1] < 50,
+            "variant fit={fit} height={h:?}: center should be red, got {center:?}"
+        );
+    }
 }
 
 #[tokio::test]
