@@ -211,6 +211,79 @@ export function computeAspectCrop(srcAspect: number, targetAspect: number): Crop
   return clampCrop({ left: 0, top: side, right: 0, bottom: side });
 }
 
+/**
+ * Convert a point in viewport/stage coordinates into a rotated rect's local unrotated space
+ * (`0..rect.width`, `0..rect.height`). Returns `null` if the point lies outside the rect.
+ */
+export function pointInRotatedRect(
+  px: number,
+  py: number,
+  rect: PixelRect,
+  rotationDeg = 0,
+): { x: number; y: number } | null {
+  const cx = rect.left + rect.width * 0.5;
+  const cy = rect.top + rect.height * 0.5;
+  const dx = px - cx;
+  const dy = py - cy;
+  const rad = (-rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const lx = dx * cos - dy * sin + rect.width * 0.5;
+  const ly = dx * sin + dy * cos + rect.height * 0.5;
+  if (lx < 0 || ly < 0 || lx > rect.width || ly > rect.height) {
+    return null;
+  }
+  return { x: lx, y: ly };
+}
+
+/**
+ * Compute the rendered image sub-rect for CSS `object-contain` inside `(boxW, boxH)`.
+ */
+export function getContainedImageRect(
+  boxW: number,
+  boxH: number,
+  naturalAspect: number,
+): PixelRect {
+  const safeW = Math.max(1, boxW);
+  const safeH = Math.max(1, boxH);
+  const ar = clamp(naturalAspect, 0.05, 20);
+  const boxAspect = safeW / safeH;
+  if (ar > boxAspect) {
+    const h = safeW / ar;
+    return { left: 0, top: (safeH - h) * 0.5, width: safeW, height: h };
+  }
+  const w = safeH * ar;
+  return { left: (safeW - w) * 0.5, top: 0, width: w, height: safeH };
+}
+
+/**
+ * Map a point in a layer's unrotated local rect space to normalized `[0..1]` image UV coords,
+ * accounting for `object-contain` letterboxing and horizontal/vertical flip.
+ * Returns `null` if the point lands in empty padding outside the rendered image.
+ */
+export function mapLocalPointToImageUv(
+  localX: number,
+  localY: number,
+  boxW: number,
+  boxH: number,
+  naturalAspect: number,
+  flipH: boolean,
+  flipV: boolean,
+): { u: number; v: number } | null {
+  const drawn = getContainedImageRect(boxW, boxH, naturalAspect);
+  const rx = localX - drawn.left;
+  const ry = localY - drawn.top;
+  if (rx < 0 || ry < 0 || rx > drawn.width || ry > drawn.height) {
+    return null;
+  }
+  const rawU = clamp(rx / Math.max(1, drawn.width), 0, 1);
+  const rawV = clamp(ry / Math.max(1, drawn.height), 0, 1);
+  return {
+    u: flipH ? 1 - rawU : rawU,
+    v: flipV ? 1 - rawV : rawV,
+  };
+}
+
 /** Snap normalized anchor position to center / safe-area guides within threshold. */
 export function snapToGuides(x: number, y: number, threshold = 0.015): SnapResult {
   let outX = x;

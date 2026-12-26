@@ -4,10 +4,13 @@ import {
   clampCrop,
   computeAspectCrop,
   computeSourceVideoLayout,
+  getContainedImageRect,
   getCroppedAspect,
   layerRectInCanvas,
+  mapLocalPointToImageUv,
   opacityToPct,
   pctToOpacity,
+  pointInRotatedRect,
   snapToGuides,
   viewportDeltaToNormalized,
 } from "../geometry";
@@ -113,6 +116,28 @@ describe("editor geometry", () => {
     expect(wide.left).toBe(0);
     expect(wide.right).toBe(0);
     expect(wide.top + wide.bottom).toBeLessThanOrEqual(0.9501);
+  });
+
+  test("pointInRotatedRect handles unrotated and rotated hit testing accurately", () => {
+    const rect = { left: 100, top: 100, width: 200, height: 100 };
+    expect(pointInRotatedRect(150, 150, rect, 0)).toEqual({ x: 50, y: 50 });
+    expect(pointInRotatedRect(90, 150, rect, 0)).toBeNull();
+    // Center stays hit under 90deg rotation; point at (200, 70) enters rotated tall bounds.
+    const hitRot = pointInRotatedRect(200, 70, rect, 90);
+    expect(hitRot).not.toBeNull();
+    expect(pointInRotatedRect(120, 150, rect, 90)).toBeNull();
+  });
+
+  test("mapLocalPointToImageUv respects object-contain padding and flips", () => {
+    // 16:9 image inside a 100x100 square box occupies height ~56.25 centered at y ~21.875
+    const drawn = getContainedImageRect(100, 100, 16 / 9);
+    expect(drawn.top).toBeCloseTo((100 - 100 / (16 / 9)) / 2, 2);
+    expect(mapLocalPointToImageUv(50, 5, 100, 100, 16 / 9, false, false)).toBeNull();
+    const uv = mapLocalPointToImageUv(25, 50, 100, 100, 16 / 9, false, false);
+    expect(uv?.u).toBeCloseTo(0.25, 2);
+    expect(uv?.v).toBeCloseTo(0.5, 2);
+    const uvFlip = mapLocalPointToImageUv(25, 50, 100, 100, 16 / 9, true, false);
+    expect(uvFlip?.u).toBeCloseTo(0.75, 2);
   });
 });
 

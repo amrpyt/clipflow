@@ -19,6 +19,8 @@ import {
   clampCrop,
   computeSourceVideoLayout,
   getCroppedAspect,
+  mapLocalPointToImageUv,
+  pointInRotatedRect,
   snapToGuides,
   viewportDeltaToNormalized,
 } from "./geometry";
@@ -88,6 +90,9 @@ export const EditorCanvas: React.FC<Props> = ({
   const [activeGuides, setActiveGuides] = useState<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [frameAspect, setFrameAspect] = useState(16 / 9);
   const [assetAspects, setAssetAspects] = useState<Record<string, number>>({});
+  const alphaCacheRef = useRef<
+    Record<string, { w: number; h: number; data: Uint8ClampedArray }>
+  >({});
 
   const dragRef = useRef<{
     mode: DragMode;
@@ -148,6 +153,149 @@ export const EditorCanvas: React.FC<Props> = ({
       const ar = img.naturalWidth / img.naturalHeight;
       setFrameAspect(ar);
       onFrameAspectChange?.(ar);
+    }
+  }
+
+  /** Cache a compact alpha map for PNG overlays so transparent center holes click straight through. */
+  function sampleImageAlpha(assetId: string, img: HTMLImageElement) {
+    if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+    if (alphaCacheRef.current[assetId]) return;
+    try {
+      const maxDim = 256;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      alphaCacheRef.current[assetId] = { w, h, data };
+    } catch {
+      // Fall back to bounding-box hit-testing if canvas sampling is unavailable.
+    }
+  }
+
+  function isImageOpaqueAt(assetId: string, u: number, v: number): boolean {
+    const entry = alphaCacheRef.current[assetId];
+    if (!entry) return true;
+    const cx = Math.min(entry.w - 1, Math.max(0, Math.round(u * (entry.w - 1))));
+    const cy = Math.min(entry.h - 1, Math.max(0, Math.round(v * (entry.h - 1))));
+    // Small +-1px radius makes thin ornate PNG borders easy to grab while keeping hollow centers click-through.
+    for (let dy = -1; dy <= 1; dy++) {
+      const y = cy + dy;
+      if (y < 0 || y >= entry.h) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = cx + dx;
+        if (x < 0 || x >= entry.w) continue;
+        if (entry.data[(y * entry.w + x) * 4 + 3] > 20) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function computeLayerRenderInfo(layer: LayerSpec) {
+    const isSource = layer.kind === "sourceVideo";
+    const fallbackAspect =
+      layer.kind === "image"
+        ? assetAspects[layer.assetId] ?? 1
+        : getCroppedAspect(layer.crop, frameAspect);
+    const rect = canvasToViewport(
+      layer.transform,
+      doc.canvas.width,
+      doc.canvas.height,
+      stageSize.width,
+      stageSize.height,
+      fallbackAspect,
+    );
+    const sourceLayout = isSource
+      ? computeSourceVideoLayout(
+          layer.crop,
+          layer.transform.fit,
+          frameAspect,
+          rect.width,
+          rect.height,
+        )
+      : null;
+    const drawRect = sourceLayout
+      ? {
+          left: rect.left + sourceLayout.visibleRect.left,
+          top: rect.top + sourceLayout.visibleRect.top,
+          width: sourceLayout.visibleRect.width,
+          height: sourceLayout.visibleRect.height,
+        }
+      : rect;
+    return { isSource, rect, sourceLayout, drawRect };
+  }
+
+  /**
+   * Hit-test visible, unlocked layers top-to-bottom. Transparent PNG pixels pass clicks straight
+   * through to underlying layers (e.g. a full-canvas frame overlay never blocks the video below).
+   */
+  function hitTestStage(clientX: number, clientY: number) {
+    const el = stageRef.current;
+    if (!el) return null;
+    const bounds = el.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return null;
+    const stageX = ((clientX - bounds.left) / bounds.width) * stageSize.width;
+    const stageY = ((clientY - bounds.top) / bounds.height) * stageSize.height;
+
+    for (let i = doc.layers.length - 1; i >= 0; i--) {
+      const layer = doc.layers[i];
+      if (!layer.visible || layer.locked) continue;
+      const info = computeLayerRenderInfo(layer);
+      const local = pointInRotatedRect(stageX, stageY, info.drawRect, layer.transform.rotationDeg);
+      if (!local) continue;
+      if (layer.kind === "image") {
+        const uv = mapLocalPointToImageUv(
+          local.x,
+          local.y,
+          info.drawRect.width,
+          info.drawRect.height,
+          assetAspects[layer.assetId] ?? 1,
+          layer.transform.flipH,
+          layer.transform.flipV,
+        );
+        if (!uv) continue;
+        if (!isImageOpaqueAt(layer.assetId, uv.u, uv.v)) continue;
+      }
+      return { layer, drawRect: info.drawRect };
+    }
+    return null;
+  }
+
+  function handleStagePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    const hit = hitTestStage(e.clientX, e.clientY);
+    if (!hit) {
+      onSelectLayer(null);
+      return;
+    }
+    handlePointerDown(e, hit.layer, "move", hit.drawRect.width, hit.drawRect.height);
+  }
+
+  function handleStagePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (dragRef.current) {
+      handlePointerMove(e);
+      return;
+    }
+    const el = stageRef.current;
+    if (!el) return;
+    const hit = hitTestStage(e.clientX, e.clientY);
+    el.style.cursor = hit ? "move" : "default";
+  }
+
+  function handleStageDoubleClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (!onChangeCropMode) return;
+    const hit = hitTestStage(e.clientX, e.clientY);
+    if (hit && hit.layer.kind === "sourceVideo" && !hit.layer.locked) {
+      e.stopPropagation();
+      onSelectLayer(hit.layer.id);
+      onChangeCropMode(true);
     }
   }
 
@@ -577,6 +725,12 @@ export const EditorCanvas: React.FC<Props> = ({
           <div
             ref={stageRef}
             data-testid="editor-canvas-stage"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onDoubleClick={handleStageDoubleClick}
             style={{
               aspectRatio,
               width: doc.canvas.height > doc.canvas.width ? "auto" : "100%",
@@ -587,7 +741,7 @@ export const EditorCanvas: React.FC<Props> = ({
               transformOrigin: "center",
               backgroundColor: bg.kind === "solid" ? bg.color : "#101018",
             }}
-            className="relative overflow-hidden rounded-lg shadow-lg ring-1 ring-border-button-default select-none"
+            className="relative overflow-hidden rounded-lg shadow-lg ring-1 ring-border-button-default select-none touch-none"
           >
             {/* Background image, looping video, or blurred source */}
             {bg.kind === "image" && (
@@ -641,70 +795,30 @@ export const EditorCanvas: React.FC<Props> = ({
               />
             ))}
 
-            {/* Layers in exact z-order */}
+            {/* Paint layers in exact z-order; centralized stage hit-testing skips transparent PNG pixels. */}
             {doc.layers.map((layer, idx) => {
               if (!layer.visible) return null;
-              const isSelected = layer.id === selectedLayerId;
-              const isSource = layer.kind === "sourceVideo";
-              const fallbackAspect =
-                layer.kind === "image"
-                  ? assetAspects[layer.assetId] ?? 1
-                  : getCroppedAspect(layer.crop, frameAspect);
-              const rect = canvasToViewport(
-                layer.transform,
-                doc.canvas.width,
-                doc.canvas.height,
-                stageSize.width,
-                stageSize.height,
-                fallbackAspect,
-              );
-
-              const sourceLayout = isSource
-                ? computeSourceVideoLayout(
-                    layer.crop,
-                    layer.transform.fit,
-                    frameAspect,
-                    rect.width,
-                    rect.height,
-                  )
-                : null;
-
-              const drawRect = sourceLayout
-                ? {
-                    left: rect.left + sourceLayout.visibleRect.left,
-                    top: rect.top + sourceLayout.visibleRect.top,
-                    width: sourceLayout.visibleRect.width,
-                    height: sourceLayout.visibleRect.height,
-                  }
-                : rect;
-
+              const { isSource, sourceLayout, drawRect } = computeLayerRenderInfo(layer);
               const rot = layer.transform.rotationDeg;
               const sx = layer.transform.flipH ? -1 : 1;
               const sy = layer.transform.flipV ? -1 : 1;
-              const radiusPx = isSource
-                ? Math.min(drawRect.width * 0.5, drawRect.height * 0.5, layer.cornerRadius * stageMinDim)
-                : 0;
-              const croppedPct = isSource
-                ? layer.crop.left + layer.crop.right + layer.crop.top + layer.crop.bottom > 0.005
-                : false;
+              const radiusPx =
+                layer.kind === "sourceVideo"
+                  ? Math.min(
+                      drawRect.width * 0.5,
+                      drawRect.height * 0.5,
+                      layer.cornerRadius * stageMinDim,
+                    )
+                  : 0;
+              const croppedPct =
+                layer.kind === "sourceVideo"
+                  ? layer.crop.left + layer.crop.right + layer.crop.top + layer.crop.bottom > 0.005
+                  : false;
 
               return (
                 <div
                   key={layer.id}
                   data-testid={`canvas-layer-${layer.id}`}
-                  onPointerDown={(e) =>
-                    handlePointerDown(e, layer, "move", drawRect.width, drawRect.height)
-                  }
-                  onPointerMove={handlePointerMove}
-                  onPointerUp={handlePointerUp}
-                  onPointerCancel={handlePointerUp}
-                  onDoubleClick={(e) => {
-                    if (isSource && !layer.locked && onChangeCropMode) {
-                      e.stopPropagation();
-                      onSelectLayer(layer.id);
-                      onChangeCropMode(true);
-                    }
-                  }}
                   style={{
                     left: `${drawRect.left}px`,
                     top: `${drawRect.top}px`,
@@ -714,11 +828,7 @@ export const EditorCanvas: React.FC<Props> = ({
                     transform: `rotate(${rot}deg)`,
                     borderRadius: isSource ? `${radiusPx}px` : undefined,
                   }}
-                  className={cx(
-                    "absolute touch-none",
-                    layer.locked ? "cursor-not-allowed" : "cursor-move",
-                    isSelected && "ring-2 ring-accent-500",
-                  )}
+                  className="pointer-events-none absolute"
                 >
                   {/* Visual content clipped tightly to the visible frame (zero black letterbox bars). */}
                   <div
@@ -775,6 +885,11 @@ export const EditorCanvas: React.FC<Props> = ({
                           src={api.assetFileUrl(layer.assetId)}
                           alt="شعار"
                           draggable={false}
+                          ref={(img) => {
+                            if (img && img.complete && img.naturalWidth > 0) {
+                              sampleImageAlpha(layer.assetId, img);
+                            }
+                          }}
                           onLoad={(e) => {
                             const img = e.currentTarget;
                             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -782,6 +897,7 @@ export const EditorCanvas: React.FC<Props> = ({
                               setAssetAspects((prev) =>
                                 prev[layer.assetId] === ar ? prev : { ...prev, [layer.assetId]: ar },
                               );
+                              sampleImageAlpha(layer.assetId, img);
                             }
                           }}
                           className="pointer-events-none h-full w-full object-contain"
@@ -789,21 +905,57 @@ export const EditorCanvas: React.FC<Props> = ({
                       )
                     )}
                   </div>
+                </div>
+              );
+            })}
 
-                  {/* 4 corner resize handles wrapping the exact visible frame */}
-                  {isSelected && !layer.locked &&
+            {/* Selection ring & corner resize handles rendered ABOVE all layers so overlay PNGs never block them. */}
+            {selectedLayer && selectedLayer.visible && (() => {
+              const { isSource, drawRect } = computeLayerRenderInfo(selectedLayer);
+              const radiusPx =
+                selectedLayer.kind === "sourceVideo"
+                  ? Math.min(
+                      drawRect.width * 0.5,
+                      drawRect.height * 0.5,
+                      selectedLayer.cornerRadius * stageMinDim,
+                    )
+                  : 0;
+              return (
+                <div
+                  style={{
+                    left: `${drawRect.left}px`,
+                    top: `${drawRect.top}px`,
+                    width: `${drawRect.width}px`,
+                    height: `${drawRect.height}px`,
+                    transform: `rotate(${selectedLayer.transform.rotationDeg}deg)`,
+                    borderRadius: isSource ? `${radiusPx}px` : undefined,
+                  }}
+                  className="pointer-events-none absolute z-50 ring-2 ring-accent-500"
+                >
+                  {!selectedLayer.locked &&
                     RESIZE_CORNERS.map((c) => (
                       <div
                         key={c.id}
-                        data-testid={c.id === "se" ? `resize-handle-${layer.id}` : `resize-handle-${c.id}-${layer.id}`}
+                        data-testid={
+                          c.id === "se"
+                            ? `resize-handle-${selectedLayer.id}`
+                            : `resize-handle-${c.id}-${selectedLayer.id}`
+                        }
                         onPointerDown={(e) =>
-                          handlePointerDown(e, layer, "resize", drawRect.width, drawRect.height, c.id)
+                          handlePointerDown(
+                            e,
+                            selectedLayer,
+                            "resize",
+                            drawRect.width,
+                            drawRect.height,
+                            c.id,
+                          )
                         }
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}
                         onPointerCancel={handlePointerUp}
                         className={cx(
-                          "absolute size-3.5 rounded-full border-2 border-white bg-accent-600 shadow transition-transform hover:scale-125",
+                          "pointer-events-auto absolute size-3.5 rounded-full border-2 border-white bg-accent-600 shadow transition-transform hover:scale-125",
                           c.pos,
                           c.cursor,
                         )}
@@ -811,7 +963,7 @@ export const EditorCanvas: React.FC<Props> = ({
                     ))}
                 </div>
               );
-            })}
+            })()}
 
             {/* Style-only caption preview; timed cues are burned into exports by the renderer. */}
             {doc.captions?.enabled && (
