@@ -60,9 +60,6 @@ pub struct BulkJob {
     /// Requested steps that failed while the video was still produced. Blocks auto-publish.
     #[serde(default)]
     pub warnings: Vec<String>,
-    /// Keep the clip as it is: source size, no template, no hook.
-    #[serde(default)]
-    pub download_only: bool,
     pub created_at: String,
 }
 

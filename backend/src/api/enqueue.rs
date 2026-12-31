@@ -31,8 +31,6 @@ pub(crate) struct BulkClipItem {
     #[serde(default)]
     force_neutral: bool,
     #[serde(default)]
-    download_only: bool,
-    #[serde(default)]
     target_account_id: Option<String>,
     #[serde(default)]
     hook_intro: Option<HookIntroConfig>,
@@ -228,14 +226,13 @@ pub(super) async fn enqueue_bulk(
         // Explicit item > batch > stable account.channel_id > legacy title > neutral.
         let explicit = item.template_id.as_deref().filter(|s| !s.trim().is_empty());
         let batch = body.template_id.as_deref().filter(|s| !s.trim().is_empty());
-        let neutral = item.force_neutral || item.download_only;
-        let mut resolved_tid = if neutral {
+        let mut resolved_tid = if item.force_neutral {
             None
         } else {
             explicit.or(batch).map(str::to_owned)
         };
         if resolved_tid.is_none()
-            && !neutral
+            && !item.force_neutral
             && let Some(acc) = &account
         {
             resolved_tid = select_channel_binding(acc, &bindings, |id| {
@@ -261,7 +258,7 @@ pub(super) async fn enqueue_bulk(
             local_source_path: item.local_source_path.filter(|s| !s.trim().is_empty()),
             silence_override: body.silence_override.clone(),
             target_account_id: item.target_account_id.filter(|s| !s.trim().is_empty()),
-            hook_intro: item.hook_intro.filter(|_| !item.download_only),
+            hook_intro: item.hook_intro,
             auto_publish: item.auto_publish,
             stage: JobStage::Queued,
             progress: 0.0,
@@ -272,7 +269,6 @@ pub(super) async fn enqueue_bulk(
             youtube_url: None,
             error: None,
             warnings: Vec::new(),
-            download_only: item.download_only,
             created_at: crate::domain::time::utc_now_rfc3339(),
         };
         created.push(job);

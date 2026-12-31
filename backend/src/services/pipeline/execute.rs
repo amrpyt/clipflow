@@ -51,15 +51,16 @@ impl PipelineService {
             job = self.record_download(job_id, &raw_path)?;
         }
 
-        let composition = if job.download_only {
-            Some(source_sized_layout(&raw_path)?)
-        } else if let Some(snap) = job.composition_snapshot.clone() {
+        let template = if let Some(snap) = job.composition_snapshot.clone() {
             Some(snap)
         } else if let Some(tid) = &job.template_id {
             self.store.get_latest_composition(tid)?
         } else {
             None
         };
+        // Without a template the clip keeps its own size. A file whose size cannot be
+        // read falls back to the compositor's neutral layout.
+        let composition = template.or_else(|| source_sized_layout(&raw_path).ok());
 
         // Independent silence policy: per-job override > template silence > default.
         let silence_cfg = job
@@ -188,9 +189,9 @@ mod tests {
     use crate::domain::job::BulkJob;
     use crate::ports::repository::StorePort;
 
-    /// Download-only keeps the source size; the neutral layout would scale it to 1920x1080.
+    /// The neutral layout would scale this to 1920x1080.
     #[tokio::test]
-    async fn download_only_keeps_the_source_size() {
+    async fn a_job_without_a_template_keeps_the_source_size() {
         let dir = tempfile::tempdir().unwrap();
         let ffmpeg = find_tool("ffmpeg").expect("ffmpeg");
         let ffprobe = find_tool("ffprobe").expect("ffprobe");
@@ -223,8 +224,8 @@ mod tests {
             Arc::new(crate::adapters::youtube_api::YoutubeApiAdapter::new()),
         );
         let job: BulkJob = serde_json::from_value(serde_json::json!({
-            "id": "download-only", "url": "", "title": "wide", "startSec": 0, "endSec": 0,
-            "quality": QualityPreset::Mp4720, "templateId": null, "downloadOnly": true,
+            "id": "no-template", "url": "", "title": "wide", "startSec": 0, "endSec": 0,
+            "quality": QualityPreset::Mp4720, "templateId": null,
             "localSourcePath": source, "silenceOverride": null,
             "stage": "queued", "progress": 0, "statusMessage": "", "rawFilePath": null,
             "outputFilePath": null, "youtubeVideoId": null, "youtubeUrl": null,
@@ -240,7 +241,7 @@ mod tests {
 
         let done = tokio::time::timeout(std::time::Duration::from_secs(120), async {
             loop {
-                let job = store.get_job("download-only").unwrap().unwrap();
+                let job = store.get_job("no-template").unwrap().unwrap();
                 if matches!(job.stage, JobStage::Failed | JobStage::Ready) {
                     break job;
                 }

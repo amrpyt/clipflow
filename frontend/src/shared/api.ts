@@ -278,7 +278,6 @@ export const api = {
       localSourcePath?: string | null;
       templateId?: string | null;
       forceNeutral?: boolean;
-      downloadOnly?: boolean;
       targetAccountId?: string | null;
       hookIntro?: HookIntroConfig | null;
       autoPublish?: PublishRequest | null;

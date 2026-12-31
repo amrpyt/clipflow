@@ -72,7 +72,6 @@ export interface AppliedProfileDraft {
   targetAccountId: string;
   templateId: string;
   templateSource: "manual";
-  downloadOnly: false;
   hookIntro: HookIntroConfig;
   autoPublish: AutoPublishDraft;
 }
@@ -95,7 +94,6 @@ export function applyProfileToDraft(
     targetAccountId,
     templateId: profile.templateId ?? "",
     templateSource: "manual",
-    downloadOnly: false,
     hookIntro: {
       ...profile.hookIntro,
       moments: [],

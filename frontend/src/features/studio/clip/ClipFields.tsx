@@ -91,17 +91,12 @@ export function ClipFields({ row, idx, studio }: ClipPartProps) {
         <FormSelect
           label="قالب هذا الفيديو"
           data-testid={`row-template-${idx}`}
-          value={row.downloadOnly ? "download" : row.templateId}
+          value={row.templateId}
           onChange={(val) =>
-            updateRow(row.id, {
-              templateId: val === "download" ? "" : val,
-              templateSource: "manual",
-              downloadOnly: val === "download",
-            })
+            updateRow(row.id, { templateId: val, templateSource: "manual" })
           }
           options={[
-            { value: "", label: "بدون قالب (قص فقط)" },
-            { value: "download", label: "تحميل الجزء بس (بمقاسه الأصلي)" },
+            { value: "", label: "زي ما هو (من غير قالب)" },
             ...compositions.map((c) => ({ value: c.templateId, label: c.name })),
           ]}
         />

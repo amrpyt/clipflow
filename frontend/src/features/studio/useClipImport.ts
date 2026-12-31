@@ -117,7 +117,6 @@ export function useClipImport({
         localPeaks: base.localPeaks,
         localPreviewId: base.localPreviewId,
         templateSource: base.templateSource,
-        downloadOnly: base.downloadOnly,
         mode: "range",
         fromText: item.fromText,
         toText: item.toText,

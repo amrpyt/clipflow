@@ -1348,7 +1348,6 @@ fn forced_process_kill_during_fake_upload_recovers_without_duplicate_publish() {
             youtube_url: None,
             error: None,
             warnings: Vec::new(),
-            download_only: false,
             created_at: crate::domain::time::utc_now_rfc3339(),
         };
         store.upsert_job(&job).unwrap();
