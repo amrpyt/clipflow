@@ -13,12 +13,19 @@
 | `backend/src/adapters/` | التنفيذ: FFmpeg، yt-dlp، SQLite، يوتيوب، التحديث |
 | `backend/src/services/` | الـ pipeline (`worker_pool.rs`) وخطوة الهوك (`hook_step.rs`) |
 | `backend/src/api/` | الـ endpoints |
-| `frontend/src/pages/` | الشاشات |
-| `frontend/src/editor/` | محرر القوالب |
-| `frontend/src/components/` | مكونات مشتركة ومكونات خاصة بشاشة (مخلوطين) |
+| `frontend/src/app/` | الهيكل العام: الهيدر، لوحة الأوامر، التحديث، تجهيز المحرك |
+| `frontend/src/features/studio/` | كروت المقاطع (`clip/`)، المسودة، الاستيراد، إرسال المهام |
+| `frontend/src/features/queue/` | قائمة الإنتاج وحالة المهام (`useJobs.ts`) |
+| `frontend/src/features/editor/` | محرر القوالب |
+| `frontend/src/features/profiles/`، `settings/` | البروفايلات والإعدادات |
+| `frontend/src/shared/` | `ui/` مكونات عامة، `lib/` دوال مشتركة، `api.ts`، `types.ts` |
 
-المشكلة: ملفات ضخمة (`DiscoverPage.tsx`، `QueuePage.tsx`، `App.tsx`، `worker_pool.rs`، `yt_dlp.rs`)،
-فأي ميزة جديدة بتتحشر جوه ملف بيعمل حاجات تانية.
+**اتعمل:** الواجهة اترتبت حسب الميزة، و`App.tsx` و`DiscoverPage.tsx` اتقسموا من غير تغيير سلوك.
+
+**لسه:** ملفات كبيرة (`QueuePage.tsx`، ملفات المحرر، `HookIntroPanel.tsx`)، وترتيب الـ backend
+(`worker_pool.rs`، `yt_dlp.rs`)، واختبار قواعد الاستيراد.
+
+خطة الميزات الجاية في [ROADMAP.md](ROADMAP.md).
 
 ## الهدف
 

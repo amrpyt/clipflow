@@ -1,26 +1,25 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { api } from "../api";
-import { localizeError } from "../utils/errorLocalization";
-import { createDefaultComposition, createInitialEditorState, editorReducer, getLastEditorSelection, loadEditorDraft, persistSavedEditorDraft, rememberEditorSelection, selectInitialEditorDocument } from "../editor/editorState";
-import { validateImportedComposition } from "../editor/validateComposition";
+import { api } from "@/shared/api";
+import { localizeError } from "@/shared/lib/errorLocalization";
+import { createDefaultComposition, createInitialEditorState, editorReducer, getLastEditorSelection, loadEditorDraft, persistSavedEditorDraft, rememberEditorSelection, selectInitialEditorDocument } from "@/features/editor/editorState";
+import { validateImportedComposition } from "@/features/editor/validateComposition";
 import {
   isCurrentAnalysis,
-  parsePublishTags,
   parseSmartClipLines,
   parseTimeInput,
   resolveBoundTemplateId,
   validateClipRange,
-  validateScheduleInput,
-} from "../pages/discoverModel";
-import { singleFlight } from "../utils/singleFlight";
-import { detectSilencePresetId, SILENCE_PRESET_CONFIGS } from "../editor/silencePresets";
-import { createDefaultHookIntro } from "../components/HookIntroPanel";
+} from "@/features/studio/discoverModel";
+import { parsePublishTags, validateScheduleInput } from "@/shared/lib/publishInput";
+import { singleFlight } from "@/shared/lib/singleFlight";
+import { detectSilencePresetId, SILENCE_PRESET_CONFIGS } from "@/shared/lib/silencePresets";
+import { createDefaultHookIntro } from "@/features/studio/HookIntroPanel";
 import {
   advanceChannelScheduledMs,
   applyProfileToDraft,
   computeDailySlotForChannel,
-} from "../pages/profileModel";
-import { fmtClipTime, type AutomationProfile } from "../types";
+} from "@/features/studio/profileModel";
+import { fmtClipTime, type AutomationProfile } from "@/shared/types";
 
 function withMockLocalStorage(fn: () => void) {
   const original = globalThis.localStorage;
