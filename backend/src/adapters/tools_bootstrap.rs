@@ -202,27 +202,7 @@ async fn run_bootstrap(
 
     if need_ytdlp {
         set_progress(&state, 0.08, "تحميل محرك يوتيوب (yt-dlp)... 1/3");
-        let asset = resolve_github_asset_with_retry(
-            &client,
-            "yt-dlp",
-            "yt-dlp",
-            ReleaseSelector::Latest,
-            "yt-dlp.exe",
-            "yt-dlp",
-        )
-        .await?;
-        download_file_atomic(
-            &client,
-            &asset.url,
-            &tools_dir.join("yt-dlp.exe"),
-            b"MZ",
-            &asset.sha256,
-            &state,
-            0.08,
-            0.25,
-            "تحميل محرك يوتيوب (yt-dlp)...",
-        )
-        .await?;
+        install_latest_ytdlp(&client, &tools_dir, &state, 0.08, 0.25).await?;
     }
 
     if need_ff {
@@ -331,8 +311,8 @@ async fn run_bootstrap(
     Ok(())
 }
 
-/// Download and verify the latest `yt-dlp.exe` from GitHub Releases into `%LOCALAPPDATA%\ClipFlow\tools\yt-dlp.exe`
-/// so users can recover immediately whenever YouTube changes its player API.
+/// Download the newest `yt-dlp` into `%LOCALAPPDATA%\ClipFlow\tools\` so users can
+/// recover immediately whenever YouTube changes its player API.
 pub async fn update_ytdlp_now() -> Result<PathBuf, String> {
     let tools_dir = managed_tools_dir();
     std::fs::create_dir_all(&tools_dir).map_err(|e| format!("failed to create tools dir: {e}"))?;
@@ -341,17 +321,7 @@ pub async fn update_ytdlp_now() -> Result<PathBuf, String> {
         .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
-    let asset = resolve_github_asset_with_retry(
-        &client,
-        "yt-dlp",
-        "yt-dlp",
-        ReleaseSelector::Latest,
-        "yt-dlp.exe",
-        "yt-dlp",
-    )
-    .await?;
-    let dest = tools_dir.join("yt-dlp.exe");
-    let dummy_state = Arc::new(Mutex::new(BootstrapState {
+    let state = Arc::new(Mutex::new(BootstrapState {
         ready: false,
         downloading: true,
         progress: 0.0,
@@ -359,19 +329,98 @@ pub async fn update_ytdlp_now() -> Result<PathBuf, String> {
         missing: vec![],
         error: None,
     }));
-    download_file_atomic(
-        &client,
-        &asset.url,
-        &dest,
-        b"MZ",
-        &asset.sha256,
-        &dummy_state,
-        0.0,
-        1.0,
-        "تحديث محرك يوتيوب (yt-dlp)...",
+    install_latest_ytdlp(&client, &tools_dir, &state, 0.0, 1.0).await
+}
+
+/// Earlier versions installed the single-file `yt-dlp`, which unpacks itself on every run.
+/// Swap it for the folder build; the old one keeps working until that succeeds.
+pub async fn upgrade_single_file_ytdlp() {
+    let tools_dir = managed_tools_dir();
+    if tools_dir.join("yt-dlp.exe").is_file()
+        && !tools_dir.join("_internal").is_dir()
+        && let Err(e) = update_ytdlp_now().await
+    {
+        tracing::warn!("could not switch to the faster yt-dlp build: {e}");
+    }
+}
+
+/// Download, verify and install the folder build of `yt-dlp` (about 3 s faster per call
+/// than the single file).
+async fn install_latest_ytdlp(
+    client: &reqwest::Client,
+    tools_dir: &Path,
+    state: &Arc<Mutex<BootstrapState>>,
+    p_start: f32,
+    p_end: f32,
+) -> Result<PathBuf, String> {
+    // Setup, the background upgrade and the update button would share the same files.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+
+    let asset = resolve_github_asset_with_retry(
+        client,
+        "yt-dlp",
+        "yt-dlp",
+        ReleaseSelector::Latest,
+        "yt-dlp_win.zip",
+        "yt-dlp",
     )
     .await?;
-    Ok(dest)
+    let zip = tools_dir.join("yt-dlp_win.zip");
+    download_file_atomic(
+        client,
+        &asset.url,
+        &zip,
+        b"PK",
+        &asset.sha256,
+        state,
+        p_start,
+        p_end,
+        "تحميل محرك يوتيوب (yt-dlp)...",
+    )
+    .await?;
+    let (zip_clone, tools_clone) = (zip.clone(), tools_dir.to_path_buf());
+    let installed = tokio::task::spawn_blocking(move || {
+        let unpacked = tools_clone.join(format!("tmp-extract-{}", uuid::Uuid::new_v4()));
+        let result = unpack(&zip_clone, &unpacked)
+            .and_then(|()| install_ytdlp_folder(&unpacked, &tools_clone));
+        let _ = std::fs::remove_dir_all(&unpacked);
+        result
+    })
+    .await
+    .map_err(|e| format!("yt-dlp extract join error: {e}"))?;
+    let _ = std::fs::remove_file(&zip);
+    installed?;
+    Ok(tools_dir.join("yt-dlp.exe"))
+}
+
+/// Swap in `yt-dlp.exe` together with the `_internal` libraries beside it. Fails, leaving
+/// the old version in place, while a running `yt-dlp` still holds those libraries.
+fn install_ytdlp_folder(unpacked: &Path, tools_dir: &Path) -> Result<(), String> {
+    let new_libs = unpacked.join("_internal");
+    let new_exe = unpacked.join("yt-dlp.exe");
+    if !new_libs.is_dir() || !new_exe.is_file() {
+        return Err("yt-dlp archive is missing its program or libraries".into());
+    }
+    let libs = tools_dir.join("_internal");
+    let backup = tools_dir.join(format!("_internal.{}.backup", uuid::Uuid::new_v4()));
+    let had_libs = libs.is_dir();
+    if had_libs {
+        std::fs::rename(&libs, &backup)
+            .map_err(|e| format!("yt-dlp is busy, try the update again later: {e}"))?;
+    }
+    let result = std::fs::rename(&new_libs, &libs)
+        .map_err(|e| format!("failed to activate yt-dlp libraries: {e}"))
+        .and_then(|()| install_verified_files(&[(new_exe, tools_dir.join("yt-dlp.exe"))]));
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&libs);
+        if had_libs {
+            let _ = std::fs::rename(&backup, &libs);
+        }
+    } else if had_libs {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    result
 }
 
 /// Stage all verified executables before touching installed versions; roll back
@@ -605,24 +654,7 @@ fn extract_ffmpeg_binaries(
     extract_dir: &Path,
     tools_dir: &Path,
 ) -> Result<(), String> {
-    let tar_bin = if Path::new(r"C:\Windows\System32\tar.exe").is_file() {
-        PathBuf::from(r"C:\Windows\System32\tar.exe")
-    } else {
-        PathBuf::from("tar")
-    };
-    let out = bg_command(&tar_bin)
-        .args(["-xf"])
-        .arg(zip_path)
-        .args(["-C"])
-        .arg(extract_dir)
-        .bounded_output(120)
-        .map_err(|e| format!("tar extract failed: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "tar failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
+    unpack(zip_path, extract_dir)?;
 
     // Keep the two programs and the libraries beside them; drop ffplay and the docs.
     let files = walk_files(extract_dir);
@@ -648,41 +680,47 @@ fn extract_ffmpeg_binaries(
     install_verified_files(&install)
 }
 
-fn extract_single_binary(
-    zip_path: &Path,
-    tools_dir: &Path,
-    target_name: &str,
-) -> Result<(), String> {
+/// Extract a verified zip with the `tar` that ships with Windows.
+fn unpack(zip_path: &Path, into: &Path) -> Result<(), String> {
     let tar_bin = if Path::new(r"C:\Windows\System32\tar.exe").is_file() {
         PathBuf::from(r"C:\Windows\System32\tar.exe")
     } else {
         PathBuf::from("tar")
     };
-    let tmp_dir = tools_dir.join(format!("tmp-extract-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(into).map_err(|e| e.to_string())?;
     let out = bg_command(&tar_bin)
         .args(["-xf"])
         .arg(zip_path)
         .args(["-C"])
-        .arg(&tmp_dir)
+        .arg(into)
         .bounded_output(120)
         .map_err(|e| format!("tar extract failed: {e}"))?;
     if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(format!(
             "tar failed: {}",
             String::from_utf8_lossy(&out.stderr)
         ));
     }
-    let found = walk_files(&tmp_dir).into_iter().find(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
+    Ok(())
+}
+
+fn extract_single_binary(
+    zip_path: &Path,
+    tools_dir: &Path,
+    target_name: &str,
+) -> Result<(), String> {
+    let tmp_dir = tools_dir.join(format!("tmp-extract-{}", uuid::Uuid::new_v4()));
+    let res = unpack(zip_path, &tmp_dir).and_then(|()| {
+        let found = walk_files(&tmp_dir).into_iter().find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
+        });
+        match found {
+            Some(src) => install_verified_files(&[(src, tools_dir.join(target_name))]),
+            None => Err(format!("{target_name} missing after extract")),
+        }
     });
-    let res = match found {
-        Some(src) => install_verified_files(&[(src, tools_dir.join(target_name))]),
-        None => Err(format!("{target_name} missing after extract")),
-    };
     let _ = std::fs::remove_dir_all(&tmp_dir);
     res
 }
@@ -700,4 +738,41 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install_ytdlp_folder;
+
+    #[test]
+    fn folder_build_replaces_program_and_libraries_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, new) = (dir.path().join("tools"), dir.path().join("new"));
+        std::fs::create_dir_all(tools.join("_internal")).unwrap();
+        std::fs::create_dir_all(new.join("_internal")).unwrap();
+        std::fs::write(tools.join("yt-dlp.exe"), b"old").unwrap();
+        std::fs::write(tools.join("_internal/stale.pyd"), b"old").unwrap();
+        std::fs::write(new.join("yt-dlp.exe"), b"new").unwrap();
+        std::fs::write(new.join("_internal/fresh.pyd"), b"new").unwrap();
+
+        install_ytdlp_folder(&new, &tools).unwrap();
+
+        assert_eq!(std::fs::read(tools.join("yt-dlp.exe")).unwrap(), b"new");
+        assert!(tools.join("_internal/fresh.pyd").is_file());
+        assert!(!tools.join("_internal/stale.pyd").exists());
+        assert_eq!(std::fs::read_dir(&tools).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn incomplete_archive_keeps_the_installed_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, new) = (dir.path().join("tools"), dir.path().join("new"));
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(tools.join("yt-dlp.exe"), b"old").unwrap();
+        std::fs::write(new.join("yt-dlp.exe"), b"new").unwrap();
+
+        assert!(install_ytdlp_folder(&new, &tools).is_err());
+        assert_eq!(std::fs::read(tools.join("yt-dlp.exe")).unwrap(), b"old");
+    }
 }

@@ -123,6 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _guard = rt.enter();
         bootstrapper.ensure_started();
     }
+    rt.spawn(crate::adapters::tools_bootstrap::upgrade_single_file_ytdlp());
 
     let store = Arc::new(SqliteStore::open(&db_path)?);
     if let Err(error) = store.seed_starter_templates() {
