@@ -11,6 +11,7 @@ use crate::ports::media_source::{AcquisitionResult, SectionDownloadRequest};
 
 use super::PipelineService;
 use super::limits::check_cancel;
+use super::shared_source::{source_key, twins};
 
 impl PipelineService {
     pub(super) async fn acquire_source(
@@ -47,6 +48,20 @@ impl PipelineService {
                 fallback_reason: None,
             })
         } else {
+            // Another job with the same source may be downloading it right now.
+            let key = source_key(job).unwrap_or_default();
+            let gate = self.sources.gate(&key);
+            let _turn = gate.acquire(cancel).await?;
+            self.sources.prune(&self.store.list_jobs()?);
+            if let Some(shared) = self.sources.take(&key, job_id, download_dir) {
+                self.update_progress(
+                    job_id,
+                    JobStage::Downloading,
+                    0.40,
+                    "المقطع متحمل بالفعل — من غير تنزيل تاني".into(),
+                );
+                return Ok(shared);
+            }
             let _permit = self.dl_sem.acquire(cancel).await?;
             check_cancel(cancel)?;
             self.update_progress(
@@ -79,7 +94,11 @@ impl PipelineService {
                     )
                     .await;
                 match res {
-                    Ok(done) => break Ok(done),
+                    Ok(done) => {
+                        self.sources
+                            .offer(&key, &done, twins(job, &self.store.list_jobs()?));
+                        break Ok(done);
+                    }
                     Err(err)
                         if attempt < 2
                             && !cancel.load(Ordering::Relaxed)

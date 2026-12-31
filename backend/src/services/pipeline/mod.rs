@@ -30,6 +30,7 @@ mod queue;
 mod recovery;
 mod render;
 mod run;
+mod shared_source;
 mod silence;
 
 use activity::JobActivity;
@@ -47,6 +48,7 @@ pub struct PipelineService {
     activity: Arc<Mutex<JobActivity>>,
     events_tx: broadcast::Sender<JobProgressEvent>,
     workspaces: JobWorkspaceManager,
+    sources: Arc<shared_source::SharedSources>,
 }
 
 impl PipelineService {
@@ -95,6 +97,7 @@ impl PipelineService {
             activity: Arc::new(Mutex::new(JobActivity::default())),
             events_tx,
             workspaces,
+            sources: Arc::default(),
         })
     }
 
