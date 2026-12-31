@@ -57,6 +57,9 @@ pub struct BulkJob {
     pub youtube_video_id: Option<String>,
     pub youtube_url: Option<String>,
     pub error: Option<String>,
+    /// Requested steps that failed while the video was still produced. Blocks auto-publish.
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub created_at: String,
 }
 
@@ -85,4 +88,5 @@ pub struct JobProgressEvent {
     pub youtube_video_id: Option<String>,
     pub youtube_url: Option<String>,
     pub error: Option<String>,
+    pub warnings: Vec<String>,
 }

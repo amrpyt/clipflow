@@ -22,6 +22,7 @@ pub trait YoutubePublisherPort: Send + Sync {
         client_secret: &str,
         redirect_uri: &str,
         code: &str,
+        state: &str,
     ) -> AppResult<YoutubeAccount>;
 
     async fn refresh_if_needed(

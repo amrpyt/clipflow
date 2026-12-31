@@ -80,7 +80,7 @@ function makeBlankProfile(
       dailyHour: "20:00",
       defaultDescription: "",
       defaultTags: [],
-      deleteLocalAfterUpload: true,
+      deleteLocalAfterUpload: false,
     },
     updatedAt: "",
   };

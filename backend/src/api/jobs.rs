@@ -280,6 +280,7 @@ pub(super) async fn enqueue_bulk(
             youtube_video_id: None,
             youtube_url: None,
             error: None,
+            warnings: Vec::new(),
             created_at: crate::domain::time::utc_now_rfc3339(),
         };
         created.push(job);
@@ -446,7 +447,10 @@ pub(super) async fn publish_job(
     Path(id): Path<String>,
     Json(req): Json<PublishRequest>,
 ) -> Result<Json<Value>, DomainError> {
-    let uploaded = st.pipeline.publish_job(&id, req).await?;
+    // Spawned: a closed tab or reloaded page must not abort a transfer halfway.
+    let uploaded = tokio::spawn(async move { st.pipeline.publish_job(&id, req).await })
+        .await
+        .map_err(|e| DomainError::Tool(format!("upload task failed: {e}")))??;
     Ok(Json(json!(uploaded)))
 }
 
@@ -571,8 +575,8 @@ pub(super) async fn youtube_auth_callback(
     State(st): State<AppState>,
     Query(q): Query<OAuthCallbackQuery>,
 ) -> Html<String> {
-    let valid_state = consume_oauth_state(&st.oauth_states, q.state.as_deref());
-    if !valid_state {
+    let state = q.state.as_deref().unwrap_or_default();
+    if !consume_oauth_state(&st.oauth_states, q.state.as_deref()) {
         return Html(
             "<h2>Invalid or expired OAuth state. Please start sign-in from ClipFlow again.</h2>"
                 .into(),
@@ -599,6 +603,7 @@ pub(super) async fn youtube_auth_callback(
             &settings.google_client_secret,
             &redirect,
             &code,
+            state,
         )
         .await
     {

@@ -267,6 +267,8 @@ export interface BulkJob {
   youtubeVideoId: string | null;
   youtubeUrl: string | null;
   error: string | null;
+  /** Requested steps that failed while the video was still produced. */
+  warnings?: string[];
   createdAt: string;
 }
 
@@ -279,6 +281,7 @@ export interface JobProgressEvent {
   youtubeVideoId: string | null;
   youtubeUrl: string | null;
   error: string | null;
+  warnings?: string[];
 }
 
 export interface PublicYoutubeAccount {

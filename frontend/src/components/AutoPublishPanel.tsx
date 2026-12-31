@@ -32,7 +32,7 @@ export function createDefaultAutoPublish(): AutoPublishDraft {
     scheduleLocal: "",
     description: "",
     tagsRaw: "",
-    deleteLocalAfterUpload: true,
+    deleteLocalAfterUpload: false,
     thumbFile: null,
   };
 }

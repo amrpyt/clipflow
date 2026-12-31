@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Maximize2,
-  Pause,
-  Play,
-  RotateCcw,
-  RotateCw,
-  Volume2,
-  VolumeX,
-} from "lucide-react";
+  RiForward5Line,
+  RiFullscreenLine,
+  RiPauseFill,
+  RiPlayFill,
+  RiReplay5Line,
+  RiVolumeMuteLine,
+  RiVolumeUpLine,
+} from "@remixicon/react";
 import { fmtTime } from "@/types";
 
 interface Props {
@@ -133,7 +133,7 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
           className="absolute inset-0 flex items-center justify-center bg-black/25 transition"
         >
           <span className="flex h-16 w-16 items-center justify-center rounded-full bg-violet-600/95 text-white shadow-xl backdrop-blur-xs transition hover:scale-105">
-            <Play className="ml-1 h-7 w-7 fill-current" />
+            <RiPlayFill className="ml-1 h-7 w-7" />
           </span>
         </button>
       )}
@@ -172,7 +172,7 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
               className="rounded-lg p-1.5 hover:bg-white/15"
               title="تشغيل / إيقاف (Space)"
             >
-              {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+              {playing ? <RiPauseFill className="h-4 w-4" /> : <RiPlayFill className="h-4 w-4" />}
             </button>
             <button
               type="button"
@@ -180,7 +180,7 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
               className="rounded-lg p-1.5 hover:bg-white/15"
               title="رجوع 5 ثوانٍ"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <RiReplay5Line className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
@@ -188,7 +188,7 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
               className="rounded-lg p-1.5 hover:bg-white/15"
               title="تقديم 5 ثوانٍ"
             >
-              <RotateCw className="h-3.5 w-3.5" />
+              <RiForward5Line className="h-3.5 w-3.5" />
             </button>
             <span className="ml-1 font-mono text-[11px] text-white/85">
               {fmtTime(currentTime)} / {fmtTime(duration)}
@@ -212,7 +212,7 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
                 className="rounded-lg p-1.5 hover:bg-white/15"
                 title="كتم الصوت (M)"
               >
-                {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                {muted || volume === 0 ? <RiVolumeMuteLine className="h-4 w-4" /> : <RiVolumeUpLine className="h-4 w-4" />}
               </button>
               <input
                 type="range"
@@ -239,7 +239,7 @@ export const VideoPreviewPlayer: React.FC<Props> = ({ src, title, onError }) => 
               className="rounded-lg p-1.5 hover:bg-white/15"
               title="ملء الشاشة (F)"
             >
-              <Maximize2 className="h-4 w-4" />
+              <RiFullscreenLine className="h-4 w-4" />
             </button>
           </div>
         </div>

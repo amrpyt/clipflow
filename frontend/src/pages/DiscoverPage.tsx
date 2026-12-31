@@ -57,6 +57,7 @@ import {
   validateScheduleInput,
 } from "@/pages/discoverModel";
 import { advanceChannelScheduledMs, applyProfileToDraft } from "@/pages/profileModel";
+import { loadStudioDraft, saveStudioDraft } from "@/pages/studioDraft";
 import {
   fmtClipTime,
   fmtTime,
@@ -165,7 +166,11 @@ export const DiscoverPage: React.FC<Props> = ({
       ? resolveBoundTemplateId(accounts[0], bindings, compositions) ?? ""
       : "";
 
-  const [selectedProfileId, setSelectedProfileId] = useState<string>(defaultProfile?.id ?? "");
+  // Cards the user had not sent yet, from before a reload, update or crash.
+  const [restored] = useState(() => loadStudioDraft<ClipRow, QualityPreset>());
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(
+    restored?.selectedProfileId ?? defaultProfile?.id ?? "",
+  );
   const [dragOverStudio, setDragOverStudio] = useState(false);
 
   const makeDefaultRow = (url = "", indexOffset = 0, nowMs = Date.now()): ClipRow => {
@@ -191,7 +196,9 @@ export const DiscoverPage: React.FC<Props> = ({
     ).length;
   };
 
-  const [rows, setRows] = useState<ClipRow[]>(() => [makeRow("", defaultTplId, defaultAccId)]);
+  const [rows, setRows] = useState<ClipRow[]>(
+    () => restored?.rows ?? [makeRow("", defaultTplId, defaultAccId)],
+  );
 
   useEffect(() => {
     onSources(
@@ -221,8 +228,11 @@ export const DiscoverPage: React.FC<Props> = ({
     );
   }, [rows, onSources]);
 
-  const [quality, setQuality] = useState<QualityPreset>("mp41080");
-  const [silenceModeId, setSilenceModeId] = useState<string>("auto");
+  const [quality, setQuality] = useState<QualityPreset>(restored?.quality ?? "mp41080");
+  const [silenceModeId, setSilenceModeId] = useState<string>(restored?.silenceModeId ?? "auto");
+  useEffect(() => {
+    saveStudioDraft({ rows, quality, silenceModeId, selectedProfileId });
+  }, [rows, quality, silenceModeId, selectedProfileId]);
   const [enqueuing, setEnqueuing] = useState(false);
 
   const [importOpen, setImportOpen] = useState(false);
@@ -230,9 +240,10 @@ export const DiscoverPage: React.FC<Props> = ({
 
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const didInitTplRef = useRef(Boolean(defaultTplId));
-  const didInitAccRef = useRef(Boolean(defaultAccId));
-  const didInitProfileRef = useRef(Boolean(defaultProfile));
+  // Defaults must never overwrite restored choices.
+  const didInitTplRef = useRef(Boolean(restored || defaultTplId));
+  const didInitAccRef = useRef(Boolean(restored || defaultAccId));
+  const didInitProfileRef = useRef(Boolean(restored || defaultProfile));
   const lastProfileSignalRef = useRef<number>(0);
   const analysisRequestsRef = useRef(new Map<string, { url: string; token: number }>());
   const nextAnalysisTokenRef = useRef(0);
@@ -273,6 +284,21 @@ export const DiscoverPage: React.FC<Props> = ({
       return changed ? next : prev;
     });
   }, [accounts, bindings, compositions]);
+
+  // The server forgets picked files when it restarts, so register restored ones again.
+  useEffect(() => {
+    restored?.rows.forEach((row) => {
+      if (row.sourceKind !== "local" || !row.localFilePath) return;
+      api
+        .inspectLocalVideo(row.localFilePath)
+        .then((info) => updateRestoredLocal(row.id, { localPreviewId: info.previewId }))
+        .catch((err) => setError(err instanceof Error ? err.message : "تعذر فتح الملف المحلي"));
+    });
+  }, []);
+
+  function updateRestoredLocal(id: string, patch: Partial<ClipRow>) {
+    setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  }
 
   const localizedErr = error ? localizeError(error) : null;
 

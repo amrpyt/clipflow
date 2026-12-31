@@ -1208,6 +1208,7 @@ impl YoutubePublisherPort for CrashPublisher {
         _client_secret: &str,
         _redirect_uri: &str,
         _code: &str,
+        _state: &str,
     ) -> AppResult<YoutubeAccount> {
         Err(DomainError::Tool(
             "fake publisher does not exchange OAuth codes".into(),
@@ -1346,6 +1347,7 @@ fn forced_process_kill_during_fake_upload_recovers_without_duplicate_publish() {
             youtube_video_id: None,
             youtube_url: None,
             error: None,
+            warnings: Vec::new(),
             created_at: crate::domain::time::utc_now_rfc3339(),
         };
         store.upsert_job(&job).unwrap();

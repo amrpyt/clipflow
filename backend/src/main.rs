@@ -9,6 +9,8 @@ mod ports;
 mod services;
 
 #[cfg(test)]
+mod reliability_tests;
+#[cfg(test)]
 mod security_tests;
 #[cfg(test)]
 mod tests;
@@ -92,7 +94,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     #[cfg(not(debug_assertions))]
     {
-        if let Ok(log_file) = std::fs::File::create(root.join("clipflow.log")) {
+        let log_path = root.join("clipflow.log");
+        // Keep the previous run's log: it is the one that explains a crash.
+        let _ = std::fs::rename(&log_path, root.join("clipflow.previous.log"));
+        if let Ok(log_file) = std::fs::File::create(&log_path) {
             let _ = tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)
@@ -104,6 +109,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     }
+
+    // A release build has no console, and `panic = "abort"` would otherwise leave no trace.
+    std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
 
     let tools = ToolPaths::discover();
     let bootstrapper = ToolsBootstrapper::new();

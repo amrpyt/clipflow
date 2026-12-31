@@ -115,7 +115,7 @@ export const QueuePage: React.FC<Props> = ({
   const [dailyHour, setDailyHour] = useState("20:00");
   const [thumbFile, setThumbFile] = useState<File | null>(null);
   const [thumbPreview, setThumbPreview] = useState<string | null>(null);
-  const [deleteLocal, setDeleteLocal] = useState(true);
+  const [deleteLocal, setDeleteLocal] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
@@ -163,7 +163,7 @@ export const QueuePage: React.FC<Props> = ({
     setThumbFile(null);
     if (thumbPreview) URL.revokeObjectURL(thumbPreview);
     setThumbPreview(null);
-    setDeleteLocal(true);
+    setDeleteLocal(false);
     setPublishError(null);
     setError(null);
   }
@@ -666,6 +666,17 @@ export const QueuePage: React.FC<Props> = ({
                           : "text-accent-600"
                     }
                   />
+
+                  {!!job.warnings?.length && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-separator-border bg-status-yellow-background px-3 py-2.5 text-caption-1-medium text-status-yellow-text"
+                    >
+                      {job.warnings.map((warning) => (
+                        <p key={warning}>{warning}</p>
+                      ))}
+                    </div>
+                  )}
 
                   {localizedErr ? (
                     <div className="space-y-2.5">

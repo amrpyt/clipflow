@@ -204,13 +204,17 @@ pub fn router(state: AppState) -> Router {
         ))
 }
 
-pub fn allowed_local_origins(port: u16) -> [String; 4] {
-    [
+pub fn allowed_local_origins(port: u16) -> Vec<String> {
+    let mut origins = vec![
         format!("http://127.0.0.1:{port}"),
         format!("http://localhost:{port}"),
-        "http://127.0.0.1:5173".to_owned(),
-        "http://localhost:5173".to_owned(),
-    ]
+    ];
+    // The Vite dev server. A release build must not trust whatever else uses that port.
+    if cfg!(debug_assertions) {
+        origins.push("http://127.0.0.1:5173".to_owned());
+        origins.push("http://localhost:5173".to_owned());
+    }
+    origins
 }
 
 /// DNS-rebinding and browser cross-origin protection. Requests without Origin are
@@ -239,13 +243,19 @@ pub(crate) fn authorized_local_request<B>(req: &Request<B>, port: u16) -> bool {
             return false;
         }
     }
-    // Some browsers omit Origin for no-cors submissions; these are never trusted mutations.
-    !(req.method() != Method::GET
-        && req.method() != Method::HEAD
-        && req
-            .headers()
-            .get("sec-fetch-site")
-            .is_some_and(|v| v == "cross-site"))
+    // No-cors requests (`<img>`, `<video>`, forms) may carry no Origin, but browsers
+    // still label where they came from. Only our own UI may reach the API.
+    let Some(site) = req.headers().get("sec-fetch-site") else {
+        return true;
+    };
+    if site == "same-origin" || site == "none" {
+        return true;
+    }
+    let navigates_here = req.method() == Method::GET || req.method() == Method::HEAD;
+    // Google redirects back to the callback, which is protected by its `state` token.
+    navigates_here
+        && (!req.uri().path().starts_with("/api/")
+            || req.uri().path() == "/api/auth/youtube/callback")
 }
 
 async fn serve_embedded_ui(uri: Uri) -> Response {

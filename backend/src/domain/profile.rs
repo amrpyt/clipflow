@@ -38,7 +38,7 @@ pub struct ProfileAutoPublish {
     pub default_description: String,
     #[serde(default)]
     pub default_tags: Vec<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub delete_local_after_upload: bool,
 }
 
@@ -50,10 +50,6 @@ fn default_daily_hour() -> String {
     "20:00".into()
 }
 
-fn default_true() -> bool {
-    true
-}
-
 impl Default for ProfileAutoPublish {
     fn default() -> Self {
         Self {
@@ -63,7 +59,7 @@ impl Default for ProfileAutoPublish {
             daily_hour: default_daily_hour(),
             default_description: String::new(),
             default_tags: Vec::new(),
-            delete_local_after_upload: true,
+            delete_local_after_upload: false,
         }
     }
 }

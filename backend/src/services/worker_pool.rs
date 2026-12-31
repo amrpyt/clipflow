@@ -17,6 +17,9 @@ use crate::ports::repository::StorePort;
 use crate::ports::silence::SilenceAnalyzerPort;
 use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
 
+use super::hook_step::{self, HookStep};
+use super::temp_file::TempFile;
+
 #[derive(Clone)]
 pub struct PipelineService {
     pub store: Arc<dyn StorePort>,
@@ -470,6 +473,7 @@ impl PipelineService {
         job.stage = JobStage::Queued;
         job.progress = 0.0;
         job.error = None;
+        job.warnings.clear();
         job.raw_file_path = None;
         job.output_file_path = None;
         job.created_at = crate::domain::time::utc_now_rfc3339();
@@ -979,16 +983,8 @@ impl PipelineService {
         };
         let raw_path = acq.file_path.clone();
 
-        // Guard to guarantee intermediate YouTube raw downloads are NEVER leaked on cancel/error.
-        struct RawTempCleanup(Option<PathBuf>);
-        impl Drop for RawTempCleanup {
-            fn drop(&mut self) {
-                if let Some(p) = self.0.take() {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-        let _raw_cleanup = RawTempCleanup((!is_local_source).then(|| raw_path.clone()));
+        // Intermediate YouTube downloads never outlive the attempt, even on cancel or error.
+        let _raw_cleanup = TempFile((!is_local_source).then(|| raw_path.clone()));
 
         if cancel.load(Ordering::Relaxed) {
             return Err(DomainError::Tool("Cancelled by user".into()));
@@ -1037,6 +1033,8 @@ impl PipelineService {
         let media_dur_us = (media_dur_sec * 1_000_000.0).round() as i64;
         check_cancel(&cancel)?;
 
+        // Anything the user asked for that could not be done. Blocks auto-publish.
+        let mut warnings = Vec::new();
         let speech_intervals: Option<Vec<crate::domain::edit_plan::TimeIntervalUs>> =
             if silence_cfg.enabled {
                 self.update_progress(
@@ -1065,6 +1063,7 @@ impl PipelineService {
                         tracing::warn!(
                             "silence analysis skipped ({e}); keeping exact trimmed interval"
                         );
+                        warnings.push("قص السكتات فشل — الفيديو اتعمل من غير قص".to_owned());
                         None
                     }
                 }
@@ -1089,7 +1088,7 @@ impl PipelineService {
         let safe_name = sanitize_filename(&job.title);
         let short_id = job.id.chars().take(8).collect::<String>();
         let render_out = workspace.render_dir.join("final.mp4");
-        let _output_cleanup = RawTempCleanup(Some(render_out.clone()));
+        let _output_cleanup = TempFile(Some(render_out.clone()));
         let asset_paths: HashMap<String, PathBuf> = self
             .store
             .list_assets()?
@@ -1130,12 +1129,10 @@ impl PipelineService {
         };
         check_cancel(&cancel)?;
 
-        // 4. Optional Dynamic Hook Intro ("تشاهدون في هذا الفيديو...")
-        // Applies the user's Composition Template (background, crop, rounded corners, logos)
-        // when present, then layers the hook cinematic grade, badge, tension audio, and transition.
-        if let Some(mut hook_cfg) = job.hook_intro.clone()
-            && hook_cfg.enabled
-            && !hook_cfg.moments.is_empty()
+        // 4. Optional hook intro, styled with the same template.
+        if let Some(config) = job.hook_intro.clone()
+            && config.enabled
+            && !config.moments.is_empty()
         {
             self.update_progress(
                 job_id,
@@ -1143,114 +1140,17 @@ impl PipelineService {
                 0.96,
                 "جاري تجهيز انترو الهوك والمؤثرات...".into(),
             );
-            let tools = crate::adapters::tool_locator::ToolPaths::discover();
-            if let (Some(ff), Some(fp)) = (tools.ffmpeg, tools.ffprobe) {
-                let origin_sec = (acq.media_origin_us as f64) / 1_000_000.0;
-                let custom_audio_path = hook_cfg
-                    .background_audio
-                    .asset_id
-                    .as_deref()
-                    .and_then(|id| hook_asset_paths.get(id).cloned());
-
-                // If a Composition Template is active, render the hook moments through the exact same
-                // compositor first (excluding main-clip timed captions) so the hook matches the template 1:1.
-                let mut hook_source = raw_path.clone();
-                let mut hook_origin = origin_sec;
-                let mut templated_hook_cleanup = RawTempCleanup(None);
-
-                if let Some(mut hook_comp) = hook_composition {
-                    hook_comp.captions.enabled = false;
-                    let raw_dur_sec = (media_dur_us as f64) / 1_000_000.0;
-                    let mut source_spans: Vec<(f64, f64)> = hook_cfg
-                        .moments
-                        .iter()
-                        .filter_map(|m| {
-                            if m.start_sec < origin_sec || m.end_sec <= m.start_sec {
-                                return None;
-                            }
-                            let s = m.start_sec - origin_sec;
-                            let e = (m.end_sec - origin_sec).min(raw_dur_sec);
-                            (e > s + 0.4).then_some((s, e))
-                        })
-                        .collect();
-                    source_spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-                    if !source_spans.is_empty() {
-                        let kept_hook: Vec<crate::ports::silence::KeptSegment> = source_spans
-                            .iter()
-                            .map(|&(start_sec, end_sec)| crate::ports::silence::KeptSegment {
-                                start_sec,
-                                end_sec,
-                            })
-                            .collect();
-                        let templated_hook_out = workspace.render_dir.join("hook_templated.mp4");
-                        templated_hook_cleanup = RawTempCleanup(Some(templated_hook_out.clone()));
-                        match self
-                            .compositor
-                            .render_single_pass(
-                                RenderRequest {
-                                    input_video: raw_path.clone(),
-                                    output_video: templated_hook_out.clone(),
-                                    template: None,
-                                    composition: Some(hook_comp),
-                                    asset_paths: hook_asset_paths.clone(),
-                                    kept_segments: Some(kept_hook),
-                                    edit_plan: None,
-                                },
-                                cancel.clone(),
-                                Box::new(|_, _| {}),
-                            )
-                            .await
-                        {
-                            Ok(rendered_hook) => {
-                                // Remap moments contiguously onto the templated hook video timeline.
-                                let mut cursor = 0.0f64;
-                                hook_cfg.moments = source_spans
-                                    .iter()
-                                    .map(|&(s, e)| {
-                                        let len = (e - s).max(0.4);
-                                        let m = crate::domain::hook_intro::HookMoment {
-                                            start_sec: cursor,
-                                            end_sec: cursor + len,
-                                            label: String::new(),
-                                        };
-                                        cursor += len;
-                                        m
-                                    })
-                                    .collect();
-                                hook_source = rendered_hook;
-                                hook_origin = 0.0;
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "hook template pre-render failed ({e}); falling back to raw hook source"
-                                );
-                            }
-                        }
-                    }
-                }
-
-                let rendered_clone = rendered_path.clone();
-                let hook_cancel = cancel.clone();
-                let hook_res = tokio::task::spawn_blocking(move || {
-                    crate::adapters::hook_compiler::render_hook_intro_and_prepend_with_audio(
-                        &ff,
-                        &fp,
-                        &hook_source,
-                        hook_origin,
-                        &rendered_clone,
-                        &hook_cfg,
-                        custom_audio_path.as_deref(),
-                        &hook_cancel,
-                    )
-                })
-                .await
-                .map_err(|e| DomainError::Tool(format!("hook join error: {e}")))?;
-                drop(templated_hook_cleanup);
-                if let Err(e) = hook_res {
-                    tracing::warn!("hook intro skipped ({e}); keeping main rendered video");
-                }
-            }
+            let step = HookStep {
+                config,
+                composition: hook_composition,
+                asset_paths: hook_asset_paths,
+                raw_path: raw_path.clone(),
+                rendered_path: rendered_path.clone(),
+                render_dir: workspace.render_dir.clone(),
+                media_origin_us: acq.media_origin_us,
+                media_dur_us,
+            };
+            warnings.extend(hook_step::apply(&self.compositor, step, cancel.clone()).await?);
         }
 
         drop(render_permit);
@@ -1290,20 +1190,28 @@ impl PipelineService {
             finished.output_file_path = Some(final_path.to_string_lossy().into_owned());
             finished.stage = JobStage::Ready;
             finished.progress = 1.0;
-            finished.status_message = format!(
-                "جاهز للمعاينة والنشر ({})",
-                crate::domain::clip::fmt_time(final_dur)
-            );
+            let duration = crate::domain::clip::fmt_time(final_dur);
+            let held_back = !warnings.is_empty() && finished.auto_publish.is_some();
+            finished.status_message = if held_back {
+                format!("راجع الفيديو قبل النشر ({duration}) — النشر التلقائي اتوقف")
+            } else {
+                format!("جاهز للمعاينة والنشر ({duration})")
+            };
+            finished.warnings = warnings;
             if !self.store.transition_job(&finished, JobStage::Rendering)? {
                 return Err(DomainError::Tool("job is no longer rendering".into()));
             }
             self.emit(&finished);
-            finished.auto_publish.clone().map(|mut req| {
-                if req.title.trim().is_empty() {
-                    req.title = finished.title.clone();
-                }
-                req
-            })
+            finished
+                .auto_publish
+                .clone()
+                .filter(|_| !held_back)
+                .map(|mut req| {
+                    if req.title.trim().is_empty() {
+                        req.title = finished.title.clone();
+                    }
+                    req
+                })
         };
 
         // 5. Optional Auto-Publish: immediately upload to YouTube using pre-configured settings.
@@ -1364,6 +1272,7 @@ impl PipelineService {
             youtube_video_id: job.youtube_video_id.clone(),
             youtube_url: job.youtube_url.clone(),
             error: job.error.clone(),
+            warnings: job.warnings.clone(),
         });
     }
 }

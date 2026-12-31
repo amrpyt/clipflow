@@ -1086,3 +1086,33 @@ input[type="search"]::-webkit-search-cancel-button {
     box-shadow: inset 0 0 0 2px var(--color-border-button-hover);
   }
 }
+
+/* Notification card enter / exit. */
+@keyframes notification-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+}
+
+@keyframes notification-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+
+.notification-in {
+  animation: notification-in 0.25s ease-out backwards;
+}
+
+.notification-out {
+  animation: notification-out 0.18s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notification-in,
+  .notification-out {
+    animation: none;
+  }
+}

@@ -76,6 +76,7 @@ function applyProgress(job: BulkJob, ev: JobProgressEvent): BulkJob {
     youtubeVideoId: ev.youtubeVideoId ?? job.youtubeVideoId,
     youtubeUrl: ev.youtubeUrl ?? job.youtubeUrl,
     error: ev.error,
+    warnings: ev.warnings ?? job.warnings,
   };
 }
 
@@ -375,7 +376,8 @@ export default function App() {
         }
         const prevJob = current[existingIdx];
         if (ev.stage === "ready" && prevJob.stage !== "ready") {
-          notify(`جاهز للنشر: ${prevJob.title}`);
+          if (ev.warnings?.length) notify(`راجع قبل النشر: ${prevJob.title}`, "error");
+          else notify(`جاهز للنشر: ${prevJob.title}`);
         }
         const next = [...current];
         next[existingIdx] = applyProgress(prevJob, ev);

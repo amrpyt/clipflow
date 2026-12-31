@@ -22,7 +22,6 @@ import {
   RiInformationFill,
   RiNotification3Fill,
 } from "@remixicon/react";
-import { AnimatePresence, motion } from "motion/react";
 import { Avatar, type AvatarProps } from "@/components/base/avatar/avatar";
 import { Button, type ButtonProps } from "@/components/base/buttons/button";
 import { CloseButton } from "@/components/base/buttons/close-button";
@@ -194,6 +193,9 @@ function NotificationAvatarVisual({
   );
 }
 
+/** Matches the duration of `.notification-out` in globals.css. */
+const EXIT_MS = 180;
+
 export function Notification({
   title,
   description,
@@ -216,6 +218,7 @@ export function Notification({
 }: NotificationProps) {
   const [dismissedState, setDismissed] = useState(false);
   const dismissed = dismissedProp || dismissedState;
+  const [exited, setExited] = useState(false);
   const Icon = icon ?? STATUS_ICON[status];
   // A title with nothing under it sits level with the icon, and so does the close button.
   const titleOnly = !description && !actions?.length;
@@ -224,8 +227,7 @@ export function Notification({
   const timed = Boolean(autoDismissDuration && autoDismissDuration > 0);
 
   // The countdown bar runs as one native Web Animation so `paused` can hold
-  // and resume it in step with the timer below. (Motion's standalone
-  // animate() on this child cancelled the card's own enter animation.)
+  // and resume it in step with the timer below.
   const barRef = useRef<HTMLSpanElement>(null);
   const bar = useRef<Animation | null>(null);
   const remaining = useRef((autoDismissDuration ?? 0) + introDelayMs);
@@ -255,92 +257,81 @@ export function Notification({
     };
   }, [timed, paused, dismissed]);
 
+  // Report the dismissal once the exit animation (`.notification-out`) has played.
+  useEffect(() => {
+    if (!dismissed) {
+      setExited(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setExited(true);
+      onDismiss?.();
+    }, EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [dismissed]);
+
+  if (dismissed && exited) return null;
+
   return (
-    <AnimatePresence onExitComplete={onDismiss}>
-      {!dismissed ? (
-        <motion.div
-          ref={ref}
-          role={role ?? (status === "error" ? "alert" : "status")}
-          initial={
-            hasIntro
-              ? { opacity: 0, y: 12, scale: 0.97, filter: "blur(4px)" }
-              : false
-          }
-          animate={
-            hasIntro
-              ? {
-                  opacity: 1,
-                  y: 0,
-                  scale: 1,
-                  filter: "blur(0px)",
-                  transition: {
-                    duration: 0.25,
-                    delay: introDelay,
-                    ease: "easeOut",
-                  },
-                }
-              : undefined
-          }
-          exit={{
-            opacity: 0,
-            y: 8,
-            scale: 0.96,
-            filter: "blur(3px)",
-            transition: { duration: 0.18, ease: "easeOut" },
-          }}
-          className={cx(styles.card, className)}
-          {...props}
-        >
-          {avatar ? (
-            <NotificationAvatarVisual {...avatar} />
-          ) : (
-            <span className={cx(styles.visual, styles.status[status])}>
-              <Icon className={styles.icon} aria-hidden />
-            </span>
-          )}
+    <div
+      ref={ref}
+      role={role ?? (status === "error" ? "alert" : "status")}
+      style={hasIntro ? { animationDelay: `${introDelayMs}ms` } : undefined}
+      className={cx(
+        styles.card,
+        dismissed ? "notification-out" : hasIntro && "notification-in",
+        className,
+      )}
+      {...props}
+    >
+      {avatar ? (
+        <NotificationAvatarVisual {...avatar} />
+      ) : (
+        <span className={cx(styles.visual, styles.status[status])}>
+          <Icon className={styles.icon} aria-hidden />
+        </span>
+      )}
 
-          <div className={cx(styles.content, titleOnly && "self-center")}>
-            <div className={styles.header}>
-              <p className={styles.title}>{title}</p>
-              {timestamp ? <span className={styles.timestamp}>{timestamp}</span> : null}
-            </div>
-            {description ? <p className={styles.description}>{description}</p> : null}
+      <div className={cx(styles.content, titleOnly && "self-center")}>
+        <div className={styles.header}>
+          <p className={styles.title}>{title}</p>
+          {timestamp ? <span className={styles.timestamp}>{timestamp}</span> : null}
+        </div>
+        {description ? <p className={styles.description}>{description}</p> : null}
 
-            {actions?.length ? (
-              <div className={styles.actions}>
-                {actions.map((action, index) => (
-                  <Button
-                    key={index}
-                    size="small"
-                    variant={action.variant ?? (index === 0 ? "secondary" : "primary")}
-                    onClick={action.onClick}
-                  >
-                    {action.label}
-                  </Button>
-                ))}
-              </div>
-            ) : null}
+        {actions?.length ? (
+          <div className={styles.actions}>
+            {actions.map((action, index) => (
+              <Button
+                key={index}
+                size="small"
+                variant={action.variant ?? (index === 0 ? "secondary" : "primary")}
+                onClick={action.onClick}
+              >
+                {action.label}
+              </Button>
+            ))}
           </div>
+        ) : null}
+      </div>
 
-          {dismissible ? (
-            <CloseButton
-              size="xs"
-              aria-label={closeLabel}
-              onClick={() => setDismissed(true)}
-              className={cx(styles.close, titleOnly && "top-1/2 -translate-y-1/2")}
-            />
-          ) : null}
-
-          {timed ? (
-            <span
-              ref={barRef}
-              aria-hidden
-              className="absolute inset-x-0 bottom-0 h-[3px] origin-left rtl:origin-right bg-accent-600"
-            />
-          ) : null}
-        </motion.div>
+      {dismissible ? (
+        <CloseButton
+          size="xs"
+          aria-label={closeLabel}
+          onClick={() => setDismissed(true)}
+          className={cx(styles.close, titleOnly && "top-1/2 -translate-y-1/2")}
+        />
       ) : null}
-    </AnimatePresence>
+
+      {timed ? (
+        <span
+          ref={barRef}
+          aria-hidden
+          className="absolute inset-x-0 bottom-0 h-[3px] origin-left rtl:origin-right bg-accent-600"
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -368,8 +359,7 @@ export function NotificationViewport({
   if (!mounted || typeof document === "undefined") return null;
 
   return createPortal(
-    <motion.div
-      layoutRoot
+    <div
       dir={direction}
       aria-label={ariaLabel}
       className={cx(
@@ -379,26 +369,15 @@ export function NotificationViewport({
       )}
       {...props}
     >
-      <AnimatePresence initial={false} mode="popLayout">
-        {Children.toArray(children).map((child, index) => (
-          <motion.div
-            layout
-            key={isValidElement(child) && child.key !== null ? child.key : index}
-            className="pointer-events-auto w-full"
-            transition={{
-              layout: {
-                type: "spring",
-                stiffness: 520,
-                damping: 42,
-                mass: 0.7,
-              },
-            }}
-          >
-            {child}
-          </motion.div>
-        ))}
-      </AnimatePresence>
-    </motion.div>,
+      {Children.toArray(children).map((child, index) => (
+        <div
+          key={isValidElement(child) && child.key !== null ? child.key : index}
+          className="pointer-events-auto w-full"
+        >
+          {child}
+        </div>
+      ))}
+    </div>,
     document.body,
   );
 }

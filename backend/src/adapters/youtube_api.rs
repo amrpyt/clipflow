@@ -5,6 +5,7 @@ use std::path::Path;
 use async_trait::async_trait;
 use serde_json::json;
 
+use crate::adapters::pkce;
 use crate::domain::auth::{PublishRequest, YoutubeAccount};
 use crate::domain::error::{AppResult, DomainError};
 use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
@@ -12,6 +13,8 @@ use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
 #[derive(Clone)]
 pub struct YoutubeApiAdapter {
     http: reqwest::Client,
+    /// Random per process; never leaves it except as a PKCE verifier sent to Google.
+    pkce_secret: String,
 }
 
 impl YoutubeApiAdapter {
@@ -22,7 +25,10 @@ impl YoutubeApiAdapter {
             .timeout(std::time::Duration::from_secs(120))
             .build()
             .unwrap_or_default();
-        Self { http }
+        Self {
+            http,
+            pkce_secret: uuid::Uuid::new_v4().simple().to_string(),
+        }
     }
 }
 
@@ -119,9 +125,10 @@ mod redaction_tests {
 #[async_trait]
 impl YoutubePublisherPort for YoutubeApiAdapter {
     fn build_oauth_url(&self, client_id: &str, redirect_uri: &str, state: &str) -> String {
+        let challenge = pkce::challenge(&pkce::verifier(&self.pkce_secret, state));
         let scopes = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly";
         format!(
-            "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&state={}",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&state={}&code_challenge_method=S256&code_challenge={challenge}",
             urlencoding::encode(client_id.trim()),
             urlencoding::encode(redirect_uri),
             urlencoding::encode(scopes),
@@ -135,7 +142,9 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
         client_secret: &str,
         redirect_uri: &str,
         code: &str,
+        state: &str,
     ) -> AppResult<YoutubeAccount> {
+        let verifier = pkce::verifier(&self.pkce_secret, state);
         let resp = self
             .http
             .post("https://oauth2.googleapis.com/token")
@@ -145,6 +154,7 @@ impl YoutubePublisherPort for YoutubeApiAdapter {
                 ("client_secret", client_secret.trim()),
                 ("redirect_uri", redirect_uri),
                 ("grant_type", "authorization_code"),
+                ("code_verifier", &verifier),
             ])
             .send()
             .await

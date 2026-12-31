@@ -346,17 +346,7 @@ pub(super) async fn pick_local_video(
     let Some(path) = picked else {
         return Ok(Json(json!({ "cancelled": true })));
     };
-    let mut result = inspect_local_path(&st, path.clone()).await?;
-    if result.0["durationSec"].as_f64().unwrap_or_default() > 0.0
-        && mime_guess::from_path(&path).first_or_octet_stream().type_() == "video"
-    {
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut files = st.playback_files.lock().unwrap();
-        files.push_front((id.clone(), path));
-        files.truncate(128);
-        result.0["previewId"] = json!(id);
-    }
-    Ok(result)
+    inspect_local_path(&st, path).await
 }
 
 pub(super) async fn local_preview(
@@ -411,12 +401,22 @@ async fn inspect_local_path(st: &AppState, path: PathBuf) -> Result<Json<Value>,
         .extract_waveform_peaks(&path, 140)
         .await
         .unwrap_or_default();
+    let mut preview_id = None;
+    if duration_sec > 0.0 && mime_guess::from_path(&path).first_or_octet_stream().type_() == "video"
+    {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut files = st.playback_files.lock().unwrap();
+        files.push_front((id.clone(), path.clone()));
+        files.truncate(128);
+        preview_id = Some(id);
+    }
     Ok(Json(json!({
         "cancelled": false,
         "filePath": path.to_string_lossy(),
         "fileName": file_name,
         "durationSec": duration_sec,
         "peaks": peaks,
+        "previewId": preview_id,
     })))
 }
 

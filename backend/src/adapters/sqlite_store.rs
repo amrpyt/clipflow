@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use crate::adapters::secrets;
 use crate::domain::auth::{AppSettings, YoutubeAccount};
 use crate::domain::composition::{ChannelBinding, CompositionDocument};
 use crate::domain::error::{AppResult, DomainError};
@@ -579,8 +580,8 @@ impl StorePort for SqliteStore {
         let mut out = Vec::new();
         for r in rows {
             let s = r.map_err(|e| DomainError::Storage(e.to_string()))?;
-            if let Ok(a) = serde_json::from_str(&s) {
-                out.push(a);
+            if let Some(account) = open_account(&s) {
+                out.push(account);
             }
         }
         Ok(out)
@@ -596,7 +597,7 @@ impl StorePort for SqliteStore {
             )
             .optional()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
-        Ok(row.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(row.and_then(|s| open_account(&s)))
     }
 
     fn upsert_account(&self, acc: &YoutubeAccount) -> AppResult<()> {
@@ -609,7 +610,7 @@ impl StorePort for SqliteStore {
             })
             .map(|a| a.id)
             .collect();
-        let json = serde_json::to_string(acc).map_err(|e| DomainError::Storage(e.to_string()))?;
+        let json = seal_account(acc)?;
         let mut c = self.lock();
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -774,6 +775,33 @@ impl StorePort for SqliteStore {
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())
     }
+}
+
+/// Tokens are the only account fields that grant access, so only they are encrypted.
+fn seal_account(account: &YoutubeAccount) -> AppResult<String> {
+    let mut sealed = account.clone();
+    sealed.access_token = secrets::protect(&sealed.access_token)?;
+    sealed.refresh_token = sealed
+        .refresh_token
+        .as_deref()
+        .map(secrets::protect)
+        .transpose()?;
+    serde_json::to_string(&sealed).map_err(|e| DomainError::Storage(e.to_string()))
+}
+
+/// `None` when the row is damaged or belongs to another Windows user: reconnect the channel.
+fn open_account(json: &str) -> Option<YoutubeAccount> {
+    let mut account: YoutubeAccount = serde_json::from_str(json).ok()?;
+    let open = |value: &str| {
+        secrets::reveal(value)
+            .inspect_err(|error| tracing::warn!("stored YouTube token unreadable: {error}"))
+            .ok()
+    };
+    account.access_token = open(&account.access_token)?;
+    if let Some(token) = &account.refresh_token {
+        account.refresh_token = Some(open(token)?);
+    }
+    Some(account)
 }
 
 const DEFAULT_GOOGLE_CLIENT_ID: &str = match option_env!("CLIPFLOW_GOOGLE_CLIENT_ID") {

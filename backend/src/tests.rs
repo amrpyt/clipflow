@@ -431,6 +431,7 @@ async fn regression_failed_source_probe_stops_pipeline_before_render() {
                 youtube_video_id: None,
                 youtube_url: None,
                 error: None,
+                warnings: Vec::new(),
                 created_at: crate::domain::time::utc_now_rfc3339(),
             })
             .unwrap();
@@ -557,6 +558,7 @@ async fn regression_cancelled_attempt_must_stop_before_retry() {
         youtube_video_id: None,
         youtube_url: None,
         error: None,
+        warnings: Vec::new(),
         created_at: crate::domain::time::utc_now_rfc3339(),
     };
     pipeline.enqueue(job.clone()).unwrap();
@@ -1796,6 +1798,7 @@ fn snapshot_isolation_preserves_original_revision_after_template_edit() {
         youtube_video_id: None,
         youtube_url: None,
         error: None,
+        warnings: Vec::new(),
         created_at: crate::domain::time::utc_now_rfc3339(),
     };
     store.upsert_job(&job).unwrap();
@@ -2077,6 +2080,7 @@ async fn local_video_silence_cut_preserves_original_file() {
         youtube_video_id: None,
         youtube_url: None,
         error: None,
+        warnings: Vec::new(),
         created_at: crate::domain::time::utc_now_rfc3339(),
     };
     pipeline.enqueue(job).unwrap();
@@ -2165,6 +2169,7 @@ fn per_item_template_and_channel_isolation_in_bulk_jobs() {
         youtube_video_id: None,
         youtube_url: None,
         error: None,
+        warnings: Vec::new(),
         created_at: crate::domain::time::utc_now_rfc3339(),
     };
     let job_b = BulkJob {
@@ -2189,6 +2194,7 @@ fn per_item_template_and_channel_isolation_in_bulk_jobs() {
         youtube_video_id: None,
         youtube_url: None,
         error: None,
+        warnings: Vec::new(),
         created_at: crate::domain::time::utc_now_rfc3339(),
     };
     store.upsert_job(&job_a).unwrap();
@@ -2544,6 +2550,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
             _: &str,
             _: &str,
             _: &str,
+            _: &str,
         ) -> AppResult<YoutubeAccount> {
             Err(DomainError::Youtube("unused".into()))
         }
@@ -2673,6 +2680,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
         youtube_video_id: None,
         youtube_url: None,
         error: None,
+        warnings: Vec::new(),
         created_at: crate::domain::time::utc_now_rfc3339(),
     };
     pipe1.enqueue(job1).unwrap();
@@ -2745,6 +2753,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
         youtube_video_id: None,
         youtube_url: None,
         error: None,
+        warnings: Vec::new(),
         created_at: crate::domain::time::utc_now_rfc3339(),
     };
     pipe2.enqueue(job2).unwrap();
