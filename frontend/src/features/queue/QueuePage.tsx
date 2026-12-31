@@ -1,13 +1,9 @@
 import React, { useState } from "react";
 import {
-  RiCheckboxCircleLine,
   RiDeleteBinLine,
-  RiFlashlightLine,
   RiSparklingLine,
   RiStackLine,
-  RiYoutubeLine,
 } from "@remixicon/react";
-import { StatCards } from "./stat-cards";
 import { Chip } from "@/shared/ui/base/badges/chip";
 import { Counter } from "@/shared/ui/base/badges/counter";
 import { StatusDot } from "@/shared/ui/base/badges/status-dot";
@@ -130,42 +126,6 @@ export const QueuePage: React.FC<Props> = ({
           )}
         </div>
       </div>
-
-      {/* BoardUI KPI StatCards */}
-      <StatCards
-        variant="plain"
-        columns={4}
-        stats={[
-          {
-            icon: RiStackLine,
-            label: "إجمالي المقاطع",
-            value: String(jobs.length),
-            delta: jobs.length > 0 ? `${jobs.length} مقطع` : "فارغ",
-            deltaColor: "neutral",
-          },
-          {
-            icon: RiFlashlightLine,
-            label: "قيد التنفيذ",
-            value: String(activeCount),
-            delta: activeCount > 0 ? "مباشر الآن" : "لا يوجد",
-            deltaColor: activeCount > 0 ? "lime" : "neutral",
-          },
-          {
-            icon: RiCheckboxCircleLine,
-            label: "جاهز للنشر",
-            value: String(readyCount),
-            delta: readyCount > 0 ? "بانتظار النشر" : "لا يوجد",
-            deltaColor: readyCount > 0 ? "lime" : "neutral",
-          },
-          {
-            icon: RiYoutubeLine,
-            label: "تم النشر",
-            value: String(doneCount),
-            delta: failedCount > 0 ? `${failedCount} فشل` : doneCount > 0 ? "مكتمل" : "لا يوجد",
-            deltaColor: failedCount > 0 ? "rose" : doneCount > 0 ? "lime" : "neutral",
-          },
-        ]}
-      />
 
       {/* BoardUI ButtonGroup Filter */}
       {jobs.length > 0 && (

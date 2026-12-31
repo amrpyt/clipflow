@@ -82,6 +82,53 @@ pub(super) async fn delete_job(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// One small frame of the finished file, for lists.
+pub(super) async fn job_thumbnail(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, DomainError> {
+    let path = st
+        .pipeline
+        .store
+        .get_job(&id)?
+        .and_then(|job| job.output_file_path)
+        .ok_or_else(|| DomainError::NotFound("no finished video".into()))?;
+    let ffmpeg = crate::adapters::tool_locator::ToolPaths::discover()
+        .ffmpeg
+        .ok_or_else(|| DomainError::Tool("ffmpeg not found".into()))?;
+    let jpeg = tokio::task::spawn_blocking(move || small_frame(&ffmpeg, &PathBuf::from(path)))
+        .await
+        .map_err(|e| DomainError::Tool(format!("thumbnail join error: {e}")))??;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        jpeg,
+    )
+        .into_response())
+}
+
+fn small_frame(ffmpeg: &std::path::Path, video: &std::path::Path) -> Result<Vec<u8>, DomainError> {
+    let mut cmd = crate::adapters::tool_locator::bg_command(ffmpeg);
+    cmd.args(["-nostdin", "-loglevel", "error", "-ss", "0.5", "-i"])
+        .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(video))
+        .args(["-frames:v", "1", "-vf", "scale=320:-2"])
+        .args(["-f", "image2", "-c:v", "mjpeg", "pipe:1"]);
+    let out = crate::adapters::process::output(
+        &mut cmd,
+        std::time::Duration::from_secs(20),
+        None,
+        4 * 1024 * 1024,
+    )
+    .map_err(|e| DomainError::Tool(format!("thumbnail failed: {e}")))?;
+    if out.status.success() && !out.stdout.is_empty() {
+        Ok(out.stdout)
+    } else {
+        Err(DomainError::NotFound("no frame to show".into()))
+    }
+}
+
 pub(super) async fn stream_job_video(
     State(st): State<AppState>,
     Path(id): Path<String>,

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  RiCheckLine,
   RiCloseCircleLine,
   RiDeleteBinLine,
   RiExternalLinkLine,
@@ -14,18 +13,19 @@ import {
   RiYoutubeLine,
 } from "@remixicon/react";
 import { api } from "@/shared/api";
+import { Spinner } from "@/shared/ui/base/spinner/spinner";
+import { JobThumb } from "@/shared/ui/JobThumb";
 import { AiLaunchButtons } from "@/shared/ui/AiLaunchButtons";
 import { CookiesRecoveryCard } from "@/shared/ui/CookiesRecoveryCard";
 import { Chip } from "@/shared/ui/base/badges/chip";
 import { Button } from "@/shared/ui/base/buttons/button";
 import { Notification } from "@/shared/ui/base/notification/notification";
 import { ProgressTrack } from "@/shared/ui/base/progress/progress";
-import { Spinner } from "@/shared/ui/base/spinner/spinner";
 import { fmtTime, type BulkJob, type PublicYoutubeAccount } from "@/shared/types";
 import { cx } from "@/shared/lib/cx";
 import { localizeError } from "@/shared/lib/errorLocalization";
 import { formatQueueProgress, isActiveJobStage } from "@/shared/lib/jobProgress";
-import { STAGE_META, PIPELINE_STEPS } from "./jobStages";
+import { STAGE_META } from "./jobStages";
 import type { useJobActions } from "./useJobActions";
 
 interface Props {
@@ -66,7 +66,6 @@ export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview
   const prog = formatQueueProgress(job);
   const pct = prog.overallPct;
   const isActive = isActiveJobStage(job.stage);
-  const curStep = prog.activeStepIndex;
   const localizedErr =
     job.stage === "failed" ? localizeError(job.error || job.statusMessage) : null;
 
@@ -78,6 +77,7 @@ export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview
       )}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
+        <JobThumb job={job} className="w-28" />
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
             <Chip variant="bold" color={badge.color} className="gap-1.5">
@@ -114,12 +114,6 @@ export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview
                   <Chip variant="caption" color="purple">
                     قالب: {job.compositionSnapshot.name}
                   </Chip>
-                  <span
-                    dir="ltr"
-                    className="font-mono text-caption-1-regular text-text-tertiary tabular-nums"
-                  >
-                    rev {job.compositionSnapshot.revisionId.slice(0, 8)}
-                  </span>
                 </>
               )}
             </div>
@@ -255,38 +249,6 @@ export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview
           </div>
         )}
       </div>
-
-      {/* 4-Step Pipeline Indicator */}
-      {job.stage !== "cancelled" && job.stage !== "failed" && (
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-separator-border bg-background-secondary-default p-1.5 sm:grid-cols-4">
-          {PIPELINE_STEPS.map((st, idx) => {
-            const done = curStep > idx || job.stage === "ready" || job.stage === "done";
-            const active = curStep === idx && isActive;
-            return (
-              <div
-                key={st.key}
-                className={cx(
-                  "flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-caption-1-semibold transition-colors",
-                  done
-                    ? "bg-status-lime-background text-status-lime-text"
-                    : active
-                      ? "bg-accent-600 text-white"
-                      : "text-text-tertiary",
-                )}
-              >
-                {done ? (
-                  <RiCheckLine className="size-3.5 shrink-0" aria-hidden />
-                ) : active ? (
-                  <Spinner size="xs" className="text-current" />
-                ) : (
-                  <st.Icon className="size-3.5 shrink-0" aria-hidden />
-                )}
-                <span className="truncate">{st.label}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
 
       {job.stage === "uploadUncertain" && (
         <Notification

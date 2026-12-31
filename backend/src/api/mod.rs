@@ -179,6 +179,7 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/clear-finished", post(jobs::clear_finished_jobs))
         .route("/jobs/{id}", delete(jobs::delete_job))
         .route("/jobs/{id}/video", get(jobs::stream_job_video))
+        .route("/jobs/{id}/thumb", get(jobs::job_thumbnail))
         .route("/jobs/{id}/waveform", get(media::job_waveform))
         .route("/jobs/{id}/reveal", post(jobs::reveal_job_file))
         .route("/jobs/{id}/cancel", post(jobs::cancel_job))
