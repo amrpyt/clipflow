@@ -9,6 +9,7 @@ export function useJobActions(onNotify: (msg: string) => void, onRefresh: () => 
   const [error, setError] = useState<string | null>(null);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [clearingFinished, setClearingFinished] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [transcriptModal, setTranscriptModal] = useState<Transcript | null>(null);
   const [transcriptLoadingId, setTranscriptLoadingId] = useState<string | null>(null);
 
@@ -40,9 +41,15 @@ export function useJobActions(onNotify: (msg: string) => void, onRefresh: () => 
     }
   }
 
-  async function handleDeleteJob(jobId: string) {
-    if (busyJobId === jobId) return;
-    if (!window.confirm("حذف المهمة والملفات الناتجة منها؟ الملف الأصلي المحلي لن يُحذف.")) return;
+  /** Asks first: the page shows a dialog while `deleteTarget` is set. */
+  function handleDeleteJob(jobId: string) {
+    if (busyJobId !== jobId) setDeleteTarget(jobId);
+  }
+
+  async function confirmDeleteJob() {
+    const jobId = deleteTarget;
+    if (!jobId) return;
+    setDeleteTarget(null);
     setBusyJobId(jobId);
     try {
       await api.deleteJob(jobId);
@@ -113,6 +120,9 @@ export function useJobActions(onNotify: (msg: string) => void, onRefresh: () => 
     setError,
     busyJobId,
     clearingFinished,
+    deleteTarget,
+    cancelDeleteJob: () => setDeleteTarget(null),
+    confirmDeleteJob,
     transcriptModal,
     setTranscriptModal,
     transcriptLoadingId,

@@ -67,6 +67,7 @@ export const DiscoverPage: React.FC<Props> = ({
     rows,
     setRows: cards.setRows,
     accounts,
+    compositions,
     quality,
     silenceModeId,
     makeDefaultRow: cards.makeDefaultRow,

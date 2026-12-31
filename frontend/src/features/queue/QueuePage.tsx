@@ -14,6 +14,7 @@ import { Spinner } from "@/shared/ui/base/spinner/spinner";
 import type { BulkJob, PublicYoutubeAccount } from "@/shared/types";
 import { isActiveJobStage } from "@/shared/lib/jobProgress";
 import { useJobActions } from "./useJobActions";
+import { AlertDialog } from "@/shared/ui/base/modal/modal";
 import { usePublishForm } from "./usePublishForm";
 import { JobCard } from "./JobCard";
 import { FactoryDialog } from "./FactoryDialog";
@@ -264,6 +265,15 @@ export const QueuePage: React.FC<Props> = ({
         transcript={transcriptModal}
         onClose={() => setTranscriptModal(null)}
         onNotify={onNotify}
+      />
+      <AlertDialog
+        isOpen={actions.deleteTarget !== null}
+        onOpenChange={(open) => !open && actions.cancelDeleteJob()}
+        title="حذف المهمة؟"
+        description="هتتحذف المهمة والملفات الناتجة منها. الملف الأصلي على جهازك مش هيتحذف."
+        confirmLabel="احذف"
+        cancelLabel="إلغاء"
+        onConfirm={() => void actions.confirmDeleteJob()}
       />
     </div>
   );

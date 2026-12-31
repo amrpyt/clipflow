@@ -26,6 +26,7 @@ export interface ClipDraft {
 export function buildClipRequests(
   rows: ClipRow[],
   accounts: PublicYoutubeAccount[],
+  compositions: { templateId: string; name: string }[] = [],
 ): { clips: ClipDraft[] } | { error: string } {
   const validClips: ClipDraft[] = [];
 
@@ -72,7 +73,7 @@ export function buildClipRequests(
     }
 
     if (r.mode === "full") {
-      validClips.push({
+      pushWithCopies(validClips, r, compositions, {
         url,
         localSourcePath: localPath || null,
         templateId: rowTpl,
@@ -104,7 +105,7 @@ export function buildClipRequests(
         const clipTitle =
           r.title.trim() || `${baseTitle.slice(0, 45)} (${fmtClipTime(s)} - ${fmtClipTime(e)})`;
         if (rowAutoPublish) rowAutoPublish.title = clipTitle;
-        validClips.push({
+        pushWithCopies(validClips, r, compositions, {
           url,
           localSourcePath: localPath || null,
           templateId: rowTpl,
@@ -126,4 +127,26 @@ export function buildClipRequests(
   }
 
   return { clips: validClips };
+}
+
+/** The clip itself, then one copy per extra template. Only the first is published. */
+function pushWithCopies(
+  clips: ClipDraft[],
+  row: ClipRow,
+  compositions: { templateId: string; name: string }[],
+  clip: ClipDraft,
+) {
+  clips.push(clip);
+  if (!clip.templateId) return;
+  for (const template of compositions) {
+    if (template.templateId === clip.templateId) continue;
+    if (!row.extraTemplateIds?.includes(template.templateId)) continue;
+    clips.push({
+      ...clip,
+      templateId: template.templateId,
+      title: `${clip.title.slice(0, 400)} · ${template.name.slice(0, 90)}`,
+      autoPublish: null,
+      thumbFile: null,
+    });
+  }
 }

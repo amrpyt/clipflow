@@ -27,6 +27,7 @@ import { MAX_CAPTION_CUES, validCaptionCue } from "./captionCues";
 import { downloadTextFile } from "@/shared/lib/download";
 import { localizeError } from "@/shared/lib/errorLocalization";
 import type { CompositionDocument, FrameSource, MediaAsset } from "@/shared/types";
+import { AlertDialog } from "@/shared/ui/base/modal/modal";
 
 function midpoint(source?: FrameSource) {
   return String(source?.end == null ? source?.start ?? 0 : (source.start + source.end) / 2);
@@ -68,6 +69,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
   const [cropMode, setCropMode] = useState(false);
   const [frameAspect, setFrameAspect] = useState(16 / 9);
   const [saving, setSaving] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [showAuthoritative, setShowAuthoritative] = useState(false);
@@ -256,7 +258,6 @@ export const TemplateStudioPage: React.FC<Props> = ({
   async function handleDelete() {
     if (savingRef.current) return;
     if (!state.doc.templateId) return;
-    if (!window.confirm(`هل أنت متأكد من حذف القالب "${state.doc.name}"؟`)) return;
     savingRef.current = true;
     setSaving(true);
     setError(null);
@@ -516,7 +517,7 @@ export const TemplateStudioPage: React.FC<Props> = ({
             nameInputRef.current?.select();
           });
         }}
-        onDeleteComposition={handleDelete}
+        onDeleteComposition={() => setConfirmingDelete(true)}
         onChangeName={(name) => dispatch({ type: "SET_NAME", name })}
         onBeginInteraction={() => dispatch({ type: "BEGIN_INTERACTION" })}
         onCommitInteraction={() => dispatch({ type: "COMMIT_INTERACTION" })}
@@ -728,6 +729,15 @@ export const TemplateStudioPage: React.FC<Props> = ({
           onUploadVideoBackground={(f) => handleUploadAsset("video", f)}
         />
       </div>
+      <AlertDialog
+        isOpen={confirmingDelete}
+        onOpenChange={setConfirmingDelete}
+        title="حذف القالب؟"
+        description={`هيتحذف القالب «${state.doc.name}» نهائياً.`}
+        confirmLabel="احذف"
+        cancelLabel="إلغاء"
+        onConfirm={() => void handleDelete()}
+      />
     </div>
   );
 };

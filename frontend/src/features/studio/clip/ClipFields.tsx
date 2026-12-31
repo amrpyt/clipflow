@@ -105,6 +105,41 @@ export function ClipShape({ row, idx, studio }: ClipPartProps) {
           ]}
         />
 
+        {row.templateId && compositions.length > 1 && (
+          <div className="space-y-1.5">
+            <span className="block text-caption-1-semibold text-text-secondary">
+              ونسخة كمان بكل قالب تختاره (النشر التلقائي للأولى بس)
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {compositions
+                .filter((c) => c.templateId !== row.templateId)
+                .map((c) => {
+                  const chosen = row.extraTemplateIds ?? [];
+                  const on = chosen.includes(c.templateId);
+                  return (
+                    <Button
+                      key={c.templateId}
+                      type="button"
+                      size="xs"
+                      variant={on ? "primary" : "secondary"}
+                      aria-pressed={on}
+                      data-testid={`row-extra-template-${idx}-${c.templateId}`}
+                      onClick={() =>
+                        updateRow(row.id, {
+                          extraTemplateIds: on
+                            ? chosen.filter((id) => id !== c.templateId)
+                            : [...chosen, c.templateId],
+                        })
+                      }
+                    >
+                      {c.name}
+                    </Button>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1">
           {accounts.length > 0 ? (
             <FormSelect

@@ -1,7 +1,7 @@
 import { api } from "@/shared/api";
 import { SILENCE_PRESET_CONFIGS, type SilencePresetId } from "@/shared/lib/silencePresets";
 import { advanceChannelScheduledMs } from "./profileModel";
-import type { PublicYoutubeAccount, QualityPreset } from "@/shared/types";
+import type { CompositionDocument, PublicYoutubeAccount, QualityPreset } from "@/shared/types";
 import { singleFlight } from "@/shared/lib/singleFlight";
 import React, { useRef, useState } from "react";
 import type { ClipRow } from "./clipRow";
@@ -12,6 +12,7 @@ export function useEnqueue({
   rows,
   setRows,
   accounts,
+  compositions,
   quality,
   silenceModeId,
   makeDefaultRow,
@@ -21,6 +22,7 @@ export function useEnqueue({
   rows: ClipRow[];
   setRows: React.Dispatch<React.SetStateAction<ClipRow[]>>;
   accounts: PublicYoutubeAccount[];
+  compositions: CompositionDocument[];
   quality: QualityPreset;
   silenceModeId: string;
   makeDefaultRow: (url?: string, indexOffset?: number) => ClipRow;
@@ -44,7 +46,7 @@ export function useEnqueue({
         if (rows.some((row) => row.folded)) {
           setRows((prev) => prev.map((row) => (row.folded ? { ...row, folded: false } : row)));
         }
-        const built = buildClipRequests(rows, accounts);
+        const built = buildClipRequests(rows, accounts, compositions);
         if ("error" in built) {
           setError(built.error);
           return;

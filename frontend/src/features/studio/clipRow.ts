@@ -30,6 +30,8 @@ export interface ClipRow {
   transcriptOpen?: boolean;
   fetchingTranscript?: boolean;
   timelineOpen?: boolean;
+  /** Templates that each get an extra copy of this video. */
+  extraTemplateIds?: string[];
 }
 
 export function makeRow(url = "", defaultTemplateId = "", defaultAccountId = ""): ClipRow {
