@@ -215,7 +215,7 @@ mod tests {
         let pipeline = PipelineService::new(
             store.clone(),
             Arc::new(crate::adapters::yt_dlp::YtDlpAdapter::new(tools.clone())),
-            Arc::new(crate::adapters::auto_editor::AutoEditorAdapter::new(
+            Arc::new(crate::adapters::silence_cutter::SilenceCutter::new(
                 tools.clone(),
             )),
             Arc::new(crate::adapters::ffmpeg_compositor::FfmpegCompositor::new(

@@ -8,7 +8,6 @@ pub struct ToolsStatus {
     pub yt_dlp: Option<String>,
     pub ffmpeg: Option<String>,
     pub ffprobe: Option<String>,
-    pub auto_editor: Option<String>,
     pub deno: Option<String>,
 }
 
@@ -17,7 +16,6 @@ pub struct ToolPaths {
     pub yt_dlp: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
-    pub auto_editor: Option<PathBuf>,
     pub deno: Option<PathBuf>,
 }
 
@@ -27,7 +25,6 @@ impl ToolPaths {
             yt_dlp: find_tool("yt-dlp"),
             ffmpeg: find_tool("ffmpeg"),
             ffprobe: find_tool("ffprobe"),
-            auto_editor: find_tool("auto-editor"),
             deno: find_tool("deno"),
         }
     }
@@ -46,10 +43,6 @@ impl ToolPaths {
                 .ffprobe
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
-            auto_editor: self
-                .auto_editor
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
             deno: self.deno.as_ref().map(|p| p.to_string_lossy().into_owned()),
         }
     }
@@ -64,9 +57,6 @@ impl ToolPaths {
         }
         if self.ffprobe.is_none() {
             out.push("ffprobe");
-        }
-        if self.auto_editor.is_none() {
-            out.push("auto-editor");
         }
         // yt-dlp 2026+ requires Deno to solve YouTube JS n-challenges reliably across laptops
         // (system Node on PATH may be too old, e.g. Node 14/16/18).
@@ -180,7 +170,7 @@ pub fn find_tool(base_name: &str) -> Option<PathBuf> {
 }
 
 /// Create a `std::process::Command` that does not flash a console window on Windows
-/// and forces UTF-8 stdout/stderr for Python-based tools (`yt-dlp`, `auto-editor`).
+/// and forces UTF-8 stdout/stderr for Python-based tools (`yt-dlp`).
 pub fn bg_command(program: &std::path::Path) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");

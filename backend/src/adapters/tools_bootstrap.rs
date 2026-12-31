@@ -1,4 +1,4 @@
-//! Automatic first-run portable tool bootstrapper (`yt-dlp`, `auto-editor`, `ffmpeg` + `ffprobe`).
+//! Automatic first-run portable tool bootstrapper (`yt-dlp`, `ffmpeg` + `ffprobe`).
 //!
 //! Lets ClipFlow ship as ONE single ~10 MB `ClipFlow.exe`. On first launch on a fresh PC,
 //! missing tools are downloaded cleanly into `%LOCALAPPDATA%\ClipFlow\tools\` with live progress.
@@ -195,12 +195,11 @@ async fn run_bootstrap(
         .map_err(|e| e.to_string())?;
 
     let need_ytdlp = missing.iter().any(|m| m == "yt-dlp");
-    let need_ae = missing.iter().any(|m| m == "auto-editor");
     let need_deno = missing.iter().any(|m| m == "deno");
     let need_ff = missing.iter().any(|m| m == "ffmpeg" || m == "ffprobe");
 
     if need_ytdlp {
-        set_progress(&state, 0.08, "تحميل محرك يوتيوب (yt-dlp)... 1/4");
+        set_progress(&state, 0.08, "تحميل محرك يوتيوب (yt-dlp)... 1/3");
         let asset = resolve_github_asset_with_retry(
             &client,
             "yt-dlp",
@@ -224,33 +223,8 @@ async fn run_bootstrap(
         .await?;
     }
 
-    if need_ae {
-        set_progress(&state, 0.28, "تحميل محرك قص السكتات (auto-editor)... 2/4");
-        let asset = resolve_github_asset_with_retry(
-            &client,
-            "WyattBlue",
-            "auto-editor",
-            ReleaseSelector::Latest,
-            "auto-editor-windows-x86_64.exe",
-            "auto-editor",
-        )
-        .await?;
-        download_file_atomic(
-            &client,
-            &asset.url,
-            &tools_dir.join("auto-editor.exe"),
-            b"MZ",
-            &asset.sha256,
-            &state,
-            0.28,
-            0.48,
-            "تحميل محرك قص السكتات (auto-editor)...",
-        )
-        .await?;
-    }
-
     if need_ff {
-        set_progress(&state, 0.50, "تحميل محرك الرندر (FFmpeg)... 3/4");
+        set_progress(&state, 0.50, "تحميل محرك الرندر (FFmpeg)... 2/3");
         let zip_path = tools_dir.join("ffmpeg-essentials.zip");
         let mut last_err = String::new();
         let mut downloaded_ok = false;
@@ -318,7 +292,7 @@ async fn run_bootstrap(
         set_progress(
             &state,
             0.91,
-            "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 4/4",
+            "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 3/3",
         );
         let deno_zip = tools_dir.join("deno.zip");
         let asset = resolve_github_asset_with_retry(

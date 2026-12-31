@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::adapters::auto_editor::parse_v3_segments;
 use crate::adapters::ffmpeg_compositor::generate_rounded_mask_png;
 use crate::adapters::yt_dlp::{parse_json3_transcript, parse_vtt_transcript};
 use crate::domain::clip::build_seo_ab_prompt;
@@ -32,15 +31,7 @@ fn run_ffmpeg_fixture(command: &mut std::process::Command, description: &str) {
 }
 
 #[test]
-fn parses_auto_editor_v3_and_builds_single_pass_filtergraph() {
-    let v3 = r#"{"timebase":"30/1","v":[[{"offset":0,"dur":45},{"offset":90,"dur":60}]]}"#;
-    let segs = parse_v3_segments(v3).unwrap();
-    assert_eq!(segs.len(), 2);
-    assert!((segs[0].start_sec - 0.0).abs() < 1e-6);
-    assert!((segs[0].end_sec - 1.5).abs() < 1e-6);
-    assert!((segs[1].start_sec - 3.0).abs() < 1e-6);
-    assert!((segs[1].end_sec - 5.0).abs() < 1e-6);
-
+fn builds_single_pass_filtergraph_for_a_framed_template() {
     let tpl = VideoTemplate {
         id: "t1".into(),
         name: "Podcast Style".into(),
@@ -262,7 +253,7 @@ fn regression_download_section_preserves_fractional_seconds() {
 #[tokio::test]
 async fn regression_failed_source_probe_stops_pipeline_before_render() {
     use crate::adapters::{
-        auto_editor::AutoEditorAdapter, ffmpeg_compositor::FfmpegCompositor,
+        ffmpeg_compositor::FfmpegCompositor, silence_cutter::SilenceCutter,
         sqlite_store::SqliteStore, tool_locator::ToolPaths, youtube_api::YoutubeApiAdapter,
         yt_dlp::YtDlpAdapter,
     };
@@ -285,13 +276,12 @@ async fn regression_failed_source_probe_stops_pipeline_before_render() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        auto_editor: None,
         deno: None,
     };
     let pipeline = PipelineService::new(
         store.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         Arc::new(YoutubeApiAdapter::new()),
     );
@@ -354,7 +344,7 @@ async fn regression_failed_source_probe_stops_pipeline_before_render() {
 #[tokio::test]
 async fn regression_cancelled_attempt_must_stop_before_retry() {
     use crate::adapters::{
-        auto_editor::AutoEditorAdapter, ffmpeg_compositor::FfmpegCompositor,
+        ffmpeg_compositor::FfmpegCompositor, silence_cutter::SilenceCutter,
         sqlite_store::SqliteStore, tool_locator::ToolPaths, youtube_api::YoutubeApiAdapter,
     };
     use crate::domain::{
@@ -417,13 +407,12 @@ async fn regression_cancelled_attempt_must_stop_before_retry() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        auto_editor: None,
         deno: None,
     };
     let pipeline = PipelineService::new(
         store.clone(),
         media.clone(),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         Arc::new(YoutubeApiAdapter::new()),
     );
@@ -1470,12 +1459,12 @@ async fn render_plan_pixel_verifies_logo_opacity_0_25_50_75_100_and_transparent_
 }
 
 #[tokio::test]
-async fn end_to_end_smoke_test_auto_editor_and_single_pass_compositor() {
+async fn end_to_end_smoke_test_silence_cut_and_single_pass_compositor() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use crate::adapters::auto_editor::AutoEditorAdapter;
     use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+    use crate::adapters::silence_cutter::SilenceCutter;
     use crate::adapters::tool_locator::ToolPaths;
     use crate::adapters::yt_dlp::YtDlpAdapter;
     use crate::ports::compositor::{RenderRequest, VideoCompositorPort};
@@ -1483,9 +1472,7 @@ async fn end_to_end_smoke_test_auto_editor_and_single_pass_compositor() {
     use crate::ports::silence::SilenceAnalyzerPort;
 
     let tools = ToolPaths::discover();
-    let (Some(ffmpeg), Some(_ffprobe), Some(_ae)) =
-        (&tools.ffmpeg, &tools.ffprobe, &tools.auto_editor)
-    else {
+    let (Some(ffmpeg), Some(_)) = (&tools.ffmpeg, &tools.ffprobe) else {
         // Skip only in CI/minimal environments where media binaries are not installed.
         return;
     };
@@ -1578,13 +1565,13 @@ async fn end_to_end_smoke_test_auto_editor_and_single_pass_compositor() {
     assets.insert("logo1".into(), logo_png);
     assets.insert("bg1".into(), bg_png);
 
-    // 1. Run real auto-editor silence analysis.
-    let ae = AutoEditorAdapter::new(tools.clone());
+    // 1. Run real silence analysis.
+    let ae = SilenceCutter::new(tools.clone());
     let kept = ae
         .analyze_kept_segments(&input_mp4, &tpl.silence, Arc::new(AtomicBool::new(false)))
         .await
         .unwrap();
-    assert!(!kept.is_empty(), "auto-editor should keep speech segments");
+    assert!(!kept.is_empty(), "the cutter should keep speech segments");
     let kept_total: f64 = kept.iter().map(|s| s.end_sec - s.start_sec).sum();
     assert!(
         kept_total < 5.2,
@@ -1870,8 +1857,8 @@ fn self_update_semver_comparison_handles_v_prefix_and_ordering() {
 
 #[tokio::test]
 async fn local_video_silence_cut_preserves_original_file() {
-    use crate::adapters::auto_editor::AutoEditorAdapter;
     use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+    use crate::adapters::silence_cutter::SilenceCutter;
     use crate::adapters::sqlite_store::SqliteStore;
     use crate::adapters::tool_locator::ToolPaths;
     use crate::adapters::youtube_api::YoutubeApiAdapter;
@@ -1885,8 +1872,7 @@ async fn local_video_silence_cut_preserves_original_file() {
     use std::sync::Arc;
 
     let tools = ToolPaths::discover();
-    let (Some(ffmpeg), Some(_), Some(_)) = (&tools.ffmpeg, &tools.ffprobe, &tools.auto_editor)
-    else {
+    let (Some(ffmpeg), Some(_)) = (&tools.ffmpeg, &tools.ffprobe) else {
         return;
     };
 
@@ -1940,7 +1926,7 @@ async fn local_video_silence_cut_preserves_original_file() {
     store.save_settings(&settings).unwrap();
 
     let media = Arc::new(YtDlpAdapter::new(tools.clone()));
-    let silence = Arc::new(AutoEditorAdapter::new(tools.clone()));
+    let silence = Arc::new(SilenceCutter::new(tools.clone()));
     let compositor = Arc::new(FfmpegCompositor::new(tools.clone()));
     let publisher = Arc::new(YoutubeApiAdapter::new());
     let pipeline =
@@ -2426,8 +2412,8 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use crate::adapters::auto_editor::AutoEditorAdapter;
     use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+    use crate::adapters::silence_cutter::SilenceCutter;
     use crate::adapters::sqlite_store::SqliteStore;
     use crate::adapters::tool_locator::ToolPaths;
     use crate::adapters::yt_dlp::YtDlpAdapter;
@@ -2544,7 +2530,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
     let pipe1 = PipelineService::new(
         store1.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools.clone())),
         Arc::new(MockPublisher {
             should_fail: false,
@@ -2617,7 +2603,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
     let pipe2 = PipelineService::new(
         store2.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools.clone())),
         Arc::new(MockPublisher {
             should_fail: true,
@@ -2688,7 +2674,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
     let pipe3 = PipelineService::new(
         store2.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools.clone())),
         Arc::new(MockPublisher {
             should_fail: false,
@@ -2715,7 +2701,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
     let pipe4 = PipelineService::new(
         store2.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools.clone())),
         Arc::new(MockPublisher {
             should_fail: false,
@@ -2773,7 +2759,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
     let recovered = PipelineService::new(
         store2.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools.clone())),
         Arc::new(MockPublisher {
             should_fail: false,

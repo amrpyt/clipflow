@@ -61,7 +61,6 @@ Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "ClipFlow.exe"; Flags: ignor
 Source: "{#ToolsDir}\ffmpeg.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ToolsDir}\ffprobe.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ToolsDir}\yt-dlp.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
-Source: "{#ToolsDir}\auto-editor.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ToolsDir}\deno.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ToolsDir}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: IsWebView2RuntimeNeeded
 

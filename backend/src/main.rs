@@ -25,8 +25,8 @@ use std::sync::Arc;
 use axum::http::{HeaderValue, Method, header};
 use tower_http::cors::CorsLayer;
 
-use crate::adapters::auto_editor::AutoEditorAdapter;
 use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+use crate::adapters::silence_cutter::SilenceCutter;
 use crate::adapters::sqlite_store::SqliteStore;
 use crate::adapters::tool_locator::ToolPaths;
 use crate::adapters::tools_bootstrap::ToolsBootstrapper;
@@ -129,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("ready templates not added: {error}");
     }
     let media = Arc::new(YtDlpAdapter::new(tools.clone()));
-    let silence = Arc::new(AutoEditorAdapter::new(tools.clone()));
+    let silence = Arc::new(SilenceCutter::new(tools.clone()));
     let compositor = Arc::new(FfmpegCompositor::new(tools.clone()));
     let publisher = Arc::new(YoutubeApiAdapter::new());
 

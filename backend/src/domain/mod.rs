@@ -10,6 +10,7 @@ pub mod hook_intro;
 pub mod job;
 pub mod profile;
 pub mod sentences;
+pub mod silence_cut;
 pub mod speech;
 pub mod starter_templates;
 pub mod template;

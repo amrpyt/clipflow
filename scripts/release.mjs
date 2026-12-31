@@ -91,7 +91,6 @@ const requiredBundledTools = [
   "ffmpeg.exe",
   "ffprobe.exe",
   "yt-dlp.exe",
-  "auto-editor.exe",
   "deno.exe",
   "MicrosoftEdgeWebview2Setup.exe",
 ];

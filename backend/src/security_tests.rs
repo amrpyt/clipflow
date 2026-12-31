@@ -20,7 +20,7 @@ use crate::adapters::release_integrity::{
 use crate::adapters::sqlite_store::SqliteStore;
 use crate::adapters::tools_bootstrap::install_verified_files;
 use crate::adapters::{
-    auto_editor::AutoEditorAdapter, ffmpeg_compositor::FfmpegCompositor, tool_locator::ToolPaths,
+    ffmpeg_compositor::FfmpegCompositor, silence_cutter::SilenceCutter, tool_locator::ToolPaths,
     yt_dlp::YtDlpAdapter,
 };
 use crate::api::{
@@ -384,7 +384,7 @@ fn data_root_has_one_owner_even_on_different_ports() {
 #[tokio::test(flavor = "current_thread")]
 async fn shutdown_cancels_queued_work_and_update_reservation_excludes_jobs() {
     use crate::adapters::{
-        auto_editor::AutoEditorAdapter, ffmpeg_compositor::FfmpegCompositor,
+        ffmpeg_compositor::FfmpegCompositor, silence_cutter::SilenceCutter,
         tool_locator::ToolPaths, youtube_api::YoutubeApiAdapter, yt_dlp::YtDlpAdapter,
     };
     use crate::domain::job::JobStage;
@@ -396,7 +396,7 @@ async fn shutdown_cancels_queued_work_and_update_reservation_excludes_jobs() {
     let pipeline = PipelineService::new(
         store.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         Arc::new(YoutubeApiAdapter::new()),
     );
@@ -427,7 +427,7 @@ async fn shutdown_cancels_queued_work_and_update_reservation_excludes_jobs() {
 #[test]
 fn restart_recovers_active_jobs_but_never_retries_uncertain_uploads() {
     use crate::adapters::{
-        auto_editor::AutoEditorAdapter, ffmpeg_compositor::FfmpegCompositor,
+        ffmpeg_compositor::FfmpegCompositor, silence_cutter::SilenceCutter,
         tool_locator::ToolPaths, youtube_api::YoutubeApiAdapter, yt_dlp::YtDlpAdapter,
     };
     use crate::domain::job::JobStage;
@@ -482,14 +482,13 @@ fn restart_recovers_active_jobs_but_never_retries_uncertain_uploads() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        auto_editor: None,
         deno: None,
     };
     // Constructing the actual pipeline is startup recovery; all adapters stay inert.
     let _pipeline = PipelineService::new(
         reopened.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         Arc::new(YoutubeApiAdapter::new()),
     );
@@ -524,7 +523,7 @@ fn restart_recovers_active_jobs_but_never_retries_uncertain_uploads() {
 #[tokio::test(flavor = "current_thread")]
 async fn shutdown_waits_for_fake_worker_to_finish_and_persist_cancellation() {
     use crate::adapters::{
-        auto_editor::AutoEditorAdapter, ffmpeg_compositor::FfmpegCompositor,
+        ffmpeg_compositor::FfmpegCompositor, silence_cutter::SilenceCutter,
         tool_locator::ToolPaths, youtube_api::YoutubeApiAdapter,
     };
     use crate::domain::{
@@ -594,13 +593,12 @@ async fn shutdown_waits_for_fake_worker_to_finish_and_persist_cancellation() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        auto_editor: None,
         deno: None,
     };
     let pipeline = PipelineService::new(
         store.clone(),
         media.clone(),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         Arc::new(YoutubeApiAdapter::new()),
     );
@@ -650,7 +648,7 @@ async fn shutdown_waits_for_fake_worker_to_finish_and_persist_cancellation() {
 #[test]
 fn restart_cleans_only_owned_incomplete_workspaces_and_preserves_committed_outputs() {
     use crate::adapters::{
-        auto_editor::AutoEditorAdapter, ffmpeg_compositor::FfmpegCompositor,
+        ffmpeg_compositor::FfmpegCompositor, silence_cutter::SilenceCutter,
         tool_locator::ToolPaths, workspace::JobWorkspaceManager, youtube_api::YoutubeApiAdapter,
         yt_dlp::YtDlpAdapter,
     };
@@ -814,13 +812,12 @@ fn restart_cleans_only_owned_incomplete_workspaces_and_preserves_committed_outpu
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        auto_editor: None,
         deno: None,
     };
     let _pipeline = PipelineService::try_new_with_workspace_root(
         reopened.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         Arc::new(YoutubeApiAdapter::new()),
         &workspace_root,
@@ -1274,7 +1271,7 @@ async fn upload_crash_child() {
     let service = PipelineService::new(
         store,
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         publisher,
     );
@@ -1408,7 +1405,7 @@ fn forced_process_kill_during_fake_upload_recovers_without_duplicate_publish() {
         let _recovered = PipelineService::new(
             store.clone(),
             Arc::new(YtDlpAdapter::new(tools.clone())),
-            Arc::new(AutoEditorAdapter::new(tools.clone())),
+            Arc::new(SilenceCutter::new(tools.clone())),
             Arc::new(FfmpegCompositor::new(tools)),
             Arc::new(CrashPublisher {
                 marker: marker.clone(),

@@ -8,8 +8,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::http::Request;
 
-use crate::adapters::auto_editor::AutoEditorAdapter;
 use crate::adapters::ffmpeg_compositor::FfmpegCompositor;
+use crate::adapters::silence_cutter::SilenceCutter;
 use crate::adapters::sqlite_store::SqliteStore;
 use crate::adapters::tool_locator::ToolPaths;
 use crate::adapters::tools_bootstrap::ToolsBootstrapper;
@@ -113,7 +113,7 @@ async fn upload_finishes_after_the_client_disconnects() {
     let pipeline = PipelineService::new(
         store.clone(),
         Arc::new(YtDlpAdapter::new(tools.clone())),
-        Arc::new(AutoEditorAdapter::new(tools.clone())),
+        Arc::new(SilenceCutter::new(tools.clone())),
         Arc::new(FfmpegCompositor::new(tools)),
         Arc::new(SlowPublisher),
     );
