@@ -98,6 +98,7 @@ fn ready_job(output_file_path: Option<String>) -> BulkJob {
         youtube_url: None,
         error: None,
         warnings: Vec::new(),
+        download_only: false,
         created_at: crate::domain::time::utc_now_rfc3339(),
     }
 }

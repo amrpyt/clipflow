@@ -7,6 +7,7 @@ import type { ClipPartProps } from "./clipContext";
 /** Editor preview, hook intro and auto publish. */
 export function ClipOutput({ row, idx, parsedFrom, parsedTo, studio }: ClipPartProps) {
   const { updateRow, handleSelectRowChannel, accounts, compositions, onNotify, onConnectYoutube, onEditFrame } = studio;
+  if (row.downloadOnly) return null;
   return (
     <>
       {/* Template Preview Strip */}

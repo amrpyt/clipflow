@@ -13,6 +13,7 @@ export interface ClipDraft {
   localSourcePath?: string | null;
   templateId?: string | null;
   forceNeutral?: boolean;
+  downloadOnly?: boolean;
   targetAccountId?: string | null;
   hookIntro?: HookIntroConfig | null;
   autoPublish?: PublishRequest | null;
@@ -40,13 +41,14 @@ export function buildClipRequests(
       r.title.trim() ||
       (isLocal ? r.localFileName.replace(/\.[^.]+$/, "") : r.meta?.title) ||
       `مقطع #${i + 1}`;
-    const rowTpl = r.templateId || null;
-    const forceNeutral = r.templateSource === "manual" && !r.templateId;
+    const downloadOnly = !!r.downloadOnly;
+    const rowTpl = downloadOnly ? null : r.templateId || null;
+    const forceNeutral = downloadOnly || (r.templateSource === "manual" && !r.templateId);
     const rowAcc = r.targetAccountId || null;
-    const rowHook = r.hookIntro.enabled && r.hookIntro.moments.length > 0 ? r.hookIntro : null;
+    const rowHook = !downloadOnly && r.hookIntro.enabled && r.hookIntro.moments.length > 0 ? r.hookIntro : null;
 
     let rowAutoPublish: PublishRequest | null = null;
-    if (r.autoPublish.enabled) {
+    if (!downloadOnly && r.autoPublish.enabled) {
       const effectiveAcc = r.targetAccountId || accounts[0]?.id || "";
       if (!effectiveAcc) {
         return { error: `في «مقطع #${i + 1}» فعّلت النشر التلقائي بدون ربط قناة يوتيوب. اربط قناتك أولاً.` };
@@ -77,6 +79,7 @@ export function buildClipRequests(
         localSourcePath: localPath || null,
         templateId: rowTpl,
         forceNeutral,
+        downloadOnly,
         targetAccountId: rowAcc,
         hookIntro: rowHook,
         autoPublish: rowAutoPublish,
@@ -109,6 +112,7 @@ export function buildClipRequests(
           localSourcePath: localPath || null,
           templateId: rowTpl,
           forceNeutral,
+          downloadOnly,
           targetAccountId: rowAcc,
           hookIntro: rowHook,
           autoPublish: rowAutoPublish,

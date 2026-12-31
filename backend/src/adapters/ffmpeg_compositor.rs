@@ -221,6 +221,21 @@ pub fn build_concat_audio_manifest(input_video: &Path, segs: &[KeptSegment]) -> 
     out
 }
 
+/// Neutral layout at the source's own size, for keeping a clip as it is.
+pub fn source_sized_layout(
+    input: &Path,
+) -> AppResult<crate::domain::composition::CompositionDocument> {
+    let (width, height) = crate::adapters::tool_locator::ToolPaths::discover()
+        .ffprobe
+        .and_then(|ffprobe| probe_video_dimensions(&ffprobe, input))
+        .ok_or_else(|| DomainError::Tool("could not read the video size".into()))?;
+    let even = |side: u32| side.clamp(128, 7680) & !1;
+    let mut layout = crate::domain::composition::CompositionDocument::neutral();
+    layout.canvas.width = even(width);
+    layout.canvas.height = even(height);
+    Ok(layout)
+}
+
 fn probe_video_dimensions(ffprobe: &Path, input: &Path) -> Option<(u32, u32)> {
     let clean_input = crate::adapters::tool_locator::ffmpeg_friendly_path(input);
     let out = bg_command(ffprobe)

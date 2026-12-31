@@ -20,6 +20,8 @@ export interface ClipRow {
   title: string;
   templateId: string;
   templateSource: "manual" | "auto";
+  /** Keep the clip as it is: source size, no template, no hook, no auto publish. */
+  downloadOnly?: boolean;
   targetAccountId: string;
   hookIntro: HookIntroConfig;
   autoPublish: AutoPublishDraft;
