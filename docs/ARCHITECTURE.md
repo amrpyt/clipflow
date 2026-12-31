@@ -6,67 +6,63 @@
 
 ## دلوقتي
 
-| المكان | المسؤولية |
-|---|---|
-| `backend/src/domain/` | قواعد المشروع بدون أي اتصال بالملفات أو الشبكة |
-| `backend/src/ports/` | العقود (traits) بين المنطق والعالم الخارجي |
-| `backend/src/adapters/` | التنفيذ: FFmpeg، yt-dlp، SQLite، يوتيوب، التحديث |
-| `backend/src/services/` | الـ pipeline (`worker_pool.rs`) وخطوة الهوك (`hook_step.rs`) |
-| `backend/src/api/` | الـ endpoints |
-| `frontend/src/app/` | الهيكل العام: الهيدر، لوحة الأوامر، التحديث، تجهيز المحرك |
-| `frontend/src/features/studio/` | كروت المقاطع (`clip/`)، المسودة، الاستيراد، إرسال المهام |
-| `frontend/src/features/queue/` | قائمة الإنتاج وحالة المهام (`useJobs.ts`) |
-| `frontend/src/features/editor/` | محرر القوالب |
-| `frontend/src/features/profiles/`، `settings/` | البروفايلات والإعدادات |
-| `frontend/src/shared/` | `ui/` مكونات عامة، `lib/` دوال مشتركة، `api.ts`، `types.ts` |
-
-**اتعمل:** الواجهة اترتبت حسب الميزة، و`App.tsx` و`DiscoverPage.tsx` اتقسموا من غير تغيير سلوك.
-
-**لسه:** ملفات كبيرة (`QueuePage.tsx`، ملفات المحرر، `HookIntroPanel.tsx`)، وترتيب الـ backend
-(`worker_pool.rs`، `yt_dlp.rs`)، واختبار قواعد الاستيراد.
-
-خطة الميزات الجاية في [ROADMAP.md](ROADMAP.md).
-
-## الهدف
-
-نحافظ على طبقات الـ backend (سليمة) ونقسم الملفات. والـ frontend يتقسم حسب الميزة.
-
 ```
 backend/src/
-  domain/        قواعد بحتة
-  ports/         العقود
-  pipeline/      ملف لكل خطوة: queue, acquire, silence, render, hook, publish
-  adapters/      فولدر لكل أداة خارجية: ffmpeg/, ytdlp/, youtube/, storage/, system/, update/
-  api/           ملف لكل ميزة: jobs, media, templates, accounts, settings, system
+  domain/              قواعد بحتة (ما تعرفش حاجة عن الملفات أو الشبكة)
+  ports/               العقود (traits)
+  services/pipeline/   رحلة المهمة، ملف لكل خطوة
+    execute.rs           ترتيب الخطوات
+    acquire.rs           1. تجهيز المصدر (ملف محلي أو تحميل)
+    silence.rs           2. تحليل السكتات
+    render.rs            3. رندر القالب
+    hook_step.rs         4. انترو الهوك
+    finish.rs            5. حفظ الناتج وتعليم المهمة "جاهز"
+    publish.rs           6. الرفع
+    queue.rs / run.rs / recovery.rs / activity.rs / limits.rs / progress.rs
+  adapters/
+    yt_dlp/              تحميل، ترانسكريبت (transcript.rs)، waveform، cookies
+    hook_compiler/       رندر الهوك: render، silence، badge، probe
+    speech_detector.rs   فين الكلام في الصوت (earshot)
+    *.rs                 ffmpeg_compositor، sqlite_store، youtube_api، self_update ...
+  api/                 ملف لكل موضوع: jobs, enqueue, publish, accounts, media, templates, system
 
 frontend/src/
-  app/           الهيكل العام والتنقل
+  app/                 الهيكل العام: الهيدر، لوحة الأوامر، التحديث
   features/
-    studio/      كروت المقاطع، المسودة، إرسال المهام
-    queue/       قائمة الإنتاج، كارت المهمة، نافذة النشر
-    editor/      محرر القوالب
-    channels/  profiles/  settings/  update/
-  shared/
-    ui/          مكونات عامة بدون منطق
-    api/         الاتصال بالـ backend + الأنواع المتولدة
+    studio/              كروت المقاطع (clip/)، انترو الهوك (hook/)، المسودة، الإرسال
+    queue/               قائمة الإنتاج: كارت المهمة، نافذة النشر، المعاينة
+    editor/              محرر القوالب (inspector/ تبويب لكل ملف)
+    profiles/  settings/
+  shared/              ui/ مكونات عامة، lib/ دوال مشتركة، api.ts، types.ts
 ```
 
-## القواعد (يحرسها اختبار، مش الذاكرة)
+## القواعد (يحرسها اختبار)
 
-1. `domain/` ما يستوردش من `adapters/` ولا `api/`.
-2. ميزة في `features/` ما تستوردش من ميزة تانية، بس من `shared/`.
-3. الأنواع المشتركة بين Rust وTypeScript تتولد من Rust، ما تتكتبش مرتين.
-4. ملف عدّى 300 سطر تقريباً يتقسم.
-5. ما نضيفش abstraction غير لما يبقى فيه استخدامين فعليين (YAGNI).
+`backend/src/architecture_tests.rs` و`frontend/src/__tests__/architecture.test.ts`:
+
+1. `domain/` ما يستوردش من أي طبقة تانية.
+2. `ports/` تعرف `domain/` بس.
+3. `adapters/` ما تستوردش من `services/` ولا `api/`، و`services/` ما تستوردش من `api/`.
+4. ميزة في `features/` ما تستوردش من ميزة تانية ولا من `app/`.
+5. `shared/` ما تعرفش حاجة عن `app/` ولا `features/`.
+
+قواعد بالمراجعة (مفيش اختبار): ملف عدّى 300 سطر تقريباً يتراجع هل فيه موضوعين،
+وما نضيفش abstraction غير لما يبقى فيه استخدامين فعليين (YAGNI).
 
 ## أضيف ميزة فين؟
 
 | الميزة | الأماكن |
 |---|---|
-| خطوة معالجة جديدة (مثلاً ترجمة تلقائية) | ملف في `pipeline/` + حقل في `domain/` + اختيار في `features/studio/` |
-| منصة نشر جديدة (مثلاً TikTok) | عقد في `ports/` + فولدر في `adapters/` + `features/channels/` |
-| فلتر أو تأثير فيديو | `adapters/ffmpeg/` + `features/editor/` |
-| إعداد جديد | `domain/` + `api/settings` + `features/settings/` |
+| خطوة معالجة جديدة (مثلاً ترجمة تلقائية) | ملف في `services/pipeline/` + سطر في `execute.rs` + حقل في `domain/` + اختيار في `features/studio/` |
+| منصة نشر جديدة (مثلاً TikTok) | عقد في `ports/` + adapter + `api/accounts.rs` |
+| تحسين الهوك | `domain/hook_intro.rs` (الاختيار)، `sentences.rs` (الجمل)، `speech.rs` (فين يقص) + `adapters/hook_compiler/` (الرندر) + `features/studio/hook/` |
+| فلتر أو تأثير فيديو | `adapters/ffmpeg_compositor.rs` + `features/editor/` |
+| إعداد جديد | `domain/auth.rs` + `api/system.rs` + `features/settings/` |
+
+**ملفات لسه كبيرة:** `EditorCanvas.tsx`، `TemplateStudioPage.tsx`، `stat-cards.tsx`، `ffmpeg_compositor.rs`،
+`sqlite_store.rs`، `self_update.rs`، `workspace.rs`. كل واحد موضوع واحد، فيتقسم لما نشتغل فيه.
+
+خطة الميزات الجاية في [ROADMAP.md](ROADMAP.md).
 
 ## مكتبات GitHub (فحص 2026-12-31)
 
@@ -84,6 +80,6 @@ frontend/src/
 
 ## ترتيب التنفيذ
 
-1. إعادة تنظيم: **نقل وتقسيم بس، من غير تغيير سلوك**، والاختبارات تعدي بعد كل خطوة.
-2. CI + اختبار قواعد الاستيراد.
+1. ~~إعادة تنظيم: نقل وتقسيم من غير تغيير سلوك، واختبار قواعد الاستيراد.~~ اتعمل.
+2. CI يشغل الاختبارات.
 3. تخفيف المحركات (quickjs، silencedetect، FFmpeg shared)، كل واحدة لوحدها بقياس قبل وبعد.

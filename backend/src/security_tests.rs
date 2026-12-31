@@ -39,7 +39,7 @@ use crate::domain::template::{
 };
 use crate::ports::repository::StorePort;
 use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
-use crate::services::worker_pool::PipelineService;
+use crate::services::pipeline::PipelineService;
 use crate::should_replace_running_version;
 use async_trait::async_trait;
 use sha2::Digest;
@@ -388,7 +388,7 @@ async fn shutdown_cancels_queued_work_and_update_reservation_excludes_jobs() {
         tool_locator::ToolPaths, youtube_api::YoutubeApiAdapter, yt_dlp::YtDlpAdapter,
     };
     use crate::domain::job::JobStage;
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
     use std::sync::Arc;
     let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(SqliteStore::open(&tmp.path().join("test.sqlite")).unwrap());
@@ -431,7 +431,7 @@ fn restart_recovers_active_jobs_but_never_retries_uncertain_uploads() {
         tool_locator::ToolPaths, youtube_api::YoutubeApiAdapter, yt_dlp::YtDlpAdapter,
     };
     use crate::domain::job::JobStage;
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
     use std::sync::Arc;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -533,7 +533,7 @@ async fn shutdown_waits_for_fake_worker_to_finish_and_persist_cancellation() {
         job::JobStage,
     };
     use crate::ports::media_source::{AcquisitionResult, MediaSourcePort, SectionDownloadRequest};
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
     use std::{
         path::Path,
         sync::{
@@ -655,7 +655,7 @@ fn restart_cleans_only_owned_incomplete_workspaces_and_preserves_committed_outpu
         yt_dlp::YtDlpAdapter,
     };
     use crate::domain::job::{JobStage, JobWorkspaceRecord};
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
     use std::sync::Arc;
 
     let temp = tempfile::tempdir().unwrap();

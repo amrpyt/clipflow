@@ -143,7 +143,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ videoTitle, clipStartSec, clipEndSec, hookCount, segments }),
     }),
-  parseHooks: (text: string, clipStartSec?: number, clipEndSec?: number) => {
+  parseHooks: (
+    text: string,
+    clipStartSec?: number,
+    clipEndSec?: number,
+    segments: TranscriptSegment[] = [],
+  ) => {
     const hasRange = clipStartSec != null && clipEndSec != null
       && Number.isFinite(clipStartSec) && Number.isFinite(clipEndSec)
       && clipStartSec >= 0 && clipEndSec > clipStartSec;
@@ -151,6 +156,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({
         text,
+        segments,
         clipStartSec: hasRange ? clipStartSec : null,
         clipEndSec: hasRange ? clipEndSec : null,
       }),

@@ -175,6 +175,17 @@ fn parses_json3_and_vtt_transcripts_and_builds_prompts() {
     assert_eq!(segs.len(), 1);
     assert_eq!(segs[0].text, "مرحبا بكم");
 
+    assert!(segs[0].words.is_empty(), "no offsets means no word timing");
+    let timed = parse_json3_transcript(
+        r#"{"events":[{"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"مرحبا"},{"utf8":" بكم","tOffsetMs":400}]}]}"#,
+    );
+    let words: Vec<(f64, &str)> = timed[0]
+        .words
+        .iter()
+        .map(|w| (w.start_sec, w.text.as_str()))
+        .collect();
+    assert_eq!(words, [(1.5, "مرحبا"), (1.9, "بكم")]);
+
     let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n<c>أهلاً</c> بالجميع\n";
     let segs2 = parse_vtt_transcript(vtt);
     assert_eq!(segs2.len(), 1);
@@ -380,7 +391,7 @@ async fn regression_failed_source_probe_stops_pipeline_before_render() {
         job::{BulkJob, JobStage},
     };
     use crate::ports::repository::StorePort;
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
     use std::sync::Arc;
 
     let dir = tempfile::tempdir().unwrap();
@@ -475,7 +486,7 @@ async fn regression_cancelled_attempt_must_stop_before_retry() {
         media_source::{AcquisitionResult, MediaSourcePort, SectionDownloadRequest},
         repository::StorePort,
     };
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
     use std::{
         path::Path,
         sync::{Arc, atomic::AtomicBool},
@@ -1990,7 +2001,7 @@ async fn local_video_silence_cut_preserves_original_file() {
     use crate::domain::template::SilenceConfig;
     use crate::ports::media_source::MediaSourcePort;
     use crate::ports::repository::StorePort;
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
     use std::sync::Arc;
 
     let tools = ToolPaths::discover();
@@ -2475,25 +2486,30 @@ fn hook_intro_prompt_parser_and_local_suggester() {
             start_sec: 2.0,
             end_sec: 5.0,
             text: "أهلاً بكم في البث".into(),
+            words: Vec::new(),
         },
         TranscriptSegment {
             start_sec: 15.0,
             end_sec: 19.0,
             text: "مفاجأة خطيرة واعتراف صادم!".into(),
+            words: Vec::new(),
         },
         TranscriptSegment {
             start_sec: 35.0,
             end_sec: 39.0,
             text: "مستحيل! فين الدليل على الكلام ده؟".into(),
+            words: Vec::new(),
         },
         TranscriptSegment {
             start_sec: 60.0,
             end_sec: 64.0,
             text: "تحدي مفتوح ورد قاضي!".into(),
+            words: Vec::new(),
         },
     ];
     let prompt = build_hook_finder_prompt("مناظرة قوية", 0.0, 120.0, 3, &segs);
-    assert!(prompt.contains("HOOK: MM:SS - MM:SS"));
+    assert!(prompt.contains("HOOK: 12-13"));
+    assert!(prompt.contains("[2] (00:15)"), "{prompt}");
     assert!(prompt.contains("مفاجأة خطيرة"));
 
     let ai_reply = "\
@@ -2502,12 +2518,21 @@ fn hook_intro_prompt_parser_and_local_suggester() {
 - HOOK: 00:35 → 00:39 | سؤال خطير
 3) `01:00 إلى 01:04` - رد قاضي
 ";
-    let parsed = parse_hook_response(ai_reply);
+    let sentences = crate::domain::sentences::split_sentences(&segs);
+    let parsed = parse_hook_response(ai_reply, &sentences);
     assert_eq!(parsed.len(), 3);
     assert_eq!(parsed[0].start_sec, 15.0);
     assert_eq!(parsed[0].end_sec, 19.0);
     assert_eq!(parsed[1].start_sec, 35.0);
     assert_eq!(parsed[2].start_sec, 60.0);
+
+    let numbered = parse_hook_response(
+        "- **HOOK: 2 | اعتراف**\nHOOK 2: [3-4] | مع بعض\nHOOK: 99 | مش موجود",
+        &sentences,
+    );
+    let ranges: Vec<(f64, f64)> = numbered.iter().map(|m| (m.start_sec, m.end_sec)).collect();
+    assert_eq!(ranges, [(15.0, 19.0), (35.0, 50.0)]);
+    assert_eq!(numbered[0].label, "اعتراف");
 
     let suggested = suggest_hook_moments(&segs, 0.0, 120.0, 3);
     assert_eq!(suggested.len(), 3);
@@ -2533,7 +2558,7 @@ async fn auto_publish_executes_after_render_and_preserves_file_on_failure() {
     use crate::domain::template::SilenceConfig;
     use crate::ports::repository::StorePort;
     use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
-    use crate::services::worker_pool::PipelineService;
+    use crate::services::pipeline::PipelineService;
 
     struct MockPublisher {
         should_fail: bool,

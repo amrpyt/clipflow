@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::adapters::speech_detector::{LOOK_AHEAD_SEC, LOOK_BEHIND_SEC, snap_range};
 use crate::api::AppState;
 use crate::domain::captions::{CaptionCue, format_srt};
 use crate::domain::clip::{
@@ -214,6 +215,9 @@ pub(super) async fn build_hook_prompt(Json(body): Json<HookPromptBody>) -> Json<
 #[serde(rename_all = "camelCase")]
 pub(super) struct ParseHooksBody {
     text: String,
+    /// Needed when the reply names sentence numbers.
+    #[serde(default)]
+    segments: Vec<TranscriptSegment>,
     #[serde(default)]
     clip_start_sec: Option<f64>,
     #[serde(default)]
@@ -221,7 +225,12 @@ pub(super) struct ParseHooksBody {
 }
 
 pub(super) async fn parse_hooks(Json(body): Json<ParseHooksBody>) -> Json<Value> {
-    let moments = parse_hook_response_in_range(&body.text, body.clip_start_sec, body.clip_end_sec);
+    let moments = parse_hook_response_in_range(
+        &body.text,
+        &body.segments,
+        body.clip_start_sec,
+        body.clip_end_sec,
+    );
     Json(json!({ "moments": moments }))
 }
 
@@ -320,6 +329,9 @@ pub(super) async fn preview_hook_clip(
     let work = crate::adapters::workspace::managed_tempdir(".tmp-hook-prev-")?;
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let out_mp4 = work.path().join("preview.mp4");
+    let ffmpeg = crate::adapters::tool_locator::find_tool("ffmpeg")
+        .ok_or_else(|| DomainError::Tool("ffmpeg not found".into()))?;
+    let snap = effects.as_ref().is_some_and(|cfg| cfg.snap_to_speech);
     let section =
         async |start: f64, end: f64, dir: PathBuf| -> Result<(PathBuf, f64), DomainError> {
             if let Some(path) = &local {
@@ -348,9 +360,36 @@ pub(super) async fn preview_hook_clip(
             ))
         };
     let mut sections = Vec::new();
-    for (i, &(s, e)) in ranges.iter().enumerate() {
-        let (path, start) = section(s, e, work.path().join(format!("moment-{i}"))).await?;
-        sections.push((path, start, start + (e - s)));
+    for (i, range) in ranges.iter_mut().enumerate() {
+        let (s, e) = *range;
+        // Fetch some room around the moment, then cut where the render would.
+        let (ahead, behind) = if snap {
+            (LOOK_BEHIND_SEC.min(s), LOOK_AHEAD_SEC)
+        } else {
+            (0.0, 0.0)
+        };
+        let dir = work.path().join(format!("moment-{i}"));
+        let (path, fetched) = section(s - ahead, e + behind, dir).await?;
+        let (mut start, mut end) = (fetched + ahead, fetched + ahead + (e - s));
+        if snap {
+            let (ffmpeg, source, cancel) = (ffmpeg.clone(), path.clone(), cancel.clone());
+            let requested = (start, end);
+            (start, end) = tokio::task::spawn_blocking(move || {
+                snap_range(&ffmpeg, &source, requested.0, requested.1, &cancel)
+            })
+            .await
+            .map_err(|e| DomainError::Tool(format!("task join error: {e}")))?;
+            *range = (s + start - requested.0, e + end - requested.1);
+        }
+        sections.push((path, start, end));
+    }
+    // The render fuses moments that grew into each other; don't play those words twice here.
+    for i in 1..sections.len() {
+        let overlap = (ranges[i - 1].1 - ranges[i].0)
+            .min(ranges[i].1 - ranges[i].0 - 0.5)
+            .max(0.0);
+        ranges[i].0 += overlap;
+        sections[i].1 += overlap;
     }
     let (main_path, seek, length) = if effects.is_none() {
         (
@@ -372,9 +411,6 @@ pub(super) async fn preview_hook_clip(
         (path, start, 2.0)
     };
     let out_clone = out_mp4.clone();
-    let ffmpeg = crate::adapters::tool_locator::find_tool("ffmpeg")
-        .ok_or_else(|| DomainError::Tool("ffmpeg not found".into()))?;
-
     tokio::task::spawn_blocking(move || {
         use crate::adapters::process::BoundedCommand;
         let out = crate::adapters::tool_locator::bg_command(&ffmpeg)

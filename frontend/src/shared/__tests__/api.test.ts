@@ -4,9 +4,10 @@ import { api } from "@/shared/api";
 test("hook parsing retains a zero start timestamp", async () => {
   const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"moments":[]}'));
   try {
-    await api.parseHooks("test", 0, 12);
+    const segments = [{ startSec: 1, endSec: 4, text: "جملة" }];
+    await api.parseHooks("HOOK: 1", 0, 12, segments);
     expect(JSON.parse(fetchSpy.mock.calls[0][1]!.body as string)).toEqual({
-      text: "test", clipStartSec: 0, clipEndSec: 12,
+      text: "HOOK: 1", segments, clipStartSec: 0, clipEndSec: 12,
     });
   } finally { fetchSpy.mockRestore(); }
 });

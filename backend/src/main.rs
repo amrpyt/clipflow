@@ -9,6 +9,8 @@ mod ports;
 mod services;
 
 #[cfg(test)]
+mod architecture_tests;
+#[cfg(test)]
 mod reliability_tests;
 #[cfg(test)]
 mod security_tests;
@@ -29,7 +31,7 @@ use crate::adapters::tools_bootstrap::ToolsBootstrapper;
 use crate::adapters::youtube_api::YoutubeApiAdapter;
 use crate::adapters::yt_dlp::YtDlpAdapter;
 use crate::api::AppState;
-use crate::services::worker_pool::PipelineService;
+use crate::services::pipeline::PipelineService;
 
 fn data_root() -> PathBuf {
     crate::adapters::tool_locator::app_data_root()

@@ -1,5 +1,5 @@
 import { createDefaultAutoPublish, type AutoPublishDraft } from "./AutoPublishPanel";
-import { createDefaultHookIntro } from "./HookIntroPanel";
+import { createDefaultHookIntro } from "@/features/studio/hook/defaultHookIntro";
 import type { HookIntroConfig, TranscriptSegment, VideoMetadata } from "@/shared/types";
 
 /** One clip card: what the user typed plus what we fetched for it. */

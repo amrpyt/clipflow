@@ -82,7 +82,7 @@ pub fn run_desktop_shell(
     url: String,
     port: u16,
     data_root: std::path::PathBuf,
-    pipeline: crate::services::worker_pool::PipelineService,
+    pipeline: crate::services::pipeline::PipelineService,
     rt: tokio::runtime::Runtime,
     server_task: tokio::task::JoinHandle<()>,
     mut event_loop: tao::event_loop::EventLoop<DesktopCommand>,

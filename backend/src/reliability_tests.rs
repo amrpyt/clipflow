@@ -23,7 +23,7 @@ use crate::domain::template::SilenceConfig;
 use crate::ports::repository::StorePort;
 use crate::ports::silence::{KeptSegment, SilenceAnalyzerPort};
 use crate::ports::youtube_publisher::{UploadedVideo, YoutubePublisherPort};
-use crate::services::worker_pool::PipelineService;
+use crate::services::pipeline::PipelineService;
 
 struct SlowPublisher;
 

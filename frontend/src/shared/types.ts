@@ -29,6 +29,8 @@ export interface TranscriptSegment {
   startSec: number;
   endSec: number;
   text: string;
+  /** Present for YouTube auto captions; sent back to the server to build sentences. */
+  words?: { startSec: number; text: string }[];
 }
 
 export interface VideoMetadata {
@@ -236,6 +238,8 @@ export interface HookBackgroundAudioConfig {
 }
 
 export interface HookIntroConfig {
+  /** Move cuts into pauses so sentences stay whole. Defaults to on. */
+  snapToSpeech?: boolean;
   enabled: boolean;
   moments: HookMoment[];
   badgeText: string;

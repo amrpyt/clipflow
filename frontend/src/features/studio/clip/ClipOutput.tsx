@@ -1,5 +1,5 @@
 import { AutoPublishPanel } from "@/features/studio/AutoPublishPanel";
-import { HookIntroPanel } from "@/features/studio/HookIntroPanel";
+import { HookIntroPanel } from "@/features/studio/hook/HookIntroPanel";
 import { Button } from "@/shared/ui/base/buttons/button";
 import { validateClipRange } from "@/features/studio/discoverModel";
 import type { ClipPartProps } from "./clipContext";

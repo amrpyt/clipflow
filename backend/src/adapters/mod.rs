@@ -10,6 +10,7 @@ pub mod release_integrity;
 pub mod render_plan;
 pub mod secrets;
 pub mod self_update;
+pub mod speech_detector;
 pub mod sqlite_store;
 pub mod tool_locator;
 pub mod tools_bootstrap;

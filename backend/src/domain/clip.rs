@@ -61,6 +61,16 @@ pub struct TranscriptSegment {
     pub start_sec: f64,
     pub end_sec: f64,
     pub text: String,
+    /// Per-word start times, when the captions carry them (YouTube auto captions).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<TranscriptWord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptWord {
+    pub start_sec: f64,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

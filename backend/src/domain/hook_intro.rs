@@ -5,7 +5,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
-use crate::domain::clip::{TranscriptSegment, fmt_time, format_transcript_text, parse_timestamp};
+use crate::domain::clip::{TranscriptSegment, fmt_time, parse_timestamp};
+use crate::domain::sentences::{Sentence, split_sentences};
 use crate::domain::template::SilenceConfig;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,6 +147,25 @@ pub struct HookIntroConfig {
     pub silence: SilenceConfig,
     #[serde(default)]
     pub background_audio: HookBackgroundAudioConfig,
+    /// Move each moment into the pauses around it so no sentence is chopped.
+    #[serde(default = "default_snap_to_speech")]
+    pub snap_to_speech: bool,
+}
+
+fn default_snap_to_speech() -> bool {
+    true
+}
+
+/// Order moments and fuse the ones that overlap, so nothing is heard twice.
+pub fn merge_overlapping(moments: &mut Vec<HookMoment>) {
+    moments.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    moments.dedup_by(|next, kept| {
+        let overlaps = next.start_sec < kept.end_sec;
+        if overlaps {
+            kept.end_sec = kept.end_sec.max(next.end_sec);
+        }
+        overlaps
+    });
 }
 
 fn default_badge_text() -> String {
@@ -171,6 +191,7 @@ impl Default for HookIntroConfig {
             opening_impact: false,
             silence: default_hook_silence(),
             background_audio: HookBackgroundAudioConfig::default(),
+            snap_to_speech: default_snap_to_speech(),
         }
     }
 }
@@ -184,16 +205,16 @@ pub fn build_hook_finder_prompt(
     segments: &[TranscriptSegment],
 ) -> String {
     let count = hook_count.clamp(1, 6);
-    let filtered: Vec<TranscriptSegment> = if clip_end_sec > clip_start_sec {
-        segments
-            .iter()
-            .filter(|s| s.end_sec > clip_start_sec && s.start_sec < clip_end_sec)
-            .cloned()
-            .collect()
-    } else {
-        segments.to_vec()
-    };
-    let transcript = format_transcript_text(&filtered);
+    // Numbers count over the whole transcript, so they survive a change of range.
+    let transcript: String = split_sentences(segments)
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            clip_end_sec <= clip_start_sec
+                || (s.end_sec > clip_start_sec && s.start_sec < clip_end_sec)
+        })
+        .map(|(i, s)| format!("[{}] ({}) {}\n", i + 1, fmt_time(s.start_sec), s.text))
+        .collect();
     let range_note = if clip_end_sec > clip_start_sec {
         format!(
             "نطاق المقطع المحدد فقط: من {} إلى {} (ممنوع تماماً اختيار أي توقيت خارج هذا النطاق!)",
@@ -209,12 +230,13 @@ pub fn build_hook_finder_prompt(
         الفيديو: \"{video_title}\"\n\
         {range_note}\n\n\
         قواعد صارمة:\n\
-        1. اختار أقوى {count} لقطات سريعة ومثيرة (كل لقطة من 3 إلى 6 ثواني فقط) من داخل النطاق المحدد أعلاه فقط لا غير.\n\
-        2. تجنّب أول 10 ثواني من بداية المقطع عشان الكلام ما يتكررش مباشرة بعد الانترو.\n\
-        3. استخدم نفس التوقيتات المكتوبة في الترانسكريبت بالضبط، واكتب النتيجة بهذا الشكل القياسي فقط:\n\
-        HOOK: MM:SS - MM:SS | وصف قصير للقطة\n\
-        (أو HOOK: HH:MM:SS - HH:MM:SS | وصف قصير)\n\n\
-        --- الترانسكريبت بالتوقيت ---\n\
+        1. اختار أقوى {count} لقطات مثيرة من الجمل المرقمة تحت فقط.\n\
+        2. كل لقطة جملة كاملة، أو جملتين ورا بعض لو المعنى ما يكملش غير بيهم (من 3 إلى 10 ثواني).\n\
+        3. تجنّب أول 10 ثواني من بداية المقطع عشان الكلام ما يتكررش مباشرة بعد الانترو.\n\
+        4. اكتب أرقام الجمل مش التوقيتات، بهذا الشكل القياسي فقط:\n\
+        HOOK: 12 | وصف قصير للقطة\n\
+        (أو لجملتين ورا بعض: HOOK: 12-13 | وصف قصير)\n\n\
+        --- الجمل المرقمة ---\n\
         {transcript}"
     )
 }
@@ -222,10 +244,11 @@ pub fn build_hook_finder_prompt(
 /// Parse ChatGPT / Gemini responses into [`HookMoment`]s, optionally enforcing strict clip window `[clip_start, clip_end]`.
 pub fn parse_hook_response_in_range(
     input: &str,
+    segments: &[TranscriptSegment],
     clip_start_sec: Option<f64>,
     clip_end_sec: Option<f64>,
 ) -> Vec<HookMoment> {
-    let all = parse_hook_response(input);
+    let all = parse_hook_response(input, &split_sentences(segments));
     match (clip_start_sec, clip_end_sec) {
         (Some(cs), Some(ce)) if ce > cs => all
             .into_iter()
@@ -241,28 +264,48 @@ pub fn parse_hook_response_in_range(
     }
 }
 
-/// Parse ChatGPT / Gemini responses (even with markdown bullets, bolding, or Arabic dashes) into [`HookMoment`]s.
-pub fn parse_hook_response(input: &str) -> Vec<HookMoment> {
-    static HOOK_RE: OnceLock<Regex> = OnceLock::new();
-    let re = HOOK_RE.get_or_init(|| {
+/// Parse ChatGPT / Gemini responses (even with markdown bullets, bolding, or Arabic dashes) into
+/// [`HookMoment`]s. A `HOOK:` line names sentence numbers; timestamps are still understood.
+pub fn parse_hook_response(input: &str, sentences: &[Sentence]) -> Vec<HookMoment> {
+    static TIMES: OnceLock<Regex> = OnceLock::new();
+    static NUMBERS: OnceLock<Regex> = OnceLock::new();
+    let times = TIMES.get_or_init(|| {
         Regex::new(r"(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:-|–|—|→|->|to|إلى|الى|ل)\s*(\d{1,2}:\d{2}(?::\d{2})?)")
-            .expect("valid hook regex")
+            .expect("valid hook time regex")
+    });
+    let numbers = NUMBERS.get_or_init(|| {
+        Regex::new(r"(?i)HOOK\s*\d*\s*:\s*\[?\s*(\d{1,5})\s*\]?(?:\s*(?:-|–|—|,|،|\+|to|إلى|الى)\s*\[?\s*(\d{1,5})\s*\]?)?")
+            .expect("valid hook number regex")
     });
 
     let mut out = Vec::new();
     for line in input.lines() {
         let cleaned = line.replace("**", "").replace('`', "");
         let trimmed = cleaned.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(caps) = re.captures(trimmed)
-            && let (Some(a), Some(b)) = (caps.get(1), caps.get(2))
-            && let (Some(start_sec), Some(end_sec)) =
-                (parse_timestamp(a.as_str()), parse_timestamp(b.as_str()))
+        let found = if let Some(caps) = times.captures(trimmed) {
+            parse_timestamp(&caps[1])
+                .zip(parse_timestamp(&caps[2]))
+                .map(|(start, end)| (start, end, caps.get(0).map_or(0, |m| m.end())))
+        } else {
+            numbers.captures(trimmed).and_then(|caps| {
+                let end_of_match = caps.get(0).map_or(0, |m| m.end());
+                // `HOOK: 03 :..` is a broken timestamp, not sentence 3.
+                if trimmed[end_of_match..].starts_with(':') {
+                    return None;
+                }
+                let first: usize = caps[1].parse().ok()?;
+                let last: usize = caps
+                    .get(2)
+                    .map_or(Some(first), |m| m.as_str().parse().ok())?;
+                let start = sentences.get(first.checked_sub(1)?)?;
+                let end = sentences.get(last.checked_sub(1)?)?;
+                Some((start.start_sec, end.end_sec, end_of_match))
+            })
+        };
+        if let Some((start_sec, end_sec, label_from)) = found
             && end_sec > start_sec
         {
-            let label = trimmed[b.end()..]
+            let label = trimmed[label_from..]
                 .trim()
                 .trim_start_matches(['|', '-', '–', ':', ']', ')'])
                 .trim()
@@ -324,9 +367,12 @@ pub fn suggest_hook_moments(
         f64::INFINITY
     };
 
-    let mut scored: Vec<(f64, &TranscriptSegment)> = segments
+    let sentences = split_sentences(segments);
+    let mut scored: Vec<(f64, &Sentence)> = sentences
         .iter()
-        .filter(|s| s.start_sec >= min_start && s.end_sec <= max_end && s.end_sec > s.start_sec)
+        .filter(|s| {
+            s.start_sec >= min_start && s.end_sec <= max_end && s.end_sec - s.start_sec >= 1.5
+        })
         .map(|s| {
             let text = s.text.trim();
             let low = text.to_lowercase();
@@ -361,15 +407,11 @@ pub fn suggest_hook_moments(
         {
             continue;
         }
-        let s = seg.start_sec;
-        let e = (seg.end_sec.max(s + 3.5)).min(s + 5.5).min(max_end);
-        if e > s + 1.0 {
-            picked.push(HookMoment {
-                start_sec: s,
-                end_sec: e,
-                label: seg.text.trim().chars().take(55).collect(),
-            });
-        }
+        picked.push(HookMoment {
+            start_sec: seg.start_sec,
+            end_sec: seg.end_sec,
+            label: seg.text.trim().chars().take(55).collect(),
+        });
     }
     picked.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     picked
@@ -385,6 +427,18 @@ mod tests {
         assert!(config.enabled);
         assert!(!config.silence.enabled);
         assert_eq!(config.silence.threshold_db, -28.0);
+    }
+
+    #[test]
+    fn overlapping_moments_are_fused() {
+        let moment = |start_sec, end_sec| HookMoment {
+            start_sec,
+            end_sec,
+            label: String::new(),
+        };
+        let mut moments = vec![moment(20.0, 24.0), moment(10.0, 15.0), moment(14.0, 18.0)];
+        merge_overlapping(&mut moments);
+        assert_eq!(moments, vec![moment(10.0, 18.0), moment(20.0, 24.0)]);
     }
 
     #[test]

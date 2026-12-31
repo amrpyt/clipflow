@@ -1,263 +1,23 @@
-//! Modular FFmpeg Hook Intro compiler ("تشاهدون في هذا الفيديو...") with visual filter,
-//! Arabic RTL corner badge (ASS), flash transition, and lossless concat onto the main rendered video.
+//! Build and run the FFmpeg graph for the hook.
 
-use crate::adapters::process::{self, BoundedCommand};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-
-use crate::adapters::ffmpeg_compositor::parse_fps_fraction;
+use super::badge::build_hook_badge_ass;
+use super::probe::probe_duration_sec;
+use super::probe::probe_has_audio;
+use super::probe::probe_main_video;
+use super::silence::detect_silence_spans;
+use super::silence::kept_segments_from_silence_spans;
+use crate::adapters::process;
+use crate::adapters::speech_detector::analyze_speech;
 use crate::adapters::tool_locator::bg_command;
-use crate::domain::edit_plan::RationalFps;
-use crate::domain::error::{AppResult, DomainError};
-use crate::domain::hook_intro::{
-    CornerPosition, HookBackgroundAudioPreset, HookIntroConfig, HookTransition,
-};
-use crate::domain::template::SilenceConfig;
-
-fn probe_has_audio(ffprobe: &Path, media: &Path) -> bool {
-    crate::adapters::tool_locator::probe_has_audio(ffprobe, media).unwrap_or(false)
-}
-
-/// Probe `(width, height, fps_int, has_audio)` of an already-rendered main video so the hook intro
-/// matches it 100% identically for lossless `-c copy` concatenation (zero re-encode, zero A/V drift!).
-fn probe_main_video(ffprobe: &Path, main_video: &Path) -> (u32, u32, RationalFps, bool) {
-    let out = bg_command(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height,r_frame_rate",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
-            main_video,
-        ))
-        .bounded_output(30);
-    let (mut w, mut h, mut fps) = (1920u32, 1080u32, RationalFps { num: 30, den: 1 });
-    if let Ok(o) = out {
-        let s = String::from_utf8_lossy(&o.stdout);
-        let parts: Vec<&str> = s.trim().split(',').collect();
-        if parts.len() >= 2 {
-            w = parts[0].trim().parse().unwrap_or(1920);
-            h = parts[1].trim().parse().unwrap_or(1080);
-        }
-        if let Some(fr) = parts.get(2)
-            && let Some(rate) = parse_fps_fraction(fr)
-        {
-            fps = rate;
-        }
-    }
-    let has_audio =
-        crate::adapters::tool_locator::probe_has_audio(ffprobe, main_video).unwrap_or(true);
-    (w, h, fps, has_audio)
-}
-
-fn probe_duration_sec(ffprobe: &Path, media: &Path) -> f64 {
-    crate::adapters::tool_locator::probe_duration_sec(ffprobe, media).unwrap_or(0.0)
-}
-
-fn parse_silence_timestamp(line: &str, marker: &str) -> Option<f64> {
-    let (_, tail) = line.split_once(marker)?;
-    let token = tail
-        .trim_start()
-        .split(|ch: char| ch.is_whitespace() || ch == '|')
-        .next()?;
-    let value = token.parse::<f64>().ok()?;
-    value.is_finite().then_some(value)
-}
-
-fn parse_silence_spans(stderr: &str, duration_sec: f64) -> Vec<(f64, f64)> {
-    if !duration_sec.is_finite() || duration_sec <= 0.0 {
-        return Vec::new();
-    }
-    let mut open_start = None;
-    let mut spans = Vec::new();
-    for line in stderr.lines() {
-        if let Some(start) = parse_silence_timestamp(line, "silence_start:") {
-            open_start = Some(start.clamp(0.0, duration_sec));
-        }
-        if let Some(end) = parse_silence_timestamp(line, "silence_end:")
-            && let Some(start) = open_start.take()
-        {
-            let end = end.clamp(start, duration_sec);
-            if end > start {
-                spans.push((start, end));
-            }
-        }
-    }
-    if let Some(start) = open_start {
-        let start = start.clamp(0.0, duration_sec);
-        if duration_sec > start {
-            spans.push((start, duration_sec));
-        }
-    }
-    spans
-}
-
-fn kept_segments_from_silence_spans(
-    duration_sec: f64,
-    spans: &[(f64, f64)],
-    cfg: &SilenceConfig,
-) -> Vec<(f64, f64)> {
-    if !duration_sec.is_finite() || duration_sec <= 0.0 {
-        return Vec::new();
-    }
-    let margin_before = cfg.margin_before.clamp(0.0, 2.0);
-    let margin_after = cfg.margin_after.clamp(0.0, 2.0);
-    let min_clip = cfg.min_clip.clamp(0.05, 10.0);
-    let mut cursor = 0.0;
-    let mut kept = Vec::new();
-
-    for (raw_start, raw_end) in spans {
-        let start = raw_start.clamp(cursor, duration_sec);
-        let end = raw_end.clamp(start, duration_sec);
-        let cut_start = (start + margin_before).min(end);
-        let cut_end = (end - margin_after).max(cut_start);
-        if cut_start - cursor >= min_clip {
-            kept.push((cursor, cut_start));
-        }
-        cursor = cursor.max(cut_end);
-    }
-
-    if duration_sec - cursor >= min_clip {
-        kept.push((cursor, duration_sec));
-    }
-    if kept.is_empty() {
-        vec![(0.0, duration_sec)]
-    } else {
-        kept
-    }
-}
-
-fn detect_silence_spans(
-    ffmpeg: &Path,
-    raw_source: &Path,
-    start_sec: f64,
-    end_sec: f64,
-    cfg: &SilenceConfig,
-    cancel: &AtomicBool,
-) -> AppResult<Vec<(f64, f64)>> {
-    let duration_sec = end_sec - start_sec;
-    if !cfg.enabled || duration_sec <= 0.05 {
-        return Ok(Vec::new());
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err(DomainError::Tool("Cancelled by user".into()));
-    }
-
-    let threshold_db = cfg.threshold_db.clamp(-80.0, 0.0);
-    let min_cut = cfg.min_cut.clamp(0.05, 10.0);
-    let mut cmd = bg_command(ffmpeg);
-    cmd.args([
-        "-nostdin",
-        "-hide_banner",
-        "-nostats",
-        "-loglevel",
-        "info",
-        "-ss",
-    ])
-    .arg(format!("{start_sec:.6}"))
-    .arg("-i")
-    .arg(crate::adapters::tool_locator::ffmpeg_friendly_path(
-        raw_source,
-    ))
-    .arg("-t")
-    .arg(format!("{duration_sec:.6}"))
-    .args(["-map", "0:a:0", "-af"])
-    .arg(format!(
-        "silencedetect=noise={threshold_db:.2}dB:d={min_cut:.3}"
-    ))
-    .args(["-f", "null", "-"]);
-
-    let output = process::output(
-        &mut cmd,
-        Duration::from_secs(120),
-        Some(cancel),
-        1024 * 1024,
-    )
-    .map_err(|error| DomainError::Tool(format!("hook silence detection failed: {error}")))?;
-    if !output.status.success() {
-        return Err(DomainError::Tool(format!(
-            "hook silence detection failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(parse_silence_spans(
-        &String::from_utf8_lossy(&output.stderr),
-        duration_sec,
-    ))
-}
-
-fn build_hook_badge_ass(
-    badge_text: &str,
-    pos: CornerPosition,
-    cw: u32,
-    ch: u32,
-    total_dur_sec: f64,
-    monochrome: bool,
-) -> String {
-    let align = pos.ass_alignment();
-    let font_size = ((ch as f32 * 0.040).round() as u32).clamp(26, 56);
-    let margin_h = ((cw as f32 * 0.035).round() as u32).max(30);
-    let margin_v = ((ch as f32 * 0.045).round() as u32).max(30);
-    let dur = total_dur_sec.max(1.0);
-    let end_ts = fmt_ass_time(dur);
-    // Strip non-BMP symbols/emojis (which libass renders as tofu boxes on Windows) and escape ASS braces.
-    let cleaned_text: String = badge_text
-        .trim()
-        .chars()
-        .filter(|&c| (c as u32) <= 0xFFFF)
-        .collect();
-    let escaped_text = cleaned_text
-        .trim()
-        .replace('\\', " ")
-        .replace('{', "(")
-        .replace('}', ")")
-        .replace('\n', "\\N");
-    let has_arabic = escaped_text
-        .chars()
-        .any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF));
-    let safe_text = if has_arabic {
-        format!("\u{202B}{escaped_text}\u{202C}")
-    } else {
-        escaped_text
-    };
-
-    // Sleek broadcast pill fade-in / fade-out (no distracting 0.65s blinking)
-    let fade_tags = "\\fad(220,220)";
-
-    let (primary_color, outline_color, back_color) = if monochrome {
-        ("&H0038E8FF", "&H5509090B", "&H7809090B")
-    } else {
-        ("&H00FFFFFF", "&H5509090B", "&H7809090B")
-    };
-    format!(
-        "[Script Info]\n\
-        ScriptType: v4.00+\n\
-        PlayResX: {cw}\n\
-        PlayResY: {ch}\n\
-        ScaledBorderAndShadow: yes\n\n\
-        [V4+ Styles]\n\
-        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-        Style: HookBadge,Tahoma,{font_size},{primary_color},&H000000FF,{outline_color},{back_color},1,0,0,0,100,100,0,0,3,8,0,{align},{margin_h},{margin_h},{margin_v},1\n\n\
-        [Events]\n\
-        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
-        Dialogue: 0,0:00:00.00,{end_ts},HookBadge,,0,0,0,,{{{fade_tags}}}{safe_text}\n"
-    )
-}
-
-fn fmt_ass_time(sec: f64) -> String {
-    let cs = (sec.max(0.0) * 100.0).round() as u64;
-    let h = cs / 360_000;
-    let m = (cs % 360_000) / 6_000;
-    let s = (cs % 6_000) / 100;
-    let c = cs % 100;
-    format!("{h}:{m:02}:{s:02}.{c:02}")
-}
+use crate::domain::error::AppResult;
+use crate::domain::error::DomainError;
+use crate::domain::hook_intro::HookBackgroundAudioPreset;
+use crate::domain::hook_intro::HookIntroConfig;
+use crate::domain::hook_intro::HookTransition;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 /// Render the configured Hook Intro from `raw_source` (offset by `media_origin_sec`) and prepend it
 /// onto `main_video` via lossless concat, replacing `main_video` atomically on success.
@@ -351,7 +111,14 @@ pub fn render_hook_sections_with_audio(
         }
         if source_has_audio {
             let duration = end - start;
-            let spans = detect_silence_spans(ffmpeg, raw_source, start, end, &cfg.silence, cancel)?;
+            let mut spans =
+                detect_silence_spans(ffmpeg, raw_source, start, end, &cfg.silence, cancel)?;
+            // Volume alone mistakes a quiet speaker for silence.
+            if !spans.is_empty()
+                && let Ok(profile) = analyze_speech(ffmpeg, raw_source, start, end, cancel)
+            {
+                spans = profile.protect_speech(&spans, start);
+            }
             let kept = kept_segments_from_silence_spans(duration, &spans, &cfg.silence);
             let kept_duration: f64 = kept
                 .iter()
@@ -406,7 +173,8 @@ pub fn render_hook_sections_with_audio(
         ));
         if has_audio {
             filters.push(format!(
-                "[{input}:a]atrim=start={s:.3}:end={e:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo[ha{i}]"
+                "[{input}:a]atrim=start={s:.3}:end={e:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.015,afade=t=out:st={:.3}:d=0.02[ha{i}]",
+                (e - s - 0.02).max(0.0)
             ));
             concat_inputs.push_str(&format!("[hv{i}][ha{i}]"));
         } else {
@@ -732,194 +500,4 @@ pub fn render_hook_sections_with_audio(
     }
     replacement.persist(main_video).map_err(|e| e.error)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires FFmpeg and FFprobe"]
-    fn renders_hook_effects() {
-        use crate::domain::hook_intro::{HookMoment, HookVisualFilter};
-        let ffmpeg = std::path::Path::new("ffmpeg");
-        let probe = std::path::Path::new("ffprobe");
-        let temp = tempfile::tempdir().unwrap();
-        let raw = temp.path().join("source.mp4");
-        let main = temp.path().join("main.mp4");
-        assert!(
-            bg_command(ffmpeg)
-                .args([
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "testsrc2=s=320x180:r=30:d=2",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "sine=d=2:r=48000",
-                    "-ac",
-                    "2",
-                    "-c:v",
-                    "libx264"
-                ])
-                .arg(&raw)
-                .status()
-                .unwrap()
-                .success()
-        );
-        for (transition, bg_preset) in [
-            (HookTransition::Glitch, HookBackgroundAudioPreset::ClockTick),
-            (
-                HookTransition::LightPulse,
-                HookBackgroundAudioPreset::Heartbeat,
-            ),
-            (
-                HookTransition::SmoothLeft,
-                HookBackgroundAudioPreset::SuspenseDrone,
-            ),
-            (
-                HookTransition::Crossfade,
-                HookBackgroundAudioPreset::TensionPulse,
-            ),
-            (HookTransition::WhiteFlash, HookBackgroundAudioPreset::None),
-            (
-                HookTransition::FastDipToBlack,
-                HookBackgroundAudioPreset::ClockTick,
-            ),
-        ] {
-            std::fs::copy(&raw, &main).unwrap();
-            let cfg = HookIntroConfig {
-                enabled: true,
-                opening_impact: true,
-                transition,
-                visual_filter: HookVisualFilter::CinematicContrast,
-                background_audio: crate::domain::hook_intro::HookBackgroundAudioConfig {
-                    preset: bg_preset,
-                    volume: 0.24,
-                    asset_id: None,
-                },
-                moments: [0.1, 1.1]
-                    .map(|start_sec| HookMoment {
-                        start_sec,
-                        end_sec: start_sec + 0.8,
-                        label: String::new(),
-                    })
-                    .to_vec(),
-                ..Default::default()
-            };
-            render_hook_intro_and_prepend_with_audio(
-                ffmpeg,
-                probe,
-                &raw,
-                0.0,
-                &main,
-                &cfg,
-                None,
-                &AtomicBool::new(false),
-            )
-            .unwrap();
-            assert!((probe_duration_sec(probe, &main) - 3.6).abs() < 0.2);
-            assert!(probe_has_audio(probe, &main));
-        }
-    }
-
-    fn test_silence_config() -> SilenceConfig {
-        SilenceConfig {
-            enabled: true,
-            threshold_db: -32.0,
-            margin_before: 0.1,
-            margin_after: 0.2,
-            min_cut: 0.25,
-            min_clip: 0.2,
-        }
-    }
-
-    #[test]
-    fn parses_closed_and_trailing_silence_spans() {
-        let stderr = "silence_start: 1.000000\nsilence_end: 2.000000 | silence_duration: 1.000000\nsilence_start: 4.500000";
-        assert_eq!(
-            parse_silence_spans(stderr, 6.0),
-            vec![(1.0, 2.0), (4.5, 6.0)]
-        );
-    }
-
-    #[test]
-    fn removes_silence_but_keeps_configured_speech_margins() {
-        let kept = kept_segments_from_silence_spans(
-            6.0,
-            &[(1.0, 2.0), (4.0, 5.0)],
-            &test_silence_config(),
-        );
-        assert_eq!(kept, vec![(0.0, 1.1), (1.8, 4.1), (4.8, 6.0)]);
-    }
-
-    #[test]
-    fn no_detected_silence_keeps_the_complete_hook() {
-        assert_eq!(
-            kept_segments_from_silence_spans(4.0, &[], &test_silence_config()),
-            vec![(0.0, 4.0)]
-        );
-    }
-
-    #[test]
-    #[ignore = "requires FFmpeg; set CLIPFLOW_TEST_FFMPEG to run the real silencedetect integration"]
-    fn detects_silence_in_a_generated_audio_fixture() {
-        let ffmpeg = std::env::var_os("CLIPFLOW_TEST_FFMPEG")
-            .map(std::path::PathBuf::from)
-            .or_else(|| crate::adapters::tool_locator::find_tool("ffmpeg"))
-            .expect("FFmpeg is required for this integration test");
-        let temp = tempfile::tempdir().unwrap();
-        let wav = temp.path().join("speech-silence-speech.wav");
-        let mut generate = bg_command(&ffmpeg);
-        generate
-            .args([
-                "-nostdin",
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=1000:sample_rate=48000:duration=1",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=channel_layout=mono:sample_rate=48000:duration=1",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=1000:sample_rate=48000:duration=2",
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=channel_layout=mono:sample_rate=48000:duration=1",
-                "-filter_complex",
-                "[0:a][1:a][2:a][3:a]concat=n=4:v=0:a=1[a]",
-                "-map",
-                "[a]",
-                "-c:a",
-                "pcm_s16le",
-            ])
-            .arg(&wav);
-        let generated =
-            process::output(&mut generate, Duration::from_secs(60), None, 1024 * 1024).unwrap();
-        assert!(
-            generated.status.success(),
-            "fixture generation failed: {}",
-            String::from_utf8_lossy(&generated.stderr)
-        );
-
-        let cancel = AtomicBool::new(false);
-        let spans =
-            detect_silence_spans(&ffmpeg, &wav, 0.0, 5.0, &test_silence_config(), &cancel).unwrap();
-        assert_eq!(spans.len(), 2, "detected spans: {spans:?}");
-        assert!((spans[0].0 - 1.0).abs() < 0.05, "first start: {spans:?}");
-        assert!((spans[0].1 - 2.0).abs() < 0.05, "first end: {spans:?}");
-        assert!((spans[1].0 - 4.0).abs() < 0.05, "second start: {spans:?}");
-        assert!((spans[1].1 - 5.0).abs() < 0.05, "second end: {spans:?}");
-    }
 }

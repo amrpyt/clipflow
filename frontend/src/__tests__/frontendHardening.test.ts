@@ -13,7 +13,7 @@ import {
 import { parsePublishTags, validateScheduleInput } from "@/shared/lib/publishInput";
 import { singleFlight } from "@/shared/lib/singleFlight";
 import { detectSilencePresetId, SILENCE_PRESET_CONFIGS } from "@/shared/lib/silencePresets";
-import { createDefaultHookIntro } from "@/features/studio/HookIntroPanel";
+import { createDefaultHookIntro } from "@/features/studio/hook/defaultHookIntro";
 import {
   advanceChannelScheduledMs,
   applyProfileToDraft,

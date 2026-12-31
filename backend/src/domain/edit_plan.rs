@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::error::{AppResult, DomainError};
-use crate::ports::silence::KeptSegment;
 
 /// Exact rational frame rate (e.g. `30000/1001` or `60/1`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +25,13 @@ impl Default for RationalFps {
     fn default() -> Self {
         Self { num: 30, den: 1 }
     }
+}
+
+/// A kept (non-silent) media time interval `[start_sec, end_sec)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeptSegment {
+    pub start_sec: f64,
+    pub end_sec: f64,
 }
 
 /// Half-open microsecond interval `[start_us, end_us)` in local downloaded-media time.

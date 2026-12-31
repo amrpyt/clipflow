@@ -1,7 +1,10 @@
 //! Axum HTTP REST + SSE API and embedded static UI serving.
 
+mod accounts;
+mod enqueue;
 mod jobs;
 mod media;
+mod publish;
 mod system;
 mod templates;
 
@@ -23,15 +26,14 @@ use serde_json::json;
 use crate::adapters::tools_bootstrap::ToolsBootstrapper;
 use crate::desktop::DesktopCommand;
 use crate::domain::error::DomainError;
-use crate::services::worker_pool::PipelineService;
+use crate::services::pipeline::PipelineService;
 
 pub type DesktopCommandCallback = Arc<dyn Fn(DesktopCommand) -> bool + Send + Sync>;
 
 #[cfg(test)]
-pub(crate) use jobs::{
-    EnqueueBulkBody, consume_oauth_state, issue_oauth_state, select_channel_binding,
-    validate_bulk_request,
-};
+pub(crate) use accounts::{consume_oauth_state, issue_oauth_state};
+#[cfg(test)]
+pub(crate) use enqueue::{EnqueueBulkBody, select_channel_binding, validate_bulk_request};
 #[cfg(test)]
 pub(crate) use media::validate_preview_url;
 #[cfg(test)]
@@ -173,7 +175,7 @@ pub fn router(state: AppState) -> Router {
         .route("/assets/{id}", delete(templates::delete_asset))
         .route("/assets/{id}/file", get(templates::serve_asset_file))
         .route("/jobs", get(jobs::list_jobs))
-        .route("/jobs/bulk", post(jobs::enqueue_bulk))
+        .route("/jobs/bulk", post(enqueue::enqueue_bulk))
         .route("/jobs/clear-finished", post(jobs::clear_finished_jobs))
         .route("/jobs/{id}", delete(jobs::delete_job))
         .route("/jobs/{id}/video", get(jobs::stream_job_video))
@@ -181,13 +183,16 @@ pub fn router(state: AppState) -> Router {
         .route("/jobs/{id}/reveal", post(jobs::reveal_job_file))
         .route("/jobs/{id}/cancel", post(jobs::cancel_job))
         .route("/jobs/{id}/retry", post(jobs::retry_job))
-        .route("/jobs/{id}/publish", post(jobs::publish_job))
-        .route("/jobs/{id}/resolve-upload", post(jobs::resolve_upload))
+        .route("/jobs/{id}/publish", post(publish::publish_job))
+        .route("/jobs/{id}/resolve-upload", post(publish::resolve_upload))
         .route("/jobs/events", get(jobs::job_events_sse))
-        .route("/accounts", get(jobs::list_accounts))
-        .route("/accounts/{id}", delete(jobs::delete_account))
-        .route("/auth/youtube/url", get(jobs::youtube_auth_url))
-        .route("/auth/youtube/callback", get(jobs::youtube_auth_callback));
+        .route("/accounts", get(accounts::list_accounts))
+        .route("/accounts/{id}", delete(accounts::delete_account))
+        .route("/auth/youtube/url", get(accounts::youtube_auth_url))
+        .route(
+            "/auth/youtube/callback",
+            get(accounts::youtube_auth_callback),
+        );
 
     let port = state.port;
     Router::new()
