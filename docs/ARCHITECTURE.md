@@ -59,7 +59,10 @@ frontend/src/
 | فلتر أو تأثير فيديو | `adapters/ffmpeg_compositor.rs` + `features/editor/` |
 | إعداد جديد | `domain/auth.rs` + `api/system.rs` + `features/settings/` |
 
-**ملفات لسه كبيرة:** `EditorCanvas.tsx`، `TemplateStudioPage.tsx`، `stat-cards.tsx`، `ffmpeg_compositor.rs`،
+**ملفات لسه كبيرة:** `EditorCanvas.tsx`، `TemplateStudioPage.tsx`، `ffmpeg_compositor.rs`،
+
+**التنقل:** القائمة الجانبية `app/AppSidebar.tsx`، وصفحة «مكتبتي» `features/queue/LibraryPage.tsx`،
+والقوالب الجاهزة `domain/starter_templates.rs`.
 `sqlite_store.rs`، `self_update.rs`، `workspace.rs`. كل واحد موضوع واحد، فيتقسم لما نشتغل فيه.
 
 خطة الميزات الجاية في [ROADMAP.md](ROADMAP.md).

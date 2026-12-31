@@ -84,7 +84,7 @@ export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview
               {isActive && <Spinner size="xs" className="text-current" />}
               {badge.text}
             </Chip>
-            <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
+            <Chip variant="caption" color="soft" className="tabular-nums">
               {job.startSec === 0 && job.endSec === 0
                 ? "فيديو كامل"
                 : `${fmtTime(job.startSec)} → ${fmtTime(job.endSec)}`}
@@ -242,7 +242,7 @@ export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview
               {prog.cleanStatus || badge.text}
             </span>
             {isActive && prog.stagePct !== null && (
-              <Chip variant="caption" color="soft" dir="ltr" className="font-mono tabular-nums">
+              <Chip variant="caption" color="soft" className="tabular-nums">
                 {badge.text} {prog.stagePct}%
               </Chip>
             )}
