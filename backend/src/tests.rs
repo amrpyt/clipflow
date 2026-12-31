@@ -3691,14 +3691,14 @@ async fn regression_caption_cues_are_burned_into_real_exports() {
         let diff = with
             .pixels()
             .zip(plain.pixels())
-            .filter(|(a, b)| a.0 != b.0)
+            .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 24))
             .count();
         let bright = with
             .pixels()
             .filter(|p| p[0] > 170 && p[1] > 170 && p[2] > 170)
             .count();
         differences.push(diff);
-        println!("caption frame {at}s: {diff} changed pixels, {bright} bright text pixels");
+        println!("caption frame {at}s: {diff} visibly changed pixels, {bright} bright text pixels");
         if at == "2.0" {
             assert_eq!(
                 bright, 0,
@@ -3719,8 +3719,8 @@ async fn regression_caption_cues_are_burned_into_real_exports() {
         "retimed caption must remain visible after silence removal"
     );
     assert!(
-        differences[3] < 10_000,
-        "post-caption frame should differ only by small codec/filter rounding, not a subtitle line"
+        differences[3] < 100,
+        "post-caption frame should show no visible difference, only codec rounding"
     );
     let probe = std::process::Command::new(fp)
         .args([

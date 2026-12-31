@@ -219,7 +219,7 @@ pub fn compile_render_plan(
         CanvasBackground::Solid { color } => {
             let hex = sanitize_hex(color);
             filters.push(format!(
-                "color=c=0x{hex}:s={cw}x{ch}:r={fps_expr},format=rgba[bg]"
+                "color=c=0x{hex}:s={cw}x{ch}:r={fps_expr},format=yuv420p[bg]"
             ));
         }
         CanvasBackground::BlurredSource { sigma } => {
@@ -228,7 +228,7 @@ pub fn compile_render_plan(
             let s = sigma.clamp(2.0, 60.0) / 4.0;
             let (bw, bh) = ((cw / 4).max(2) & !1, (ch / 4).max(2) & !1);
             filters.push(format!(
-                "[v_bg_in]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},gblur=sigma={s:.1},scale={cw}:{ch}:flags=bilinear,setsar=1,format=rgba[bg]"
+                "[v_bg_in]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},gblur=sigma={s:.1},scale={cw}:{ch}:flags=bilinear,setsar=1,format=yuv420p[bg]"
             ));
         }
         CanvasBackground::Image { asset_id } => {
@@ -244,7 +244,7 @@ pub fn compile_render_plan(
                 framerate: (!is_still_preview).then_some(rate),
             });
             filters.push(format!(
-                "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},format=rgba[bg]"
+                "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},format=yuv420p[bg]"
             ));
         }
         CanvasBackground::Video { asset_id } => {
@@ -260,7 +260,7 @@ pub fn compile_render_plan(
                 framerate: None,
             });
             filters.push(format!(
-                "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},setsar=1,fps={fps_expr},format=rgba[bg]"
+                "[{idx}:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},setsar=1,fps={fps_expr},format=yuv420p[bg]"
             ));
         }
     }
@@ -309,7 +309,16 @@ pub fn compile_render_plan(
                         chain.push(format!("scale={vw}:{vh}:flags=lanczos,setsar=1"));
                     }
                 }
-                chain.push("format=rgba".into());
+                // An alpha plane costs time on every frame, so only layers that need one get it.
+                // `colorchannelmixer` (opacity) works on RGB only.
+                let format = if v.opacity < 0.9999 || v.transform.rotation_deg.abs() > 0.05 {
+                    "format=rgba"
+                } else if v.corner_radius > 0.0 {
+                    "format=yuva420p"
+                } else {
+                    "format=yuv420p"
+                };
+                chain.push(format.into());
                 filters.push(format!("{v_for_fg}{}[v_prep_{idx_layer}]", chain.join(",")));
 
                 let mut v_lbl = format!("[v_prep_{idx_layer}]");
