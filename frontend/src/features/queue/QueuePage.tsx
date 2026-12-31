@@ -20,6 +20,7 @@ import { isActiveJobStage } from "@/shared/lib/jobProgress";
 import { useJobActions } from "./useJobActions";
 import { usePublishForm } from "./usePublishForm";
 import { JobCard } from "./JobCard";
+import { FactoryDialog } from "./FactoryDialog";
 import { PublishDialog } from "./PublishDialog";
 import { PreviewDialog } from "./PreviewDialog";
 import { TranscriptDialog } from "./TranscriptDialog";
@@ -47,6 +48,7 @@ export const QueuePage: React.FC<Props> = ({
 }) => {
   const [page, setPage] = useState(0);
   const [previewJob, setPreviewJob] = useState<BulkJob | null>(null);
+  const [factoryJob, setFactoryJob] = useState<BulkJob | null>(null);
   const [filter, setFilter] = useState<"all" | "active" | "ready" | "done" | "failed" | "uploadUncertain">("all");
   const actions = useJobActions(onNotify, onRefresh);
   const {
@@ -277,6 +279,7 @@ export const QueuePage: React.FC<Props> = ({
               onNotify={onNotify}
               onPublish={publishForm.openPublish}
               onPreview={setPreviewJob}
+              onFactory={setFactoryJob}
             />
           ))}
         </div>
@@ -289,6 +292,13 @@ export const QueuePage: React.FC<Props> = ({
       />
 
       <PreviewDialog job={previewJob} onClose={() => setPreviewJob(null)} />
+
+      <FactoryDialog
+        job={factoryJob}
+        onClose={() => setFactoryJob(null)}
+        onNotify={onNotify}
+        onQueued={onRefresh}
+      />
 
       <TranscriptDialog
         transcript={transcriptModal}

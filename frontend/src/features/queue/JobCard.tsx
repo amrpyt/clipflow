@@ -9,6 +9,7 @@ import {
   RiFolderOpenLine,
   RiPlayCircleLine,
   RiRestartLine,
+  RiStackLine,
   RiUploadCloud2Line,
   RiYoutubeLine,
 } from "@remixicon/react";
@@ -34,6 +35,7 @@ interface Props {
   onNotify: (msg: string) => void;
   onPublish: (job: BulkJob) => void;
   onPreview: (job: BulkJob) => void;
+  onFactory: (job: BulkJob) => void;
 }
 
 function Elapsed({ createdAt }: { createdAt: string }) {
@@ -50,7 +52,7 @@ function Elapsed({ createdAt }: { createdAt: string }) {
   ) : null;
 }
 
-export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview }: Props) {
+export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview, onFactory }: Props) {
   const {
     busyJobId,
     transcriptLoadingId,
@@ -334,6 +336,16 @@ export function JobCard({ job, accounts, actions, onNotify, onPublish, onPreview
                   }
                 >
                   فتح المجلد
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiStackLine}
+                  data-testid={`factory-${job.id}`}
+                  onClick={() => onFactory(job)}
+                >
+                  نسخ بقوالب
                 </Button>
               </>
             )}
