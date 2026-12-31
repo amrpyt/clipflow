@@ -19,6 +19,8 @@ import type {
 import { localizeError } from "@/shared/lib/errorLocalization";
 import { formatQueueProgress, isActiveJobStage } from "@/shared/lib/jobProgress";
 import { AppHeader, type Tab } from "./AppHeader";
+import { AppSidebar, type Place } from "./AppSidebar";
+import { LibraryPage } from "@/features/queue/LibraryPage";
 import { AppCommandPalette } from "./AppCommandPalette";
 import { BootstrapBanner } from "./BootstrapBanner";
 import { UpdateBanner } from "./UpdateBanner";
@@ -153,6 +155,18 @@ export default function App() {
 
   const showingClips = tab === "studio" && studioView === "clips";
   const showingTemplate = tab === "studio" && studioView === "template";
+  const place: Place = settingsOpen
+    ? "settings"
+    : showingTemplate
+      ? "templates"
+      : tab;
+
+  function goTo(next: Place) {
+    if (next === "settings") openSettingsModal();
+    else if (next === "templates") openTemplateStudio();
+    else if (next === "studio") goToClips();
+    else setTab(next);
+  }
 
   return (
     <div className="min-h-screen bg-background-full text-text-primary">
@@ -169,7 +183,6 @@ export default function App() {
         checkingUpdate={checkingUpdate}
         onCheckUpdate={() => void handleCheckUpdate(true)}
         activeJobsCount={activeJobsCount}
-        readyJobsCount={readyJobsCount}
         leadActivePct={leadActivePct}
         accounts={accounts}
         connecting={connecting}
@@ -178,11 +191,13 @@ export default function App() {
         profilesCount={profiles.length}
         onOpenProfiles={openProfiles}
         onOpenPalette={() => setPaletteOpen(true)}
-        onOpenSettings={openSettingsModal}
         notify={notify}
       />
 
-      <main className="mx-auto max-w-7xl px-4 py-5">
+      <div className="flex">
+        <AppSidebar current={place} queueCount={activeJobsCount} onGo={goTo} />
+
+      <main className="mx-auto min-w-0 max-w-7xl flex-1 px-4 py-5">
         <UpdateBanner
           updateBanner={updateBanner}
           updateInfo={updateInfo}
@@ -257,7 +272,18 @@ export default function App() {
             onRefresh={refreshJobs}
           />
         )}
+        {tab === "library" && (
+          <LibraryPage
+            jobs={jobs}
+            accounts={accounts}
+            onNotify={notify}
+            onConnectYoutube={handleConnectYoutube}
+            onRefresh={refreshJobs}
+            onGoToStudio={goToClips}
+          />
+        )}
       </main>
+      </div>
 
       {hasLiveDock && (
         <LiveProductionDock jobs={jobs} onOpenProduction={() => setTab("production")} />

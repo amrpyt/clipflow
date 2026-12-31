@@ -6,10 +6,7 @@ import {
   RiFlashlightLine,
   RiMore2Fill,
   RiRefreshLine,
-  RiSettings3Line,
   RiShutDownLine,
-  RiSparkling2Line,
-  RiStackLine,
 } from "@remixicon/react";
 import { api, type UpdateInfo } from "@/shared/api";
 import { BrandLogo } from "./BrandLogo";
@@ -31,7 +28,7 @@ import { cx } from "@/shared/lib/cx";
 import { localizeError } from "@/shared/lib/errorLocalization";
 import { ChannelsMenu } from "./ChannelsMenu";
 
-export type Tab = "studio" | "production";
+export type Tab = "studio" | "production" | "library";
 
 export function AppHeader({
   tab,
@@ -43,7 +40,6 @@ export function AppHeader({
   checkingUpdate,
   onCheckUpdate,
   activeJobsCount,
-  readyJobsCount,
   leadActivePct,
   accounts,
   connecting,
@@ -52,7 +48,6 @@ export function AppHeader({
   profilesCount,
   onOpenProfiles,
   onOpenPalette,
-  onOpenSettings,
   notify,
 }: {
   tab: Tab;
@@ -64,7 +59,6 @@ export function AppHeader({
   checkingUpdate: boolean;
   onCheckUpdate: () => void;
   activeJobsCount: number;
-  readyJobsCount: number;
   leadActivePct: number;
   accounts: PublicYoutubeAccount[];
   connecting: boolean;
@@ -73,7 +67,6 @@ export function AppHeader({
   profilesCount: number;
   onOpenProfiles: () => void;
   onOpenPalette: () => void;
-  onOpenSettings: () => void;
   notify: (msg: string, tone?: "success" | "error") => void;
 }) {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -97,26 +90,9 @@ export function AppHeader({
     }
   }
 
-  const navItems: {
-    id: Tab;
-    testId: string;
-    label: string;
-    Icon: typeof RiSparkling2Line;
-    badge?: number;
-  }[] = [
-    { id: "studio", testId: "nav-studio", label: "الاستوديو", Icon: RiSparkling2Line },
-    {
-      id: "production",
-      testId: "nav-production",
-      label: "الإنتاج والنشر",
-      Icon: RiStackLine,
-      badge: activeJobsCount > 0 ? activeJobsCount : readyJobsCount > 0 ? readyJobsCount : undefined,
-    },
-  ];
-
   return (
     <header className="sticky top-0 z-30 border-b border-separator-border bg-background-primary-default/95 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-2.5">
+      <div className="flex items-center justify-between gap-4 px-4 py-2.5">
         {/* Start: Brand + Primary 2-workspace navigation */}
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2.5">
@@ -130,47 +106,6 @@ export function AppHeader({
               )}
             </div>
           </div>
-
-          <nav
-            aria-label="التنقل الرئيسي"
-            className="flex items-center gap-1 rounded-2lg bg-segmented-control-background p-1"
-          >
-            {navItems.map((item) => {
-              const selected = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={item.testId}
-                  aria-current={selected ? "page" : undefined}
-                  onClick={() => {
-                    onSelectTab(item.id);
-                  }}
-                  className={cx(
-                    "inline-flex cursor-pointer items-center gap-2 rounded-md px-3.5 py-1.5 text-body-medium transition-colors outline-none",
-                    "focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-                    selected
-                      ? "bg-segmented-control-selected-background text-text-primary shadow-2xs"
-                      : "text-text-secondary hover:text-text-primary",
-                  )}
-                >
-                  <item.Icon
-                    className={cx(
-                      "size-4 shrink-0",
-                      selected ? "text-accent-600" : "text-foreground-icon-secondary",
-                    )}
-                    aria-hidden
-                  />
-                  <span>{item.label}</span>
-                  {item.badge !== undefined && (
-                    <Counter color={selected ? "primary" : "neutral"} className="tabular-nums">
-                      {item.badge}
-                    </Counter>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
         </div>
 
         {/* End: Focused utility bar (6 clean controls max) */}
@@ -224,17 +159,6 @@ export function AppHeader({
           />
 
           <ThemeToggle appearance="segmented" size="small" />
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="small"
-            iconOnly
-            leadingIcon={RiSettings3Line}
-            aria-label="الإعدادات"
-            title="الإعدادات"
-            onClick={onOpenSettings}
-          />
 
           {/* Secondary app actions tucked cleanly into BoardUI Dropdown */}
           <Dropdown isOpen={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
