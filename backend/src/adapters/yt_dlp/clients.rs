@@ -13,8 +13,10 @@ const BOT_FALLBACK_CLIENTS: &[&str] = &[
     "android_vr",
 ];
 
-pub(super) fn build_yt_attempts(cookies: Option<&str>) -> Vec<(Option<&str>, Option<&str>)> {
-    let mut attempts: Vec<(Option<&str>, Option<&str>)> = vec![(cookies, None)];
+pub(super) fn build_yt_attempts(
+    cookies: Option<&str>,
+) -> Vec<(Option<&str>, Option<&'static str>)> {
+    let mut attempts: Vec<(Option<&str>, Option<&'static str>)> = vec![(cookies, None)];
     if cookies.is_some() {
         attempts.push((None, None));
     }

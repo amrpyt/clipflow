@@ -11,27 +11,48 @@ use crate::domain::error::AppResult;
 use crate::domain::error::DomainError;
 use crate::ports::media_source::AcquisitionResult;
 use crate::ports::media_source::SectionDownloadRequest;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use std::time::Instant;
 
-/// Adaptive parallel HLS section downloader (supports BOTH single muxed HLS and YouTube Dual-Stream
-/// video + audio HLS v6 with `#EXT-X-MAP`).
-pub(super) async fn try_parallel_hls_download(
+const STREAM_TTL: Duration = Duration::from_secs(3600);
+
+type StreamSlot = Arc<tokio::sync::Mutex<Option<(Instant, Vec<String>)>>>;
+
+/// The links last found for one video, quality and cookie file. Its lock also makes
+/// clips of the same video that start together look the links up only once.
+fn stream_slot(key: &str) -> StreamSlot {
+    static SLOTS: OnceLock<Mutex<HashMap<String, StreamSlot>>> = OnceLock::new();
+    SLOTS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(key.to_owned())
+        .or_default()
+        .clone()
+}
+
+/// Player client (`None` = yt-dlp's default) of the last successful lookup.
+fn lock_last_good() -> MutexGuard<'static, Option<Option<&'static str>>> {
+    static LAST: Mutex<Option<Option<&'static str>>> = Mutex::new(None);
+    LAST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Asks yt-dlp for the HLS links, trying each player client until one answers.
+/// Empty when none of them offers HLS.
+async fn resolve_stream_urls(
     yt_dlp: &Path,
-    ffmpeg: &Path,
     req: &SectionDownloadRequest,
-    cancel: Arc<AtomicBool>,
-    on_progress: Arc<dyn Fn(f32, String) + Send + Sync>,
-) -> AppResult<Result<AcquisitionResult, String>> {
-    use crate::adapters::hls::{
-        download_dual_streams, download_init_map, download_segments_with_workers, fetch_playlist,
-        parse_vod_playlist, select_overlapping_segments, write_local_m3u8,
-    };
-    use std::sync::atomic::AtomicUsize;
-
+    cancel: &Arc<AtomicBool>,
+) -> Vec<String> {
     let yt = yt_dlp.to_path_buf();
     let url = req.url.clone();
     let fmt = req.quality.hls_format_arg().to_string();
@@ -40,7 +61,10 @@ pub(super) async fn try_parallel_hls_download(
     let resolve_cancel = cancel.clone();
     let mut abandoned = CancelOnDrop(Some(cancel.clone()));
     let stream_urls: Vec<String> = tokio::task::spawn_blocking(move || {
-        let attempts = build_yt_attempts(cookies.as_deref());
+        let mut attempts = build_yt_attempts(cookies.as_deref());
+        // Start with the client that worked last time instead of failing our way to it.
+        let last_good = *lock_last_good();
+        attempts.sort_by_key(|(_, client)| last_good != Some(*client));
 
         for (c_opt, client_opt) in attempts {
             let mut cmd = bg_command(&yt);
@@ -91,6 +115,7 @@ pub(super) async fn try_parallel_hls_download(
                     && urls.len() <= 2
                     && urls.iter().all(|u| u.contains("m3u8") || u.contains("hls"))
                 {
+                    *lock_last_good() = Some(client_opt);
                     return Some(urls);
                 }
             }
@@ -102,19 +127,41 @@ pub(super) async fn try_parallel_hls_download(
     .flatten()
     .unwrap_or_default();
     abandoned.0 = None;
+    stream_urls
+}
 
-    if cancel.load(Ordering::Relaxed) {
-        return Err(DomainError::Tool("Cancelled by user".into()));
-    }
-    if stream_urls.is_empty()
-        || stream_urls.len() > 2
-        || !stream_urls
-            .iter()
-            .all(|u| u.contains("m3u8") || u.contains("hls"))
-    {
-        return Ok(Err("no HLS m3u8 stream available".into()));
-    }
+/// Adaptive parallel HLS section downloader (supports BOTH single muxed HLS and YouTube Dual-Stream
+/// video + audio HLS v6 with `#EXT-X-MAP`).
+pub(super) async fn try_parallel_hls_download(
+    yt_dlp: &Path,
+    ffmpeg: &Path,
+    req: &SectionDownloadRequest,
+    cancel: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(f32, String) + Send + Sync>,
+) -> AppResult<Result<AcquisitionResult, String>> {
+    use crate::adapters::hls::{
+        download_dual_streams, download_init_map, download_segments_with_workers, fetch_playlist,
+        parse_vod_playlist, select_overlapping_segments, write_local_m3u8,
+    };
+    use std::sync::atomic::AtomicUsize;
 
+    // Finding the stream links costs about 10 seconds (the slowest step before the first
+    // byte), and they stay valid for hours, so clips from one video share them.
+    let slot = stream_slot(&format!(
+        "{}|{}|{:?}",
+        req.url,
+        req.quality.hls_format_arg(),
+        req.cookies_file,
+    ));
+    let mut remembered = loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DomainError::Tool("Cancelled by user".into()));
+        }
+        match slot.try_lock() {
+            Ok(guard) => break guard,
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    };
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .timeout(std::time::Duration::from_secs(30))
@@ -132,10 +179,35 @@ pub(super) async fn try_parallel_hls_download(
     let a_dir = work_dir.join("a");
 
     // 1. Fetch & parse primary (video or muxed) m3u8
-    let (v_url, v_text) = match fetch_playlist(&http, &stream_urls[0], &cancel).await {
-        Ok(value) => value,
-        Err(e) => return Ok(Err(format!("video playlist error: {e}"))),
+    let (stream_urls, v_url, v_text) = loop {
+        let reused = remembered
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < STREAM_TTL)
+            .map(|(_, urls)| urls.clone());
+        let from_memory = reused.is_some();
+        let urls = match reused {
+            Some(urls) => urls,
+            None => resolve_stream_urls(yt_dlp, req, &cancel).await,
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DomainError::Tool("Cancelled by user".into()));
+        }
+        if urls.is_empty() {
+            return Ok(Err("no HLS m3u8 stream available".into()));
+        }
+        match fetch_playlist(&http, &urls[0], &cancel).await {
+            Ok((v_url, v_text)) => {
+                if !from_memory {
+                    *remembered = Some((Instant::now(), urls.clone()));
+                }
+                break (urls, v_url, v_text);
+            }
+            // A remembered link can expire early: forget it and ask YouTube again.
+            Err(_) if from_memory => *remembered = None,
+            Err(e) => return Ok(Err(format!("video playlist error: {e}"))),
+        }
     };
+    drop(remembered);
     let v_parsed = match parse_vod_playlist(&v_url, &v_text) {
         Ok(p) => p,
         Err(reason) => return Ok(Err(reason.to_string())),
