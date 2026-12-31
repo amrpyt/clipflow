@@ -3,7 +3,8 @@
 use super::CancelOnDrop;
 use super::args::apply_js_runtime;
 use super::args::build_hls_mux_command;
-use super::clients::build_yt_attempts;
+use super::clients::attempts_best_first;
+use super::clients::remember_client;
 use super::cookies::effective_cookies;
 use crate::adapters::process;
 use crate::adapters::tool_locator::bg_command;
@@ -15,7 +16,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
@@ -40,10 +40,32 @@ fn stream_slot(key: &str) -> StreamSlot {
         .clone()
 }
 
-/// Player client (`None` = yt-dlp's default) of the last successful lookup.
-fn lock_last_good() -> MutexGuard<'static, Option<Option<&'static str>>> {
-    static LAST: Mutex<Option<Option<&'static str>>> = Mutex::new(None);
-    LAST.lock().unwrap_or_else(PoisonError::into_inner)
+fn slot_key(req: &SectionDownloadRequest) -> String {
+    format!(
+        "{}|{}|{:?}",
+        req.url,
+        req.quality.hls_format_arg(),
+        req.cookies_file,
+    )
+}
+
+/// Looks the links up before anyone asks to download, so the first clip starts at once.
+pub(super) async fn remember_stream_links(yt_dlp: &Path, req: &SectionDownloadRequest) {
+    // A download already holding the slot is doing this very lookup.
+    let slot = stream_slot(&slot_key(req));
+    let Ok(mut remembered) = slot.try_lock() else {
+        return;
+    };
+    if remembered
+        .as_ref()
+        .is_some_and(|(at, _)| at.elapsed() < STREAM_TTL)
+    {
+        return;
+    }
+    let urls = resolve_stream_urls(yt_dlp, req, &Arc::default()).await;
+    if !urls.is_empty() {
+        *remembered = Some((Instant::now(), urls));
+    }
 }
 
 /// Asks yt-dlp for the HLS links, trying each player client until one answers.
@@ -61,10 +83,7 @@ async fn resolve_stream_urls(
     let resolve_cancel = cancel.clone();
     let mut abandoned = CancelOnDrop(Some(cancel.clone()));
     let stream_urls: Vec<String> = tokio::task::spawn_blocking(move || {
-        let mut attempts = build_yt_attempts(cookies.as_deref());
-        // Start with the client that worked last time instead of failing our way to it.
-        let last_good = *lock_last_good();
-        attempts.sort_by_key(|(_, client)| last_good != Some(*client));
+        let attempts = attempts_best_first(cookies.as_deref());
 
         for (c_opt, client_opt) in attempts {
             let mut cmd = bg_command(&yt);
@@ -115,7 +134,7 @@ async fn resolve_stream_urls(
                     && urls.len() <= 2
                     && urls.iter().all(|u| u.contains("m3u8") || u.contains("hls"))
                 {
-                    *lock_last_good() = Some(client_opt);
+                    remember_client(client_opt);
                     return Some(urls);
                 }
             }
@@ -147,12 +166,7 @@ pub(super) async fn try_parallel_hls_download(
 
     // Finding the stream links costs about 10 seconds (the slowest step before the first
     // byte), and they stay valid for hours, so clips from one video share them.
-    let slot = stream_slot(&format!(
-        "{}|{}|{:?}",
-        req.url,
-        req.quality.hls_format_arg(),
-        req.cookies_file,
-    ));
+    let slot = stream_slot(&slot_key(req));
     let mut remembered = loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(DomainError::Tool("Cancelled by user".into()));

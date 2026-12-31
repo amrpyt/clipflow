@@ -71,7 +71,7 @@ frontend/src/
 
 | المكتبة | هتعمل إيه | القرار |
 |---|---|---|
-| [quickjs-ng](https://github.com/quickjs-ng/quickjs) (MIT) | بديل `deno.exe` لـ yt-dlp: حوالي 2MB بدل 118MB | اتنفذ |
+| [quickjs-ng](https://github.com/quickjs-ng/quickjs) (MIT) | بديل `deno.exe` لـ yt-dlp: حوالي 2MB بدل 118MB | اتجرب واترفض: أبطأ حوالي 8 ثواني لكل طلب |
 | FFmpeg `silencedetect` (عندنا أصلاً) | بديل `auto-editor.exe` (43MB) | اتنفذ |
 | [FFmpeg-Builds shared](https://github.com/FFmpeg-Builds/FFmpeg-Builds) | `ffmpeg` و`ffprobe` يشتركوا في نفس الـ DLLs: حوالي 207MB بدل 380MB | اتنفذ |
 | [ts-rs](https://github.com/Aleph-Alpha/ts-rs) (MIT) | يولّد أنواع TypeScript من Rust | ناخدها مع إعادة التنظيم |

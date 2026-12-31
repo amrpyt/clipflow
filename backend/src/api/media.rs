@@ -16,6 +16,7 @@ use crate::domain::error::DomainError;
 use crate::domain::hook_intro::{
     build_hook_finder_prompt, parse_hook_response_in_range, suggest_hook_moments,
 };
+use crate::ports::media_source::SectionDownloadRequest;
 /// The preview fetcher invokes external tools; only accept supported HTTPS video hosts.
 pub(crate) fn validate_preview_url(raw: &str) -> Result<(), DomainError> {
     let url = reqwest::Url::parse(raw).map_err(|_| {
@@ -91,6 +92,7 @@ pub(super) async fn analyze_video(
         (!settings.cookies_file.trim().is_empty()).then_some(settings.cookies_file.as_str());
     validate_preview_url(&body.url)?;
     let meta = st.pipeline.media.fetch_metadata(&body.url, cookies).await?;
+    let started = std::time::Instant::now();
     // Avoid repeated subtitle requests when only partial metadata is available.
     let (transcript, transcript_error) = if meta.is_live {
         (
@@ -118,6 +120,21 @@ pub(super) async fn analyze_video(
             Some("تعذر قراءة مدة الفيديو الكاملة — جرب إعادة محاولة جلب الترانسكريبت.".into()),
         )
     };
+    tracing::info!("transcript took {:?}", started.elapsed());
+    if !meta.is_live {
+        // Whoever analyses a video usually cuts it next: find the stream links while they
+        // choose the range. Started last so it does not slow the analysis down.
+        let media = st.pipeline.media.clone();
+        let request = SectionDownloadRequest {
+            url: body.url.clone(),
+            start_sec: 0.0,
+            end_sec: 0.0,
+            quality: Default::default(),
+            output_dir: Default::default(),
+            cookies_file: cookies.map(str::to_owned),
+        };
+        tokio::spawn(async move { media.prepare_download(request).await });
+    }
     Ok(Json(json!({
         "metadata": meta,
         "transcript": transcript,

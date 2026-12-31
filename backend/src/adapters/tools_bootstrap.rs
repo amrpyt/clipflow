@@ -197,7 +197,7 @@ async fn run_bootstrap(
         .map_err(|e| e.to_string())?;
 
     let need_ytdlp = missing.iter().any(|m| m == "yt-dlp");
-    let need_js = missing.iter().any(|m| m == "qjs");
+    let need_deno = missing.iter().any(|m| m == "deno");
     let need_ff = missing.iter().any(|m| m == "ffmpeg" || m == "ffprobe");
 
     if need_ytdlp {
@@ -290,29 +290,42 @@ async fn run_bootstrap(
         let _ = std::fs::remove_dir_all(&extract_dir);
     }
 
-    if need_js {
-        set_progress(&state, 0.91, "تحميل مشغل يوتيوب (QuickJS)... 3/3");
+    if need_deno {
+        set_progress(
+            &state,
+            0.91,
+            "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 3/3",
+        );
+        let deno_zip = tools_dir.join("deno.zip");
         let asset = resolve_github_asset_with_retry(
             &client,
-            "quickjs-ng",
-            "quickjs",
+            "denoland",
+            "deno",
             ReleaseSelector::Latest,
-            "qjs-windows-x86_64.exe",
-            "QuickJS",
+            "deno-x86_64-pc-windows-msvc.zip",
+            "Deno",
         )
         .await?;
         download_file_atomic(
             &client,
             &asset.url,
-            &tools_dir.join("qjs.exe"),
-            b"MZ",
+            &deno_zip,
+            b"PK",
             &asset.sha256,
             &state,
             0.91,
             0.97,
-            "تحميل مشغل يوتيوب (QuickJS)...",
+            "تحميل مشغل يوتيوب (Deno)...",
         )
         .await?;
+        let zip_clone = deno_zip.clone();
+        let tools_clone = tools_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            extract_single_binary(&zip_clone, &tools_clone, "deno.exe")
+        })
+        .await
+        .map_err(|e| format!("deno extract join error: {e}"))??;
+        let _ = std::fs::remove_file(&deno_zip);
     }
 
     Ok(())
@@ -633,6 +646,45 @@ fn extract_ffmpeg_binaries(
     install.push((ffmpeg, tools_dir.join("ffmpeg.exe")));
     install.push((locate("ffprobe.exe")?, tools_dir.join("ffprobe.exe")));
     install_verified_files(&install)
+}
+
+fn extract_single_binary(
+    zip_path: &Path,
+    tools_dir: &Path,
+    target_name: &str,
+) -> Result<(), String> {
+    let tar_bin = if Path::new(r"C:\Windows\System32\tar.exe").is_file() {
+        PathBuf::from(r"C:\Windows\System32\tar.exe")
+    } else {
+        PathBuf::from("tar")
+    };
+    let tmp_dir = tools_dir.join(format!("tmp-extract-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let out = bg_command(&tar_bin)
+        .args(["-xf"])
+        .arg(zip_path)
+        .args(["-C"])
+        .arg(&tmp_dir)
+        .bounded_output(120)
+        .map_err(|e| format!("tar extract failed: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(format!(
+            "tar failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let found = walk_files(&tmp_dir).into_iter().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
+    });
+    let res = match found {
+        Some(src) => install_verified_files(&[(src, tools_dir.join(target_name))]),
+        None => Err(format!("{target_name} missing after extract")),
+    };
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    res
 }
 
 fn walk_files(dir: &Path) -> Vec<PathBuf> {

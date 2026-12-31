@@ -8,7 +8,7 @@ pub struct ToolsStatus {
     pub yt_dlp: Option<String>,
     pub ffmpeg: Option<String>,
     pub ffprobe: Option<String>,
-    pub js_runtime: Option<String>,
+    pub deno: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -16,7 +16,7 @@ pub struct ToolPaths {
     pub yt_dlp: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
-    pub js_runtime: Option<PathBuf>,
+    pub deno: Option<PathBuf>,
 }
 
 impl ToolPaths {
@@ -25,8 +25,7 @@ impl ToolPaths {
             yt_dlp: find_tool("yt-dlp"),
             ffmpeg: find_tool("ffmpeg"),
             ffprobe: find_tool("ffprobe"),
-            // Older installs already have deno; new ones get the much smaller QuickJS.
-            js_runtime: find_tool("qjs").or_else(|| find_tool("deno")),
+            deno: find_tool("deno"),
         }
     }
 
@@ -44,10 +43,7 @@ impl ToolPaths {
                 .ffprobe
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
-            js_runtime: self
-                .js_runtime
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
+            deno: self.deno.as_ref().map(|p| p.to_string_lossy().into_owned()),
         }
     }
 
@@ -62,10 +58,10 @@ impl ToolPaths {
         if self.ffprobe.is_none() {
             out.push("ffprobe");
         }
-        // yt-dlp needs a JavaScript runtime to answer YouTube's player challenges
-        // (system Node on PATH may be too old, so it does not count).
-        if self.js_runtime.is_none() {
-            out.push("qjs");
+        // yt-dlp 2026+ requires Deno to solve YouTube JS n-challenges reliably across laptops
+        // (system Node on PATH may be too old, e.g. Node 14/16/18).
+        if self.deno.is_none() {
+            out.push("deno");
         }
         out
     }

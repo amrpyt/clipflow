@@ -41,6 +41,9 @@ pub trait MediaSourcePort: Send + Sync {
 
     async fn extract_frame_png(&self, source_url_or_path: &str, at_sec: f64) -> AppResult<Vec<u8>>;
 
+    /// Does the slow part of a later `download_section` ahead of time. Best effort.
+    async fn prepare_download(&self, _req: SectionDownloadRequest) {}
+
     async fn download_section(
         &self,
         req: SectionDownloadRequest,

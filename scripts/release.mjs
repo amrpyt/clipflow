@@ -91,7 +91,7 @@ const requiredBundledTools = [
   "ffmpeg.exe",
   "ffprobe.exe",
   "yt-dlp.exe",
-  "qjs.exe",
+  "deno.exe",
   "MicrosoftEdgeWebview2Setup.exe",
 ];
 for (const tool of requiredBundledTools) {

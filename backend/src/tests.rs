@@ -276,7 +276,7 @@ async fn regression_failed_source_probe_stops_pipeline_before_render() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        js_runtime: None,
+        deno: None,
     };
     let pipeline = PipelineService::new(
         store.clone(),
@@ -407,7 +407,7 @@ async fn regression_cancelled_attempt_must_stop_before_retry() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        js_runtime: None,
+        deno: None,
     };
     let pipeline = PipelineService::new(
         store.clone(),

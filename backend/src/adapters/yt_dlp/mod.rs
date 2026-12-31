@@ -27,10 +27,14 @@ use crate::ports::media_source::SectionDownloadRequest;
 use args::apply_js_runtime;
 use args::parse_yt_progress;
 use async_trait::async_trait;
+use clients::attempts_best_first;
 use clients::build_yt_attempts;
 use clients::cache_extract;
 use clients::get_cached_extract;
+use clients::is_last_good;
+use clients::remember_client;
 use cookies::effective_cookies;
+use hls_download::remember_stream_links;
 use hls_download::try_parallel_hls_download;
 use metadata::parse_yt_extract;
 use std::path::Path;
@@ -120,7 +124,7 @@ impl MediaSourcePort for YtDlpAdapter {
         let _guard = CancelOnDrop(Some(cancel.clone()));
         tokio::task::spawn_blocking(move || {
             let eff_cookies = effective_cookies(cookies.as_deref());
-            let attempts = build_yt_attempts(eff_cookies.as_deref());
+            let attempts = attempts_best_first(eff_cookies.as_deref());
 
             let mut last_err = String::new();
             let mut net_retries = 0u32;
@@ -152,6 +156,7 @@ impl MediaSourcePort for YtDlpAdapter {
                     cmd.args(["--cookies", c]);
                 }
                 cmd.arg(&url);
+                let started = std::time::Instant::now();
                 let out = process::output(
                     &mut cmd,
                     Duration::from_secs(90),
@@ -159,12 +164,18 @@ impl MediaSourcePort for YtDlpAdapter {
                     64 * 1024 * 1024,
                 )
                 .map_err(|e| DomainError::Tool(format!("yt-dlp launch failed: {e}")))?;
+                tracing::info!(
+                    "metadata lookup with {client_opt:?} took {:?} (ok: {})",
+                    started.elapsed(),
+                    out.status.success()
+                );
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 if (out.status.success() || out.stdout.contains(&b'{'))
                     && let Ok(parsed) = parse_yt_extract(&url, &out.stdout)
                     && (parsed.meta.duration_sec > 0.0 || parsed.meta.is_live)
                 {
                     cache_extract(&url, parsed.captions, parsed.wave_url);
+                    remember_client(client_opt);
                     return Ok(parsed.meta);
                 }
                 last_err = stderr;
@@ -180,7 +191,7 @@ impl MediaSourcePort for YtDlpAdapter {
                     }
                     continue;
                 }
-                if !is_bot_or_format_error(&last_err) {
+                if !is_bot_or_format_error(&last_err) && !is_last_good(client_opt) {
                     break;
                 }
                 idx += 1;
@@ -340,6 +351,12 @@ impl MediaSourcePort for YtDlpAdapter {
         })
         .await
         .map_err(|e| DomainError::Tool(format!("task join error: {e}")))?
+    }
+
+    async fn prepare_download(&self, req: SectionDownloadRequest) {
+        if let Ok(bin) = self.yt_dlp() {
+            remember_stream_links(&bin, &req).await;
+        }
     }
 
     async fn download_section(

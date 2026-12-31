@@ -47,7 +47,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
-Type: files; Name: "{app}\tools\deno.exe"
 Type: files; Name: "{app}\ClipFlow.exe.old"
 Type: files; Name: "{app}\ClipFlow.exe.*.new"
 Type: files; Name: "{app}\ClipFlow.exe.*.failed"
@@ -64,7 +63,7 @@ Source: "{#ToolsDir}\*.dll"; DestDir: "{app}\tools"; Flags: ignoreversion skipif
 Source: "{#ToolsDir}\ffmpeg.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ToolsDir}\ffprobe.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ToolsDir}\yt-dlp.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
-Source: "{#ToolsDir}\qjs.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#ToolsDir}\deno.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ToolsDir}\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: IsWebView2RuntimeNeeded
 
 [Icons]
