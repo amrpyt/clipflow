@@ -5,7 +5,7 @@ import { Spinner } from "@/shared/ui/base/spinner/spinner";
 import { SILENCE_PRESET_OPTIONS } from "@/shared/lib/silencePresets";
 import type { QualityPreset } from "@/shared/types";
 
-/** Quality, silence cutting and the Start button. */
+/** The Start button, with quality and silence cutting folded under it. */
 export function StartBar({
   quality,
   setQuality,
@@ -26,7 +26,30 @@ export function StartBar({
   return (
     <>
       {/* Bottom Action Bar — BoardUI FormSelect + Primary CTA */}
-      <section className="grid gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-xs sm:grid-cols-3 sticky bottom-3 z-20">
+      <section className="sticky bottom-2 z-20 space-y-1 rounded-2xl border border-border-button-default bg-background-primary-default p-2.5 shadow-xs">
+          <Button
+            type="button"
+            variant="primary"
+            size="medium"
+            leadingIcon={enqueuing ? undefined : RiPlayFill}
+            data-testid="start-bulk-btn"
+            onClick={onStart}
+            disabled={enqueuing || filledCount === 0}
+            className="h-11 w-full"
+          >
+            {enqueuing && <Spinner size="xs" className="text-current" />}
+            ابدأ {filledCount > 0 ? `(${filledCount})` : ""}
+          </Button>
+        {filledCount === 0 && (
+          <p className="text-body-2-medium text-text-secondary">
+            الصق رابط فيديو أو اختار ملف من جهازك، وبعدها الزرار يشتغل.
+          </p>
+        )}
+        <details>
+          <summary className="cursor-pointer text-body-2-medium text-text-secondary">
+            الجودة وقص السكتات
+          </summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <FormSelect
           label="الجودة"
           value={quality}
@@ -46,26 +69,8 @@ export function StartBar({
           options={SILENCE_PRESET_OPTIONS.map((m) => ({ value: m.id, label: m.label }))}
         />
 
-        <div className="flex items-end">
-          <Button
-            type="button"
-            variant="primary"
-            size="medium"
-            leadingIcon={enqueuing ? undefined : RiPlayFill}
-            data-testid="start-bulk-btn"
-            onClick={onStart}
-            disabled={enqueuing || filledCount === 0}
-            className="h-9 w-full"
-          >
-            {enqueuing && <Spinner size="xs" className="text-current" />}
-            ابدأ {filledCount > 0 ? `(${filledCount})` : ""}
-          </Button>
-        </div>
-        {filledCount === 0 && (
-          <p className="text-body-2-medium text-text-secondary sm:col-span-3">
-            الصق رابط فيديو أو اختار ملف من جهازك، وبعدها الزرار يشتغل.
-          </p>
-        )}
+          </div>
+        </details>
       </section>
     </>
   );

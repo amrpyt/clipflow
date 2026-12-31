@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { RiFilmLine, RiScissorsLine, RiYoutubeLine } from "@remixicon/react";
 import { FormSelect } from "@/shared/ui/FormSelect";
 import { Button } from "@/shared/ui/base/buttons/button";
@@ -9,14 +8,13 @@ import {
 } from "@/shared/ui/base/segmented-control/segmented-control";
 import type { ClipPartProps } from "./clipContext";
 
-/** Step 2 (which part) with its timeline as children, then step 3 (how it looks). */
-export function ClipFields({ row, idx, studio, children }: ClipPartProps & { children?: ReactNode }) {
-  const { updateRow, handleSmartPasteIntoRow, handleSelectRowChannel, accounts, compositions, onConnectYoutube } = studio;
+/** Which part of the video to take. */
+export function ClipFields({ row, idx, studio }: ClipPartProps) {
+  const { updateRow, handleSmartPasteIntoRow } = studio;
   return (
     <>
-      <h3 className="text-body-medium text-text-primary">٢. الجزء</h3>
       <div className="grid gap-3 sm:grid-cols-12">
-        <div className="space-y-1 sm:col-span-4">
+        <div className="space-y-1 sm:col-span-6">
           <span className="block text-body-2-medium text-text-secondary">نوع القص</span>
           <SegmentedControl
             aria-label={`نوع القص للمقطع ${idx + 1}`}
@@ -51,7 +49,7 @@ export function ClipFields({ row, idx, studio, children }: ClipPartProps & { chi
         </div>
 
         {row.mode === "range" && (
-          <div className="grid grid-cols-2 gap-2.5 sm:col-span-4">
+          <div className="grid grid-cols-2 gap-2.5 sm:col-span-6">
             <Input
               label="من (البداية)"
               inputDir="ltr"
@@ -75,21 +73,24 @@ export function ClipFields({ row, idx, studio, children }: ClipPartProps & { chi
           </div>
         )}
 
-        <div className={row.mode === "range" ? "sm:col-span-4" : "sm:col-span-8"}>
-          <Input
-            label="عنوان المقطع (اختياري)"
-            data-testid={`row-title-${idx}`}
-            value={row.title}
-            onChange={(val) => updateRow(row.id, { title: val })}
-            onPaste={(e) => handleSmartPasteIntoRow(row, e)}
-            placeholder="أدخل عنواناً أو الصق توقيتاً جاهزاً"
-          />
-        </div>
       </div>
+    </>
+  );
+}
 
-      {children}
-
-      <h3 className="border-t border-separator-border pt-3.5 text-body-medium text-text-primary">٣. الشكل</h3>
+/** Title, template and target channel: the settings most clips leave alone. */
+export function ClipShape({ row, idx, studio }: ClipPartProps) {
+  const { updateRow, handleSmartPasteIntoRow, handleSelectRowChannel, accounts, compositions, onConnectYoutube } = studio;
+  return (
+    <>
+      <Input
+        label="عنوان المقطع (اختياري)"
+        data-testid={`row-title-${idx}`}
+        value={row.title}
+        onChange={(val) => updateRow(row.id, { title: val })}
+        onPaste={(e) => handleSmartPasteIntoRow(row, e)}
+        placeholder="أدخل عنواناً أو الصق توقيتاً جاهزاً"
+      />
       <div className="grid gap-3 sm:grid-cols-2">
         <FormSelect
           label="قالب هذا الفيديو"

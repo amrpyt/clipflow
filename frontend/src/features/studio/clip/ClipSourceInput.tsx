@@ -47,18 +47,20 @@ export function ClipSourceInput({ row, idx, studio }: ClipPartProps) {
             </Button>
           </div>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="medium"
-            leadingIcon={row.analyzing ? undefined : RiEqualizerLine}
-            data-testid={`row-timeline-btn-${idx}`}
-            disabled={row.analyzing || !row.url.trim()}
-            onClick={() => openRowTimeline(row)}
-          >
-            {row.analyzing && <Spinner size="xs" />}
-            التايم لاين والترانسكريبت
-          </Button>
+          {!(row.meta && row.timelineOpen) && row.url.trim() && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="medium"
+              leadingIcon={row.analyzing ? undefined : RiEqualizerLine}
+              data-testid={`row-timeline-btn-${idx}`}
+              disabled={row.analyzing || !row.url.trim()}
+              onClick={() => openRowTimeline(row)}
+            >
+              {row.analyzing && <Spinner size="xs" />}
+              {row.analyzing ? "جاري التحميل…" : "اعرض الفيديو"}
+            </Button>
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

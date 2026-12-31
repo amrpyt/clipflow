@@ -3,7 +3,8 @@ import type { ClipRow } from "@/features/studio/clipRow";
 import type { ClipContext } from "./clipContext";
 import { ClipHeader } from "./ClipHeader";
 import { ClipSourceInput } from "./ClipSourceInput";
-import { ClipFields } from "./ClipFields";
+import { ClipFields, ClipShape } from "./ClipFields";
+import { TranscriptPanel } from "./TranscriptPanel";
 import { ClipTimeline } from "./ClipTimeline";
 import { ClipOutput } from "./ClipOutput";
 
@@ -20,6 +21,15 @@ export function ClipCard({
   const parsedFrom = parseTimeInput(row.fromText);
   const parsedTo = parseTimeInput(row.toText);
   const part = { row, idx, parsedFrom, parsedTo, studio };
+  // Shown on the closed panel, so a profile cannot switch something on unseen.
+  const chosen = [
+    studio.compositions.find((c) => c.templateId === row.templateId)?.name,
+    studio.accounts.find((a) => a.id === row.targetAccountId)?.channelTitle,
+    row.hookIntro.enabled && "هوك",
+    row.autoPublish.enabled && "نشر تلقائي",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <article
@@ -37,12 +47,22 @@ export function ClipCard({
       )}
 
       <div hidden={folded} className="space-y-4">
-        <h3 className="text-body-medium text-text-primary">١. المصدر</h3>
         <ClipSourceInput {...part} />
-        <ClipFields {...part}>
-          <ClipTimeline {...part} />
-        </ClipFields>
-        <ClipOutput {...part} />
+        <ClipFields {...part} />
+        <ClipTimeline {...part} />
+        <details className="rounded-2xl border border-separator-border px-4 py-3">
+          <summary className="cursor-pointer text-body-medium text-text-primary">
+            إضافات
+            <span className="ms-2 text-body-2-medium text-text-secondary">
+              {chosen || "قالب، هوك، نشر"}
+            </span>
+          </summary>
+          <div className="mt-4 space-y-4">
+            <ClipShape {...part} />
+            {row.sourceKind === "youtube" && row.meta && <TranscriptPanel {...part} />}
+            <ClipOutput {...part} />
+          </div>
+        </details>
       </div>
     </article>
   );

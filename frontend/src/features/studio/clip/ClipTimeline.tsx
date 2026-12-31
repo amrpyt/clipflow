@@ -3,10 +3,9 @@ import { Button } from "@/shared/ui/base/buttons/button";
 import { MediaTimeline } from "@/features/studio/MediaTimeline";
 import { fmtClipTime } from "@/shared/types";
 import type { ClipPartProps } from "./clipContext";
-import { TranscriptPanel } from "./TranscriptPanel";
 
-/** Waveform for local files; player, transcript and AI prompts for YouTube. */
-export function ClipTimeline({ row, idx, parsedFrom, parsedTo, studio }: ClipPartProps) {
+/** Waveform for local files; player and timeline for YouTube. */
+export function ClipTimeline({ row, parsedFrom, parsedTo, studio }: ClipPartProps) {
   const { updateRow, handlePickLocalFile } = studio;
   return (
     <>
@@ -31,7 +30,7 @@ export function ClipTimeline({ row, idx, parsedFrom, parsedTo, studio }: ClipPar
         </div>
       )}
 
-      {/* YouTube Timeline and transcript */}
+      {/* YouTube timeline */}
       {row.sourceKind === "youtube" && row.timelineOpen && row.meta && (
         <div className="space-y-3.5 rounded-2xl border border-separator-border bg-background-secondary-default p-4">
           <div className="flex items-center justify-between gap-3">
@@ -87,14 +86,6 @@ export function ClipTimeline({ row, idx, parsedFrom, parsedTo, studio }: ClipPar
                 toText: fmtClipTime(e),
               })
             }
-          />
-
-          <TranscriptPanel
-            row={row}
-            idx={idx}
-            parsedFrom={parsedFrom}
-            parsedTo={parsedTo}
-            studio={studio}
           />
         </div>
       )}

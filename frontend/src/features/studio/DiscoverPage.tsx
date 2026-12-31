@@ -118,7 +118,7 @@ export const DiscoverPage: React.FC<Props> = ({
         <div>
           <h1 className="text-title-1-semibold text-text-primary">فيديو جديد</h1>
           <p className="text-body-2-regular text-text-secondary">
-            ثلاث خطوات: المصدر، ثم الجزء، ثم الشكل.
+            الصق الرابط، حدد الجزء، واضغط ابدأ.
           </p>
         </div>
       </div>
