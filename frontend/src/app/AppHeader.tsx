@@ -178,7 +178,7 @@ export function AppHeader({
                   }}
                 >
                   <RiEqualizerLine className="size-4 shrink-0 text-foreground-icon-secondary" aria-hidden />
-                  <span className="flex-1 text-body-2-medium text-text-primary">إدارة البروفايلات</span>
+                  <span className="flex-1 text-body-2-medium text-text-primary">الإعدادات المحفوظة</span>
                   {profilesCount > 0 && (
                     <Counter color="neutral" className="tabular-nums">
                       {profilesCount}

@@ -131,7 +131,7 @@ export const SettingsModal: React.FC<Props> = ({
                   الحفظ والتحميل
                 </Tab>
                 <Tab id="engine" icon={RiCpuLine}>
-                  المحرك والكوكيز
+                  التحميل من يوتيوب
                 </Tab>
               </TabList>
 

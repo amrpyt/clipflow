@@ -78,7 +78,7 @@ export function CropTab({
                     data-testid={`crop-preset-${preset.id}`}
                     disabled={selectedLayer.locked}
                     onClick={() => onUpdateLayer(selectedLayer.id, { crop: preset.crop })}
-                    className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 font-mono text-[11px] font-semibold text-text-primary transition-colors hover:bg-background-primary-hover disabled:opacity-50"
+                    className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 font-mono text-[14px] font-semibold text-text-primary transition-colors hover:bg-background-primary-hover disabled:opacity-50"
                   >
                     {preset.label}
                   </button>
@@ -94,7 +94,7 @@ export function CropTab({
                       crop: { left: 0.5, top: 0, right: 0, bottom: 0 },
                     })
                   }
-                  className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 text-[11px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
+                  className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 text-[14px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
                 >
                   نصف يمين
                 </button>
@@ -107,7 +107,7 @@ export function CropTab({
                       crop: { left: 0, top: 0, right: 0.5, bottom: 0 },
                     })
                   }
-                  className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 text-[11px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
+                  className="cursor-pointer rounded-lg border border-border-button-default bg-background-secondary-default py-1 text-[14px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
                 >
                   نصف يسار
                 </button>
@@ -120,7 +120,7 @@ export function CropTab({
                       crop: { left: 0, top: 0, right: 0, bottom: 0 },
                     })
                   }
-                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-border-button-default bg-background-primary-default py-1 text-[11px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
+                  className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-border-button-default bg-background-primary-default py-1 text-[14px] font-semibold text-text-secondary transition-colors hover:bg-background-primary-hover hover:text-text-primary disabled:opacity-50"
                 >
                   <RiRestartLine className="size-3" aria-hidden />
                   إعادة ضبط

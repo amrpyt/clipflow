@@ -636,7 +636,7 @@ export const EditorCanvas: React.FC<Props> = ({
                     {/* Live readout pill */}
                     <div
                       dir="ltr"
-                      className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/75 px-2 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs"
+                      className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/75 px-2 py-0.5 font-mono text-[14px] font-semibold text-white tabular-nums backdrop-blur-xs"
                     >
                       {Math.round(keepW * 100)}% × {Math.round(keepH * 100)}% · {formatAspectLabel(croppedAspect)}
                     </div>
@@ -872,7 +872,7 @@ export const EditorCanvas: React.FC<Props> = ({
                           {croppedPct && (
                             <span
                               dir="ltr"
-                              className="rounded-full bg-black/30 px-2 py-0.5 font-mono text-[10px] tabular-nums"
+                              className="rounded-full bg-black/30 px-2 py-0.5 font-mono text-[14px] tabular-nums"
                             >
                               {formatAspectLabel(sourceLayout.croppedAspect)}
                             </span>

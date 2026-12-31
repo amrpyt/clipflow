@@ -28,12 +28,22 @@ export function HookExtractor({ hooks, videoTitle, clipStartSec, clipEndSec, onN
 
   return (
     <>
-      {/* Step 1: AI Hook Extractor */}
-      <div className="space-y-2">
-        <span className="block text-caption-1-semibold text-text-secondary">
-          1. استخرج أقوى لقطات الهوك من هذا المقطع:
-        </span>
-        <div className="flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="primary"
+        size="small"
+        leadingIcon={RiMagicLine}
+        disabled={suggesting}
+        onClick={handleAutoSuggest}
+      >
+        {suggesting ? "جاري التحليل…" : "اقترح اللقطات"}
+      </Button>
+
+      <details>
+        <summary className="cursor-pointer text-body-medium text-text-secondary">
+          أو اختار بمساعدة برنامج ذكاء اصطناعي
+        </summary>
+        <div className="mt-2 space-y-2">
           <AiLaunchButtons
             compact
             label="نسخ برومبت الهوك"
@@ -50,23 +60,10 @@ export function HookExtractor({ hooks, videoTitle, clipStartSec, clipEndSec, onN
               return prompt;
             }}
           />
-          <Button
-            type="button"
-            variant="secondary"
-            size="small"
-            leadingIcon={RiMagicLine}
-            disabled={suggesting}
-            onClick={handleAutoSuggest}
-          >
-            {suggesting ? "جاري التحليل…" : "اقتراح تلقائي"}
-          </Button>
-        </div>
-      </div>
-
       {/* Step 2: Paste AI reply */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <Textarea
-          label="2. الصق رد الذكاء الاصطناعي هنا"
+          label="الصق الرد هنا"
           rows={2}
           resize="none"
           data-testid="hook-ai-paste-input"
@@ -78,7 +75,7 @@ export function HookExtractor({ hooks, videoTitle, clipStartSec, clipEndSec, onN
         />
         <Button
           type="button"
-          variant="primary"
+          variant="secondary"
           size="medium"
           leadingIcon={RiClipboardLine}
           data-testid="hook-ai-parse-btn"
@@ -88,6 +85,8 @@ export function HookExtractor({ hooks, videoTitle, clipStartSec, clipEndSec, onN
           تطبيق
         </Button>
       </div>
+        </div>
+      </details>
     </>
   );
 }

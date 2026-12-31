@@ -121,7 +121,7 @@ export const AutoPublishPanel: React.FC<Props> = ({
                     })
                   }
                   options={[
-                    { value: "unlisted", label: "غير مدرج (Unlisted)" },
+                    { value: "unlisted", label: "غير مدرج (بالرابط بس)" },
                     { value: "private", label: "خاص (Private)" },
                     { value: "public", label: "علني (Public)" },
                   ]}

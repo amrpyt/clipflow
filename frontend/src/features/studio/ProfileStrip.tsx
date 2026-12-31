@@ -26,11 +26,11 @@ export function ProfileStrip({
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-caption-1-semibold text-text-secondary">
             <RiEqualizer2Line className="size-4 text-accent-600" aria-hidden />
-            بروفايل الأوتوميشن:
+            إعداد محفوظ:
           </span>
           {profiles.length === 0 ? (
             <span className="text-caption-1-regular text-text-secondary">
-              أنشئ بروفايلاً لحفظ القناة والقالب والسكتات والنشر التلقائي بضغطة واحدة
+              أنشئ إعداداً لحفظ القناة والقالب والسكتات والنشر التلقائي بضغطة واحدة
             </span>
           ) : (
             profiles.map((p) => {
@@ -71,7 +71,7 @@ export function ProfileStrip({
             data-testid="new-profile-btn"
             onClick={() => onOpenProfiles(null)}
           >
-            {profiles.length > 0 ? "إدارة / جديد" : "بروفايل جديد"}
+            {profiles.length > 0 ? "إدارة / جديد" : "إعداد جديد"}
           </Button>
         </div>
       </section>

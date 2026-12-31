@@ -160,7 +160,7 @@ export function PublishDialog({ form, accounts, onConnectYoutube }: Props) {
                 disabled={scheduleEnabled}
                 onChange={(val) => setPrivacyStatus(val as "unlisted" | "private" | "public")}
                 options={[
-                  { value: "unlisted", label: "غير مدرج (Unlisted)" },
+                  { value: "unlisted", label: "غير مدرج (بالرابط بس)" },
                   { value: "private", label: "خاص (Private)" },
                   { value: "public", label: "علني (Public)" },
                 ]}

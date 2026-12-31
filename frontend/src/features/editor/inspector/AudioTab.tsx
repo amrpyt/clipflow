@@ -45,7 +45,7 @@ export function AudioTab({
                 type="button"
                 onClick={() => onUpdateSilence(SILENCE_PRESET_CONFIGS[p.id])}
                 className={cx(
-                  "cursor-pointer rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors",
+                  "cursor-pointer rounded-lg border px-2 py-1.5 text-[14px] font-semibold transition-colors",
                   active
                     ? "border-accent-500 bg-accent-600 text-white"
                     : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover",

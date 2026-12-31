@@ -85,7 +85,7 @@ export function AppCommandPalette({
           الانتقال إلى الاستوديو
         </CommandPaletteItem>
         <CommandPaletteItem id="production" icon={RiStackLine}>
-          الانتقال إلى الإنتاج والنشر
+          الانتقال إلى الطابور
         </CommandPaletteItem>
         <CommandPaletteItem id="templates" icon={RiPaletteLine}>
           فتح محرر القوالب المرئي
@@ -93,7 +93,7 @@ export function AppCommandPalette({
       </CommandPaletteSection>
       <CommandPaletteSection title="إجراءات سريعة">
         <CommandPaletteItem id="profiles" icon={RiEqualizerLine}>
-          إدارة بروفايلات الأوتوميشن
+          الإعدادات المحفوظة
         </CommandPaletteItem>
         <CommandPaletteItem id="settings" icon={RiSettings3Line}>
           فتح الإعدادات والحسابات

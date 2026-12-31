@@ -233,7 +233,7 @@ export function useClipRows({
         ...applyProfileToDraft(profile, i, nowMs, fallbackAcc),
       })),
     );
-    onNotify(`تم تطبيق بروفايل «${profile.name}» على كل المقاطع.`);
+    onNotify(`تم تطبيق إعداد «${profile.name}» على كل المقاطع.`);
   }
 
   function addNewVideoRow() {

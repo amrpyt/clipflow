@@ -21,8 +21,8 @@ export function HookAudioFields({ config, audio, onChange }: Props) {
           <RiMusic2Line className="size-4 text-accent-600" aria-hidden />
           <span>موسيقى التشويق الخلفية (طوال مدة الهوك)</span>
         </div>
-        <span className="text-[11px] text-text-secondary">
-          تخفت تلقائياً أثناء كلام المتحدث (Auto-Ducking)
+        <span className="text-[14px] text-text-secondary">
+          تخفت تلقائياً أثناء كلام المتحدث
         </span>
       </div>
 

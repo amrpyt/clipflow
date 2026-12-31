@@ -231,7 +231,7 @@ export const LayerPanel: React.FC<Props> = ({
                   alt={a.name}
                   className="h-8 w-full object-contain"
                 />
-                <span className="flex items-center gap-0.5 truncate text-[10px] font-medium text-text-secondary">
+                <span className="flex items-center gap-0.5 truncate text-[14px] font-medium text-text-secondary">
                   <RiAddLine className="size-3" aria-hidden />
                   إضافة
                 </span>

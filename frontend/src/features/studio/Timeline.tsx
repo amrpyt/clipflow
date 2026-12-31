@@ -90,7 +90,7 @@ export const Timeline: React.FC<Props> = ({
             المدة: {fmtClipTime(clampedEnd - clampedStart)}
           </span>
         </div>
-        <div className="text-[11px] font-medium text-text-tertiary">
+        <div className="text-[14px] font-medium text-text-tertiary">
           اسحب المقبضين لتحديد بداية ونهاية الكليب بدقة
         </div>
       </div>
@@ -186,7 +186,7 @@ export const Timeline: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="flex justify-between font-mono text-[10px] text-text-tertiary tabular-nums">
+      <div className="flex justify-between font-mono text-[14px] text-text-tertiary tabular-nums">
         {ticks.map((t, i) => (
           <span key={i}>{safeDur < 6 ? fmtClipTime(t) : fmtTime(t)}</span>
         ))}

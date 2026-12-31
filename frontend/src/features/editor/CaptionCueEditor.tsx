@@ -95,7 +95,7 @@ const CueRow: React.FC<CueRowProps> = ({ cue, index, onUpdate, onRemove }) => {
           }}
           onBlur={() => commitTime("start")}
           placeholder="00:00:00,000"
-          inputClassName="text-center font-mono text-[11px] tabular-nums"
+          inputClassName="text-center font-mono text-[14px] tabular-nums"
         />
         <Input
           label="النهاية"
@@ -110,11 +110,11 @@ const CueRow: React.FC<CueRowProps> = ({ cue, index, onUpdate, onRemove }) => {
           }}
           onBlur={() => commitTime("end")}
           placeholder="00:00:02,000"
-          inputClassName="text-center font-mono text-[11px] tabular-nums"
+          inputClassName="text-center font-mono text-[14px] tabular-nums"
         />
       </div>
       {timeError && (
-        <p role="alert" className="text-[11px] text-status-rose-text">
+        <p role="alert" className="text-[14px] text-status-rose-text">
           {timeError}
         </p>
       )}
@@ -129,12 +129,12 @@ const CueRow: React.FC<CueRowProps> = ({ cue, index, onUpdate, onRemove }) => {
         placeholder="اكتب نص المقطع بنفسك..."
       />
       {!cue.text.trim() && (
-        <p className="text-[11px] text-status-yellow-text">
+        <p className="text-[14px] text-status-yellow-text">
           اكتب نص المقطع قبل حفظ القالب، أو احذف المقطع.
         </p>
       )}
       {textError && (
-        <p role="alert" className="text-[11px] text-status-rose-text">
+        <p role="alert" className="text-[14px] text-status-rose-text">
           {textError}
         </p>
       )}
@@ -185,7 +185,7 @@ export const CaptionCueEditor: React.FC<Props> = ({ cues, onChange }) => {
       <div className="flex items-center justify-between gap-2">
         <div>
           <p className="text-caption-1-semibold text-text-primary">مقاطع الترجمة بتوقيتها</p>
-          <p className="mt-0.5 text-[11px] text-text-secondary tabular-nums">
+          <p className="mt-0.5 text-[14px] text-text-secondary tabular-nums">
             {cues.length.toLocaleString("en-US")} مقطع محفوظ في القالب
           </p>
         </div>
@@ -236,7 +236,7 @@ export const CaptionCueEditor: React.FC<Props> = ({ cues, onChange }) => {
 
       {cues.length === 0 ? (
         <div className="space-y-2">
-          <p className="rounded-xl bg-background-secondary-default px-3 py-2 text-[11px] leading-5 text-text-secondary">
+          <p className="rounded-xl bg-background-secondary-default px-3 py-2 text-[14px] leading-5 text-text-secondary">
             نص المعاينة بالأعلى للتنسيق فقط؛ لن يظهر في الفيديو النهائي ما لم تضف مقاطع بتوقيت ونص.
           </p>
           <p className="rounded-xl border border-dashed border-border-button-default px-3 py-4 text-center text-caption-1-regular text-text-secondary">

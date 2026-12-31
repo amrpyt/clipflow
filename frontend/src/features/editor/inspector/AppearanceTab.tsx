@@ -114,7 +114,7 @@ export function AppearanceTab({
                     onUpdateLayer(selectedLayer.id, { opacity: pctToOpacity(p) })
                   }
                   className={cx(
-                    "cursor-pointer rounded-lg border py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors disabled:opacity-50",
+                    "cursor-pointer rounded-lg border py-1 font-mono text-[14px] font-semibold tabular-nums transition-colors disabled:opacity-50",
                     active
                       ? "border-accent-500 bg-accent-600 text-white"
                       : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover hover:text-text-primary",
@@ -154,7 +154,7 @@ export function AppearanceTab({
                         })
                       }
                       className={cx(
-                        "cursor-pointer rounded-lg border px-1.5 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-50",
+                        "cursor-pointer rounded-lg border px-1.5 py-1.5 text-[14px] font-semibold transition-colors disabled:opacity-50",
                         active
                           ? "border-accent-500 bg-accent-600 text-white"
                           : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover hover:text-text-primary",
@@ -165,7 +165,7 @@ export function AppearanceTab({
                   );
                 })}
               </div>
-              <p className="text-[11px] leading-relaxed text-text-tertiary">
+              <p className="text-[14px] leading-relaxed text-text-tertiary">
                 {currentFit === "contain"
                   ? "يلتف القص والزوايا حول الفيديو مباشرة بدون أي حواف سوداء."
                   : currentFit === "cover"
@@ -177,7 +177,7 @@ export function AppearanceTab({
             <div className="flex flex-col gap-2 rounded-xl border border-separator-border bg-background-secondary-default p-3">
               <div className="flex items-center justify-between text-caption-1-semibold text-text-primary">
                 <span>استدارة الزوايا</span>
-                <span dir="ltr" className="font-mono text-[11px] tabular-nums text-text-secondary">
+                <span dir="ltr" className="font-mono text-[14px] tabular-nums text-text-secondary">
                   {radiusPx}px · {(selectedLayer.cornerRadius * 100).toFixed(1)}%
                 </span>
               </div>
@@ -213,7 +213,7 @@ export function AppearanceTab({
                         })
                       }
                       className={cx(
-                        "cursor-pointer rounded-lg border py-1 font-mono text-[11px] font-semibold tabular-nums transition-colors disabled:opacity-50",
+                        "cursor-pointer rounded-lg border py-1 font-mono text-[14px] font-semibold tabular-nums transition-colors disabled:opacity-50",
                         active
                           ? "border-accent-500 bg-accent-600 text-white"
                           : "border-border-button-default bg-background-primary-default text-text-secondary hover:bg-background-primary-hover hover:text-text-primary",

@@ -99,10 +99,10 @@ export const QueuePage: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-title-1-semibold text-text-primary">
-            الإنتاج والنشر ({jobs.length})
+            الطابور ({jobs.length})
           </h2>
           <p className="text-body-2-regular text-text-secondary">
-            تابع التحميل وقص السكتات وانترو الهوك والرندر والنشر لحظة بلحظة.
+            تابع التحميل وقص السكتات وانترو الهوك وتجهيز الفيديو والنشر لحظة بلحظة.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -212,7 +212,7 @@ export const QueuePage: React.FC<Props> = ({
             {jobs.length === 0 ? "لا توجد مقاطع قيد التجهيز حالياً" : "لا توجد مهام في هذا التصنيف"}
           </p>
           <p className="mt-1 max-w-md text-body-2-regular text-text-secondary">
-            أضف رابط فيديو أو ملفاً من «الاستوديو» وستتابع التجهيز والرندر والنشر هنا لحظة بلحظة.
+            أضف رابط فيديو أو ملفاً من «فيديو جديد» وستتابع التجهيز وتجهيز الفيديو والنشر هنا لحظة بلحظة.
           </p>
           {jobs.length === 0 && onGoToStudio && (
             <div className="mt-4">

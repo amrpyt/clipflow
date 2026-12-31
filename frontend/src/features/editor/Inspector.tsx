@@ -91,7 +91,7 @@ export const Inspector: React.FC<Props> = ({
               data-testid={`inspector-tab-${t.id}`}
               onClick={() => setTab(t.id)}
               className={cx(
-                "flex cursor-pointer flex-col items-center gap-0.5 rounded-lg py-1.5 text-[11px] font-semibold transition-colors",
+                "flex cursor-pointer flex-col items-center gap-0.5 rounded-lg py-1.5 text-[14px] font-semibold transition-colors",
                 active
                   ? "bg-background-primary-default text-accent-600 shadow-xs"
                   : "text-text-secondary hover:text-text-primary",

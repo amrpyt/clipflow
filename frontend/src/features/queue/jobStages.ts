@@ -6,7 +6,7 @@ export const STAGE_META: Record<JobStage, { text: string; color: ChipColor }> = 
   queued: { text: "في الطابور", color: "neutral" },
   downloading: { text: "جاري التحميل", color: "cyan" },
   analyzingSilence: { text: "قص السكتات", color: "yellow" },
-  rendering: { text: "تجهيز ورندر GPU", color: "purple" },
+  rendering: { text: "تجهيز الفيديو", color: "purple" },
   ready: { text: "جاهز للنشر", color: "lime" },
   uploading: { text: "جاري الرفع ليوتيوب", color: "blue" },
   uploadUncertain: { text: "نتيجة الرفع غير مؤكدة", color: "yellow" },

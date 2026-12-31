@@ -157,7 +157,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
     e.preventDefault();
     const trimmedName = draft.name.trim();
     if (!trimmedName) {
-      setFormError("أدخل اسماً للبروفايل مثل «مناظرات 16:9» أو «شورتس يومي».");
+      setFormError("أدخل اسماً للإعداد مثل «مناظرات 16:9» أو «شورتس يومي».");
       return;
     }
     setSaving(true);
@@ -176,9 +176,9 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
       onProfilesChanged(fresh);
       setDraft(saved);
       setTagsText(saved.autoPublish.defaultTags.join(", "));
-      onNotify(`تم حفظ بروفايل «${saved.name}».`);
+      onNotify(`تم حفظ إعداد «${saved.name}».`);
     } catch (err) {
-      setFormError(localizeError(err instanceof Error ? err.message : "تعذر حفظ البروفايل.").friendly);
+      setFormError(localizeError(err instanceof Error ? err.message : "تعذر حفظ الإعداد.").friendly);
     } finally {
       setSaving(false);
     }
@@ -191,9 +191,9 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
       const fresh = await api.listProfiles();
       onProfilesChanged(fresh);
       if (draft.id === p.id) startNew();
-      onNotify(`تم حذف بروفايل «${p.name}».`);
+      onNotify(`تم حذف إعداد «${p.name}».`);
     } catch (err) {
-      onNotify(localizeError(err instanceof Error ? err.message : "تعذر حذف البروفايل.").friendly, "error");
+      onNotify(localizeError(err instanceof Error ? err.message : "تعذر حذف الإعداد.").friendly, "error");
     } finally {
       setDeletingId(null);
     }
@@ -207,12 +207,12 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
       }}
       placement="end"
       size="lg"
-      aria-label="بروفايلات الأوتوميشن"
+      aria-label="الإعدادات المحفوظة"
       className="overscroll-contain"
     >
       <DrawerHeader
-        title="بروفايلات الأوتوميشن"
-        description="احفظ القناة والقالب وقص السكتات والهوك والنشر التلقائي في بروفايل واحد وطبّقه بضغطة."
+        title="الإعدادات المحفوظة"
+        description="احفظ القناة والقالب وقص السكتات والهوك والنشر التلقائي في إعداد واحد وطبّقه بضغطة."
       />
       <DrawerBody className="space-y-5 overscroll-contain">
         <div data-testid="automation-profile-drawer" className="space-y-5">
@@ -220,7 +220,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <h3 className="text-body-2-semibold text-text-primary">البروفايلات المحفوظة</h3>
+                <h3 className="text-body-2-semibold text-text-primary">المحفوظ عندك</h3>
                 <Chip variant="caption" color="neutral" className="tabular-nums">
                   {profiles.length}
                 </Chip>
@@ -233,13 +233,13 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                 data-testid="profile-drawer-new-btn"
                 onClick={startNew}
               >
-                بروفايل جديد
+                إعداد جديد
               </Button>
             </div>
 
             {profiles.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-border-button-default bg-background-secondary-default p-4 text-center text-body-2-regular text-text-tertiary">
-                لا توجد بروفايلات محفوظة بعد. أنشئ أول بروفايل في النموذج أدناه لتطبيقه على دفعاتك القادمة.
+                مفيش إعدادات محفوظة لسه. اعمل أول واحد في النموذج أدناه لتطبيقه على دفعاتك القادمة.
               </div>
             ) : (
               <div className="space-y-2">
@@ -296,7 +296,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                           size="xs"
                           iconOnly
                           leadingIcon={RiDeleteBinLine}
-                          aria-label={`حذف بروفايل ${p.name}`}
+                          aria-label={`حذف إعداد ${p.name}`}
                           disabled={deletingId === p.id}
                           onClick={() => handleDelete(p)}
                         />
@@ -314,7 +314,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
           <form id="automation-profile-form" onSubmit={handleSave} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-body-medium text-text-primary">
-                {draft.id ? `تعديل «${draft.name || "البروفايل"}»` : "إنشاء بروفايل جديد"}
+                {draft.id ? `تعديل «${draft.name || "الإعداد"}»` : "إنشاء إعداد جديد"}
               </h3>
               <Checkbox
                 size="sm"
@@ -322,14 +322,14 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
                 isSelected={draft.isDefault}
                 onChange={(isDefault) => setDraft((d) => ({ ...d, isDefault }))}
               >
-                تعيين كبروفايل افتراضي
+                تعيين كإعداد افتراضي
               </Checkbox>
             </div>
 
             {formError && <Notification status="error" title={formError} dismissible={false} />}
 
             <Input
-              label="اسم البروفايل"
+              label="اسم الإعداد"
               placeholder="مثال: مناظرات 16:9 — نشر يومي 20:00"
               value={draft.name}
               onChange={(val) => setDraft((d) => ({ ...d, name: val }))}
@@ -558,7 +558,7 @@ export const AutomationProfileDrawer: React.FC<Props> = ({
           data-testid="profile-save-btn"
           disabled={saving}
         >
-          {draft.id ? "حفظ التعديلات" : "حفظ البروفايل"}
+          {draft.id ? "حفظ التعديلات" : "حفظ الإعداد"}
         </Button>
       </DrawerFooter>
     </Drawer>

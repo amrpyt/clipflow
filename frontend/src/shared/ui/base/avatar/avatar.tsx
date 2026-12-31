@@ -37,7 +37,7 @@ export interface AvatarProps extends HTMLAttributes<HTMLSpanElement> {
 const styles = sortCx({
   base: "inline-flex shrink-0 select-none items-center justify-center overflow-hidden rounded-full text-center align-middle transition-[width,height,font-size] duration-200 ease",
   size: {
-    xs: "size-5 text-[10px] leading-[15px] font-semibold",
+    xs: "size-5 text-[14px] leading-[15px] font-semibold",
     sm: "size-6 text-caption-1-semibold tracking-normal",
     md: "size-8 text-headline-semibold",
     lg: "size-9 text-[18px] leading-6 font-semibold",
