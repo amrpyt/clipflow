@@ -11,6 +11,8 @@ mod services;
 #[cfg(test)]
 mod architecture_tests;
 #[cfg(test)]
+mod live_check;
+#[cfg(test)]
 mod reliability_tests;
 #[cfg(test)]
 mod security_tests;
