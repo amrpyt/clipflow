@@ -143,32 +143,56 @@ pub fn parse_json3_transcript(raw: &str) -> Vec<TranscriptSegment> {
             .filter_map(|s| s["utf8"].as_str())
             .collect::<String>()
             .replace('\n', " ");
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
+        let shown = without_sound_tags(&text.replace(">>", " "));
+        if shown.is_empty() {
             continue;
         }
         out.push(TranscriptSegment {
             start_sec: start_ms / 1000.0,
             end_sec: (start_ms + dur_ms.max(1000.0)) / 1000.0,
-            text: trimmed.to_string(),
             words: json3_words(start_ms, segs),
+            text: shown,
         });
     }
     out
 }
 
+/// Drops sound descriptions such as `[music]` and tidies the spaces left behind.
+fn without_sound_tags(text: &str) -> String {
+    let mut depth = 0u32;
+    let kept: String = text
+        .chars()
+        .filter(|&c| match c {
+            '[' => {
+                depth += 1;
+                false
+            }
+            ']' => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Auto captions give each word an offset from its event. Manual captions put the
 /// whole line in one piece with no offsets, which tells us nothing about words.
 fn json3_words(event_start_ms: f64, segs: &[serde_json::Value]) -> Vec<TranscriptWord> {
-    if !segs.iter().any(|s| s["tOffsetMs"].is_number()) {
+    // `>>` marks a new speaker; the words keep it even when the line shows without it.
+    let marked = segs
+        .iter()
+        .any(|s| s["utf8"].as_str().is_some_and(|t| t.contains(">>")));
+    if !marked && !segs.iter().any(|s| s["tOffsetMs"].is_number()) {
         return Vec::new();
     }
     segs.iter()
         .filter_map(|s| {
-            let text = s["utf8"].as_str()?.trim();
+            let text = without_sound_tags(s["utf8"].as_str()?);
             (!text.is_empty()).then(|| TranscriptWord {
                 start_sec: (event_start_ms + s["tOffsetMs"].as_f64().unwrap_or(0.0)) / 1000.0,
-                text: text.to_string(),
+                text,
             })
         })
         .collect()

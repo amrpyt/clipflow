@@ -58,31 +58,39 @@ fn join(into: &mut Sentence, next: &Sentence) {
 }
 
 pub fn split_sentences(segments: &[TranscriptSegment]) -> Vec<Sentence> {
-    let mut sentences: Vec<Sentence> = Vec::new();
+    // Each sentence remembers whether a new speaker starts it.
+    let mut sentences: Vec<(Sentence, bool)> = Vec::new();
     let mut open = false;
-    for unit in units(segments) {
+    let mut new_speaker = false;
+    for mut unit in units(segments) {
+        if unit.text.contains(">>") {
+            new_speaker = true;
+            open = false;
+            unit.text = unit.text.replace(">>", " ").trim().to_string();
+        }
         if unit.text.is_empty() {
             continue;
         }
         let ended = unit.text.ends_with(['.', '!', '?', '؟', '…']);
         match sentences.last_mut() {
-            Some(current)
+            Some((current, _))
                 if open
                     && unit.start_sec - current.end_sec < PAUSE
                     && unit.end_sec - current.start_sec <= MAX_LEN =>
             {
                 join(current, &unit);
             }
-            _ => sentences.push(unit),
+            _ => sentences.push((unit, std::mem::take(&mut new_speaker))),
         }
         open = !ended;
     }
 
     let mut merged: Vec<Sentence> = Vec::with_capacity(sentences.len());
-    for sentence in sentences {
+    for (sentence, other_speaker) in sentences {
         match merged.last_mut() {
             Some(last)
-                if last.end_sec - last.start_sec < MIN_LEN
+                if !other_speaker
+                    && last.end_sec - last.start_sec < MIN_LEN
                     && sentence.start_sec - last.end_sec < ATTACHED
                     && sentence.end_sec - last.start_sec <= MAX_LEN =>
             {
@@ -150,6 +158,19 @@ mod tests {
         let out = split_sentences(&segments);
         assert_eq!(out.len(), 2, "{out:?}");
         assert_eq!(out[1].text, "بص. الموضوع كبير");
+    }
+
+    #[test]
+    fn a_new_speaker_starts_a_new_sentence_without_the_marker() {
+        let segments = [timed(&[
+            (10.0, "اتفضل"),
+            (10.5, ">>"),
+            (10.6, "عندي"),
+            (11.0, "سؤال"),
+        ])];
+        let out = split_sentences(&segments);
+        let texts: Vec<_> = out.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["اتفضل", "عندي سؤال"]);
     }
 
     #[test]
