@@ -1,6 +1,4 @@
-import { RiPaletteLine } from "@remixicon/react";
 import { CookiesRecoveryCard } from "@/shared/ui/CookiesRecoveryCard";
-import { Button } from "@/shared/ui/base/buttons/button";
 import { Notification } from "@/shared/ui/base/notification/notification";
 import type {
   AutomationProfile,
@@ -25,11 +23,9 @@ import { StartBar } from "./StartBar";
 interface Props {
   onSources: (sources: FrameSource[]) => void;
   onEditFrame: (id: string) => void;
-  onOpenTemplateStudio: () => void;
   profiles: AutomationProfile[];
   onOpenProfiles: (editId?: string | null) => void;
   applyProfileSignal?: { profile: AutomationProfile; nonce: number } | null;
-  hasLiveDock?: boolean;
   compositions: CompositionDocument[];
   bindings: ChannelBinding[];
   accounts: PublicYoutubeAccount[];
@@ -44,9 +40,7 @@ export const DiscoverPage: React.FC<Props> = ({
   accounts,
   profiles,
   onOpenProfiles,
-  onOpenTemplateStudio,
   applyProfileSignal,
-  hasLiveDock = false,
   onConnectYoutube,
   onNotify,
   onJobsQueued,
@@ -115,28 +109,18 @@ export const DiscoverPage: React.FC<Props> = ({
       onDrop={handleStudioDrop}
       className={cx(
         "mx-auto max-w-4xl space-y-5 transition-shadow",
-        hasLiveDock ? "pb-24" : "pb-6",
+        "pb-6",
         dragOverStudio && "rounded-3xl ring-2 ring-accent-500 ring-offset-4",
       )}
     >
       {/* Studio Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-title-1-semibold text-text-primary">استوديو المقاطع والأوتوميشن</h1>
+          <h1 className="text-title-1-semibold text-text-primary">فيديو جديد</h1>
           <p className="text-body-2-regular text-text-secondary">
-            أضف روابط يوتيوب أو ملفات جهازك، حدد التوقيت، وابدأ.
+            ثلاث خطوات: المصدر، ثم الجزء، ثم الشكل.
           </p>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="small"
-          leadingIcon={RiPaletteLine}
-          data-testid="open-template-studio-btn"
-          onClick={onOpenTemplateStudio}
-        >
-          تصميم القوالب ({compositions.length})
-        </Button>
       </div>
       <ProfileStrip
         profiles={profiles}

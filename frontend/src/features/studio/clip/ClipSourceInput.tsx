@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { RiClipboardLine, RiEqualizerLine, RiFolderOpenLine } from "@remixicon/react";
 import { Button } from "@/shared/ui/base/buttons/button";
 import { Input } from "@/shared/ui/base/input/input";
@@ -8,6 +9,17 @@ import type { ClipPartProps } from "./clipContext";
 /** YouTube link box, or the local file picker. */
 export function ClipSourceInput({ row, idx, studio }: ClipPartProps) {
   const { updateRow, pasteIntoRow, openRowTimeline, handlePickLocalFile } = studio;
+
+  // A complete link shows the video and its timeline without another click.
+  // Each link is tried once, so a failed lookup does not repeat.
+  const asked = useRef("");
+  useEffect(() => {
+    const url = row.url.trim();
+    if (row.sourceKind !== "youtube" || row.meta || row.analyzing || asked.current === url) return;
+    if (!/(youtu\.be\/|[?&]v=|\/live\/|\/shorts\/)[\w-]{11}/.test(url)) return;
+    asked.current = url;
+    openRowTimeline(row);
+  }, [row.url, row.sourceKind, row.meta, row.analyzing]);
   return (
     <>
       {/* Source Input: YouTube URL OR Local File */}

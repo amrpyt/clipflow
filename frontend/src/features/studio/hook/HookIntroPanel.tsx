@@ -109,11 +109,18 @@ export const HookIntroPanel: React.FC<Props> = ({
 
           <Divider />
 
-          <HookStyleFields config={config} onChange={onChange} />
+          <details>
+            <summary className="cursor-pointer text-body-medium text-text-secondary">
+              إعدادات متقدمة
+            </summary>
+            <div className="mt-3 space-y-4">
+              <HookStyleFields config={config} onChange={onChange} />
 
           <Divider />
 
           <HookAudioFields config={config} audio={audio} onChange={onChange} />
+            </div>
+          </details>
         </div>
       )}
     </div>

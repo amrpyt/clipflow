@@ -14,6 +14,7 @@ export function ProfileStrip({
   applyProfileToAllRows: (profile: AutomationProfile) => void;
   onOpenProfiles: (editId?: string | null) => void;
 }) {
+  if (profiles.length === 0) return null;
   const selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? null;
   return (
     <>

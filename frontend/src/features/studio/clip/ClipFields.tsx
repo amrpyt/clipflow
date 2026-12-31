@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { RiFilmLine, RiScissorsLine, RiYoutubeLine } from "@remixicon/react";
 import { FormSelect } from "@/shared/ui/FormSelect";
 import { Button } from "@/shared/ui/base/buttons/button";
@@ -8,12 +9,12 @@ import {
 } from "@/shared/ui/base/segmented-control/segmented-control";
 import type { ClipPartProps } from "./clipContext";
 
-/** Range, title, template and target channel. */
-export function ClipFields({ row, idx, studio }: ClipPartProps) {
+/** Step 2 (which part) with its timeline as children, then step 3 (how it looks). */
+export function ClipFields({ row, idx, studio, children }: ClipPartProps & { children?: ReactNode }) {
   const { updateRow, handleSmartPasteIntoRow, handleSelectRowChannel, accounts, compositions, onConnectYoutube } = studio;
   return (
     <>
-      {/* Mode + From / To + Optional Title */}
+      <h3 className="text-body-medium text-text-primary">٢. الجزء</h3>
       <div className="grid gap-3 sm:grid-cols-12">
         <div className="space-y-1 sm:col-span-4">
           <span className="block text-body-2-medium text-text-secondary">نوع القص</span>
@@ -86,8 +87,10 @@ export function ClipFields({ row, idx, studio }: ClipPartProps) {
         </div>
       </div>
 
-      {/* Per-Video Template & Target Channel — BoardUI FormSelect */}
-      <div className="grid gap-3 border-t border-separator-border pt-3.5 sm:grid-cols-2">
+      {children}
+
+      <h3 className="border-t border-separator-border pt-3.5 text-body-medium text-text-primary">٣. الشكل</h3>
+      <div className="grid gap-3 sm:grid-cols-2">
         <FormSelect
           label="قالب هذا الفيديو"
           data-testid={`row-template-${idx}`}

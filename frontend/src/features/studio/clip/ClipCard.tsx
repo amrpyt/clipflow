@@ -37,9 +37,11 @@ export function ClipCard({
       )}
 
       <div hidden={folded} className="space-y-4">
+        <h3 className="text-body-medium text-text-primary">١. المصدر</h3>
         <ClipSourceInput {...part} />
-        <ClipFields {...part} />
-        <ClipTimeline {...part} />
+        <ClipFields {...part}>
+          <ClipTimeline {...part} />
+        </ClipFields>
         <ClipOutput {...part} />
       </div>
     </article>

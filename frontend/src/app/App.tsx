@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/shared/api";
 import { AutomationProfileDrawer } from "@/features/profiles/AutomationProfileDrawer";
-import { LiveProductionDock } from "@/features/queue/LiveProductionDock";
 import { SettingsModal, type SettingsFeedback } from "@/features/settings/SettingsModal";
 import { toast } from "@/shared/ui/base/toast/toast";
 import { DiscoverPage } from "@/features/studio/DiscoverPage";
@@ -139,8 +138,6 @@ export default function App() {
   const activeJobs = jobs.filter((j) => isActiveJobStage(j.stage));
   const activeJobsCount = activeJobs.length;
   const readyJobsCount = jobs.filter((j) => j.stage === "ready").length;
-  const hasLiveDock =
-    tab === "studio" && studioView === "clips" && (activeJobsCount > 0 || readyJobsCount > 0);
   const leadActivePct = activeJobs.length > 0 ? formatQueueProgress(activeJobs[0]).overallPct : 0;
 
   useEffect(() => {
@@ -213,13 +210,11 @@ export default function App() {
             bindings={bindings}
             accounts={accounts}
             profiles={profiles}
-            hasLiveDock={hasLiveDock}
             applyProfileSignal={applyProfileSignal}
             onOpenProfiles={(editId) => {
               setEditingProfileId(editId ?? null);
               setProfilesDrawerOpen(true);
             }}
-            onOpenTemplateStudio={openTemplateStudio}
             onConnectYoutube={handleConnectYoutube}
             onNotify={notify}
             onSources={setSources}
@@ -285,9 +280,6 @@ export default function App() {
       </main>
       </div>
 
-      {hasLiveDock && (
-        <LiveProductionDock jobs={jobs} onOpenProduction={() => setTab("production")} />
-      )}
 
       <AppCommandPalette
         isOpen={paletteOpen}

@@ -26,7 +26,7 @@ export function StartBar({
   return (
     <>
       {/* Bottom Action Bar — BoardUI FormSelect + Primary CTA */}
-      <section className="grid gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-xs sm:grid-cols-3">
+      <section className="grid gap-3 rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-xs sm:grid-cols-3 sticky bottom-3 z-20">
         <FormSelect
           label="الجودة"
           value={quality}
@@ -58,9 +58,14 @@ export function StartBar({
             className="h-9 w-full"
           >
             {enqueuing && <Spinner size="xs" className="text-current" />}
-            ابدأ التحميل والتجهيز {filledCount > 0 ? `(${filledCount})` : ""}
+            ابدأ {filledCount > 0 ? `(${filledCount})` : ""}
           </Button>
         </div>
+        {filledCount === 0 && (
+          <p className="text-body-2-medium text-text-secondary sm:col-span-3">
+            الصق رابط فيديو أو اختار ملف من جهازك، وبعدها الزرار يشتغل.
+          </p>
+        )}
       </section>
     </>
   );
