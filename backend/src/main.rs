@@ -125,6 +125,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let store = Arc::new(SqliteStore::open(&db_path)?);
+    if let Err(error) = store.seed_starter_templates() {
+        tracing::warn!("ready templates not added: {error}");
+    }
     let media = Arc::new(YtDlpAdapter::new(tools.clone()));
     let silence = Arc::new(AutoEditorAdapter::new(tools.clone()));
     let compositor = Arc::new(FfmpegCompositor::new(tools.clone()));

@@ -534,7 +534,7 @@ export const EditorCanvas: React.FC<Props> = ({
             src={authoritativePreviewUrl}
             alt="النتيجة النهائية من المحرك"
             style={{ transform: `scale(${zoom})`, transformOrigin: "center" }}
-            className="max-h-[460px] max-w-full rounded-lg border border-border-button-default shadow-md"
+            className="max-h-[max(360px,calc(100vh-250px))] max-w-full rounded-lg border border-border-button-default shadow-md"
           />
         ) : cropActive && selectedSource ? (
           (() => {
@@ -554,7 +554,7 @@ export const EditorCanvas: React.FC<Props> = ({
                     width: frameAspect < 1 ? "auto" : "100%",
                     height: frameAspect < 1 ? "380px" : "auto",
                     maxWidth: "100%",
-                    maxHeight: "380px",
+                    maxHeight: "max(360px, calc(100vh - 250px))",
                   }}
                   className="relative rounded-lg shadow-lg ring-1 ring-border-button-default select-none touch-none"
                 >
@@ -736,7 +736,7 @@ export const EditorCanvas: React.FC<Props> = ({
               width: doc.canvas.height > doc.canvas.width ? "auto" : "100%",
               height: doc.canvas.height > doc.canvas.width ? "440px" : "auto",
               maxWidth: "100%",
-              maxHeight: "460px",
+              maxHeight: "max(360px, calc(100vh - 250px))",
               transform: `scale(${zoom})`,
               transformOrigin: "center",
               backgroundColor: bg.kind === "solid" ? bg.color : "#101018",

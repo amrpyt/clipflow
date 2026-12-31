@@ -529,9 +529,10 @@ export const TemplateStudioPage: React.FC<Props> = ({
         onImportJson={handleImportJson}
       />
 
-      <section
-        aria-label="مصدر المعاينة"
-        className="flex flex-wrap items-end gap-2.5 rounded-2xl border border-border-button-default bg-background-primary-default p-3 shadow-xs"
+      <details className="rounded-2xl border border-border-button-default bg-background-primary-default px-3 py-2">
+        <summary className="cursor-pointer text-body-medium text-text-secondary">معاينة على فيديو حقيقي</summary>
+        <div
+        className="mt-2 flex flex-wrap items-end gap-2.5"
       >
         <div className="min-w-[180px] flex-1">
           <FormSelect
@@ -604,7 +605,8 @@ export const TemplateStudioPage: React.FC<Props> = ({
                   ? "لقطة حقيقية · عدّل الطبقات ثم عاين النتيجة النهائية للتأكد من القص"
                   : "حمّل لقطة لمعاينة الفيديو الحقيقي بدلاً من الصورة التجريبية"}
         </p>
-      </section>
+        </div>
+      </details>
       {error && (
         <Notification
           status="error"

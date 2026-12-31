@@ -11,5 +11,6 @@ pub mod job;
 pub mod profile;
 pub mod sentences;
 pub mod speech;
+pub mod starter_templates;
 pub mod template;
 pub mod time;

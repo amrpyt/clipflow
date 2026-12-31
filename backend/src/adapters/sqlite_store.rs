@@ -175,6 +175,36 @@ impl SqliteStore {
     }
 }
 
+impl SqliteStore {
+    /// Give an install with no templates the ready set, once. Deleted ones stay deleted.
+    pub fn seed_starter_templates(&self) -> AppResult<()> {
+        const DONE: &str = "starter_templates_seeded";
+        let done: Option<String> = self
+            .lock()
+            .query_row("SELECT v FROM kv WHERE k = ?1", params![DONE], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        if done.is_some() {
+            return Ok(());
+        }
+        if self.list_compositions()?.is_empty() {
+            let now = crate::domain::time::utc_now_rfc3339();
+            for doc in crate::domain::starter_templates::starter_templates(&now) {
+                self.save_composition_revision(&doc)?;
+            }
+        }
+        self.lock()
+            .execute(
+                "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, '1')",
+                params![DONE],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+}
+
 impl StorePort for SqliteStore {
     fn list_templates(&self) -> AppResult<Vec<VideoTemplate>> {
         let c = self.lock();
@@ -831,4 +861,20 @@ fn default_output_dir() -> String {
             .into_owned();
     }
     "ClipFlow-Output".into()
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    #[test]
+    fn ready_templates_are_added_once_and_stay_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("s.db")).unwrap();
+        store.seed_starter_templates().unwrap();
+        assert_eq!(store.list_compositions().unwrap().len(), 6);
+        store.delete_composition("starter-1").unwrap();
+        store.seed_starter_templates().unwrap();
+        assert_eq!(store.list_compositions().unwrap().len(), 5);
+    }
 }
