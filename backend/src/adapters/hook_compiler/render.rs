@@ -201,6 +201,18 @@ pub fn render_hook_sections_with_audio(
         filters.push(format!("{v_cur}{vf}[h_v1]"));
         v_cur = "[h_v1]".to_string();
     }
+    if let Some(angle) = cfg.visual_filter.vignette_angle() {
+        // `vignette` is slow per frame, so draw it once as a mask and overlay that still.
+        filters.push(format!("color=c=white:s={cw}x{ch}:d=0.04,format=rgb24,vignette={angle},format=gray,negate[vig_alpha]"));
+        filters.push(format!(
+            "color=c=black:s={cw}x{ch}:d=0.04,format=rgb24[vig_black]"
+        ));
+        filters.push("[vig_black][vig_alpha]alphamerge[vig]".into());
+        filters.push(format!(
+            "{v_cur}[vig]overlay=format=yuv420:eof_action=repeat[h_vig]"
+        ));
+        v_cur = "[h_vig]".to_string();
+    }
 
     if cfg.transition == HookTransition::Glitch {
         // Fast broadcast RGB chromatic split at each editorial cut (replaces slow per-pixel geq)

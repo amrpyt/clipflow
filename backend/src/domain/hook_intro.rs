@@ -52,26 +52,36 @@ pub enum HookVisualFilter {
 }
 
 impl HookVisualFilter {
-    /// Broadcast-grade FFmpeg video color grading applied ONLY to hook intro clips.
-    /// Fast native filters (curves/colorbalance/unsharp/vignette) — zero slow per-pixel `geq`.
+    /// Colour grade for the hook clips. Everything goes through `curves` lookup tables:
+    /// `colorbalance` looks the same but costs several times more per frame.
     pub fn ffmpeg_filter(self) -> Option<&'static str> {
         match self {
             // Gentle teal/orange: cool shadows, natural skin, shadow detail kept
             Self::CinematicContrast => Some(
-                "curves=all='0/0.015 0.25/0.23 0.5/0.52 0.75/0.79 1/0.99',colorbalance=rs=-0.04:bs=0.05:rm=0.015:bm=-0.02:rh=0.02:bh=-0.03,eq=contrast=1.03:saturation=1.02,unsharp=5:5:0.6:5:5:0.0,vignette=PI/7",
+                "curves=m='0/0.015 0.25/0.23 0.5/0.52 0.75/0.79 1/0.99':r='0/0 0.25/0.232 0.5/0.508 0.75/0.762 1/1':b='0/0.01 0.25/0.272 0.5/0.492 0.75/0.732 1/0.985',eq=contrast=1.03:saturation=1.02,unsharp=5:5:0.6:5:5:0.0",
             ),
             // Documentary B&W with a little film grain
             Self::Monochrome => Some(
-                "hue=s=0,curves=all='0/0.01 0.25/0.21 0.5/0.52 0.75/0.81 1/0.98',unsharp=5:5:0.6:5:5:0.0,noise=alls=4:allf=t+u,vignette=PI/6",
+                "hue=s=0,curves=m='0/0.01 0.25/0.21 0.5/0.52 0.75/0.81 1/0.98',unsharp=5:5:0.6:5:5:0.0,noise=alls=4:allf=t+u",
             ),
             // Dramatic tension: desaturated, cool, low-key without crushing blacks
             Self::DramaticNoir => Some(
-                "hue=s=0.62,curves=all='0/0.01 0.25/0.21 0.5/0.49 0.75/0.77 1/0.96',colorbalance=rs=-0.03:bs=0.06:bm=0.02,unsharp=5:5:0.5:5:5:0.0,vignette=PI/5.5",
+                "hue=s=0.62,curves=m='0/0.01 0.25/0.21 0.5/0.49 0.75/0.77 1/0.96':r='0/0 0.25/0.232 0.5/0.5 1/1':b='0/0.015 0.25/0.282 0.5/0.52 1/1',unsharp=5:5:0.5:5:5:0.0",
             ),
             // Warm cinema: soft golden midtones
             Self::WarmHighlight => Some(
-                "curves=all='0/0.015 0.5/0.53 1/0.99',colorbalance=rm=0.035:bm=-0.035:rh=0.035:bh=-0.035,eq=contrast=1.03:saturation=1.04,unsharp=5:5:0.5:5:5:0.0,vignette=PI/7",
+                "curves=m='0/0.015 0.5/0.53 1/0.99':r='0/0 0.5/0.524 0.75/0.778 1/1':b='0/0 0.5/0.476 0.75/0.722 1/0.98',eq=contrast=1.03:saturation=1.04,unsharp=5:5:0.5:5:5:0.0",
             ),
+            Self::None => None,
+        }
+    }
+
+    /// Edge darkening, as the angle FFmpeg's `vignette` takes.
+    pub fn vignette_angle(self) -> Option<&'static str> {
+        match self {
+            Self::CinematicContrast | Self::WarmHighlight => Some("PI/7"),
+            Self::Monochrome => Some("PI/6"),
+            Self::DramaticNoir => Some("PI/5.5"),
             Self::None => None,
         }
     }

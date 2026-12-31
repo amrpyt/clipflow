@@ -223,9 +223,12 @@ pub fn compile_render_plan(
             ));
         }
         CanvasBackground::BlurredSource { sigma } => {
-            let s = sigma.clamp(2.0, 60.0);
+            // A blurred picture has no detail to lose: blur a quarter-size copy and
+            // enlarge it, which is about four times faster than blurring full size.
+            let s = sigma.clamp(2.0, 60.0) / 4.0;
+            let (bw, bh) = ((cw / 4).max(2) & !1, (ch / 4).max(2) & !1);
             filters.push(format!(
-                "[v_bg_in]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},gblur=sigma={s:.1},format=rgba[bg]"
+                "[v_bg_in]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},gblur=sigma={s:.1},scale={cw}:{ch}:flags=bilinear,setsar=1,format=rgba[bg]"
             ));
         }
         CanvasBackground::Image { asset_id } => {
