@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 /// YouTube player clients tried automatically if default client hits bot-check / 403 / empty formats.
-/// `web_embedded` (with Deno JS runtime) is tried first because YouTube's 2026 anti-bot checks allow it
+/// `web_embedded` (with a JS runtime) is tried first because YouTube's 2026 anti-bot checks allow it
 /// even on VPN/datacenter IPs where `default`, `tv_simply`, and `mweb` require sign-in.
 const BOT_FALLBACK_CLIENTS: &[&str] = &[
     "web_embedded",

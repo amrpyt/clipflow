@@ -482,7 +482,7 @@ fn restart_recovers_active_jobs_but_never_retries_uncertain_uploads() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        deno: None,
+        js_runtime: None,
     };
     // Constructing the actual pipeline is startup recovery; all adapters stay inert.
     let _pipeline = PipelineService::new(
@@ -593,7 +593,7 @@ async fn shutdown_waits_for_fake_worker_to_finish_and_persist_cancellation() {
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        deno: None,
+        js_runtime: None,
     };
     let pipeline = PipelineService::new(
         store.clone(),
@@ -812,7 +812,7 @@ fn restart_cleans_only_owned_incomplete_workspaces_and_preserves_committed_outpu
         yt_dlp: None,
         ffmpeg: None,
         ffprobe: None,
-        deno: None,
+        js_runtime: None,
     };
     let _pipeline = PipelineService::try_new_with_workspace_root(
         reopened.clone(),

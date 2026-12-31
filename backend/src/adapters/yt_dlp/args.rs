@@ -140,11 +140,15 @@ pub(super) fn parse_yt_progress(line: &str) -> Option<f32> {
     Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
-/// Tell `yt-dlp` where the auto-bootstrapped `deno.exe` (or `node`) lives so YouTube JS n-challenges work on fresh PCs.
+/// Tell `yt-dlp` which JavaScript runtime to use for YouTube's player challenges.
 pub(super) fn apply_js_runtime(cmd: &mut std::process::Command) {
-    if let Some(deno) = find_tool("deno") {
-        cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
-    } else if let Some(node) = find_tool("node") {
-        cmd.args(["--js-runtimes", &format!("node:{}", node.to_string_lossy())]);
+    for (tool, runtime) in [("qjs", "quickjs"), ("deno", "deno"), ("node", "node")] {
+        if let Some(path) = find_tool(tool) {
+            cmd.args([
+                "--js-runtimes",
+                &format!("{runtime}:{}", path.to_string_lossy()),
+            ]);
+            return;
+        }
     }
 }

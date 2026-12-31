@@ -71,9 +71,9 @@ frontend/src/
 
 | المكتبة | هتعمل إيه | القرار |
 |---|---|---|
-| [quickjs-ng](https://github.com/quickjs-ng/quickjs) (MIT) | بديل `deno.exe` لـ yt-dlp: حوالي 1MB بدل 101MB. محتاج إصدار 0.12 فأعلى ([توثيق yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/EJS)) | تجربة على فيديوهات حقيقية وقياس السرعة |
-| FFmpeg `silencedetect` (عندنا أصلاً) | بديل `auto-editor.exe` (43MB). مستخدم بالفعل في `hook_compiler.rs` | تجربة ومقارنة القص |
-| [FFmpeg-Builds shared](https://github.com/BtbN/FFmpeg-Builds) | `ffmpeg` و`ffprobe` يشتركوا في نفس الـ DLLs. النسخة المضغوطة 90MB بدل 198MB، والموجود دلوقتي 380MB مفكوك | تجربة وقياس |
+| [quickjs-ng](https://github.com/quickjs-ng/quickjs) (MIT) | بديل `deno.exe` لـ yt-dlp: حوالي 2MB بدل 118MB | اتنفذ |
+| FFmpeg `silencedetect` (عندنا أصلاً) | بديل `auto-editor.exe` (43MB) | اتنفذ |
+| [FFmpeg-Builds shared](https://github.com/FFmpeg-Builds/FFmpeg-Builds) | `ffmpeg` و`ffprobe` يشتركوا في نفس الـ DLLs: حوالي 207MB بدل 380MB | اتنفذ |
 | [ts-rs](https://github.com/Aleph-Alpha/ts-rs) (MIT) | يولّد أنواع TypeScript من Rust | ناخدها مع إعادة التنظيم |
 | [rusqlite_migration](https://github.com/cljoly/rusqlite_migration) (Apache-2.0) | ترقيم تغييرات الـ database | ناخدها مع أعمدة المهام |
 | [zustand](https://github.com/pmndrs/zustand) (MIT) | حالة مشتركة صغيرة بدون إعادة رسم التطبيق كله | ناخدها مع تقسيم الـ frontend |

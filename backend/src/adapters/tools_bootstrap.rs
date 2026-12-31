@@ -19,20 +19,22 @@ use crate::adapters::tool_locator::{ToolPaths, bg_command, managed_tools_dir};
 // Only mirrors with independently fetched GitHub Release SHA-256 digests can be used.
 // Gyan's plain ZIP endpoint is intentionally excluded until a trusted checksum is available.
 const FFMPEG_MIRRORS: &[(&str, &str, ReleaseSelector, &str)] = &[
+    // BtbN's repository moved to the FFmpeg-Builds organisation. The "shared" builds keep
+    // the libraries in DLLs both programs use, so they take about half the disk space.
     (
-        "BtbN",
+        "FFmpeg-Builds",
         "FFmpeg-Builds",
         ReleaseSelector::Tag("latest"),
-        "ffmpeg-n8.1-latest-win64-gpl-8.1.zip",
+        "ffmpeg-n8.1-latest-win64-gpl-shared-8.1.zip",
+    ),
+    (
+        "FFmpeg-Builds",
+        "FFmpeg-Builds",
+        ReleaseSelector::Tag("latest"),
+        "ffmpeg-master-latest-win64-gpl-shared.zip",
     ),
     (
         "yt-dlp",
-        "FFmpeg-Builds",
-        ReleaseSelector::Tag("latest"),
-        "ffmpeg-master-latest-win64-gpl.zip",
-    ),
-    (
-        "BtbN",
         "FFmpeg-Builds",
         ReleaseSelector::Tag("latest"),
         "ffmpeg-master-latest-win64-gpl.zip",
@@ -195,7 +197,7 @@ async fn run_bootstrap(
         .map_err(|e| e.to_string())?;
 
     let need_ytdlp = missing.iter().any(|m| m == "yt-dlp");
-    let need_deno = missing.iter().any(|m| m == "deno");
+    let need_js = missing.iter().any(|m| m == "qjs");
     let need_ff = missing.iter().any(|m| m == "ffmpeg" || m == "ffprobe");
 
     if need_ytdlp {
@@ -288,42 +290,29 @@ async fn run_bootstrap(
         let _ = std::fs::remove_dir_all(&extract_dir);
     }
 
-    if need_deno {
-        set_progress(
-            &state,
-            0.91,
-            "تحميل مشغل جافاسكربت لفك تحدي يوتيوب (Deno)... 3/3",
-        );
-        let deno_zip = tools_dir.join("deno.zip");
+    if need_js {
+        set_progress(&state, 0.91, "تحميل مشغل يوتيوب (QuickJS)... 3/3");
         let asset = resolve_github_asset_with_retry(
             &client,
-            "denoland",
-            "deno",
+            "quickjs-ng",
+            "quickjs",
             ReleaseSelector::Latest,
-            "deno-x86_64-pc-windows-msvc.zip",
-            "Deno",
+            "qjs-windows-x86_64.exe",
+            "QuickJS",
         )
         .await?;
         download_file_atomic(
             &client,
             &asset.url,
-            &deno_zip,
-            b"PK",
+            &tools_dir.join("qjs.exe"),
+            b"MZ",
             &asset.sha256,
             &state,
             0.91,
             0.97,
-            "تحميل مشغل يوتيوب (Deno)...",
+            "تحميل مشغل يوتيوب (QuickJS)...",
         )
         .await?;
-        let zip_clone = deno_zip.clone();
-        let tools_clone = tools_dir.clone();
-        tokio::task::spawn_blocking(move || {
-            extract_single_binary(&zip_clone, &tools_clone, "deno.exe")
-        })
-        .await
-        .map_err(|e| format!("deno extract join error: {e}"))??;
-        let _ = std::fs::remove_file(&deno_zip);
     }
 
     Ok(())
@@ -622,62 +611,28 @@ fn extract_ffmpeg_binaries(
         ));
     }
 
-    // Locate ffmpeg.exe and ffprobe.exe inside extracted subfolder and move only those two (drop ffplay/docs!)
+    // Keep the two programs and the libraries beside them; drop ffplay and the docs.
     let files = walk_files(extract_dir);
+    let name_of = |p: &PathBuf| p.file_name().and_then(|n| n.to_str()).map(str::to_owned);
     let locate = |wanted: &str| {
         files
             .iter()
-            .find(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
-            })
+            .find(|p| name_of(p).is_some_and(|n| n.eq_ignore_ascii_case(wanted)))
             .cloned()
             .ok_or_else(|| format!("{wanted} missing inside verified archive"))
     };
-    install_verified_files(&[
-        (locate("ffmpeg.exe")?, tools_dir.join("ffmpeg.exe")),
-        (locate("ffprobe.exe")?, tools_dir.join("ffprobe.exe")),
-    ])
-}
-
-fn extract_single_binary(
-    zip_path: &Path,
-    tools_dir: &Path,
-    target_name: &str,
-) -> Result<(), String> {
-    let tar_bin = if Path::new(r"C:\Windows\System32\tar.exe").is_file() {
-        PathBuf::from(r"C:\Windows\System32\tar.exe")
-    } else {
-        PathBuf::from("tar")
-    };
-    let tmp_dir = tools_dir.join(format!("tmp-extract-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
-    let out = bg_command(&tar_bin)
-        .args(["-xf"])
-        .arg(zip_path)
-        .args(["-C"])
-        .arg(&tmp_dir)
-        .bounded_output(120)
-        .map_err(|e| format!("tar extract failed: {e}"))?;
-    if !out.status.success() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(format!(
-            "tar failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    let found = walk_files(&tmp_dir).into_iter().find(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case(target_name))
-    });
-    let res = match found {
-        Some(src) => install_verified_files(&[(src, tools_dir.join(target_name))]),
-        None => Err(format!("{target_name} missing after extract")),
-    };
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    res
+    let ffmpeg = locate("ffmpeg.exe")?;
+    let mut install: Vec<(PathBuf, PathBuf)> = files
+        .iter()
+        .filter(|p| p.parent() == ffmpeg.parent())
+        .filter_map(|p| name_of(p).map(|n| (p.clone(), n)))
+        .filter(|(_, n)| n.to_ascii_lowercase().ends_with(".dll"))
+        .map(|(p, n)| (p, tools_dir.join(n)))
+        .collect();
+    // The programs go last, so they never appear without their libraries.
+    install.push((ffmpeg, tools_dir.join("ffmpeg.exe")));
+    install.push((locate("ffprobe.exe")?, tools_dir.join("ffprobe.exe")));
+    install_verified_files(&install)
 }
 
 fn walk_files(dir: &Path) -> Vec<PathBuf> {
