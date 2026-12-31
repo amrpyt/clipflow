@@ -179,6 +179,7 @@ impl SqliteStore {
     /// Give an install with no templates the ready set, once. Deleted ones stay deleted.
     pub fn seed_starter_templates(&self) -> AppResult<()> {
         const DONE: &str = "starter_templates_seeded";
+        let version = crate::domain::starter_templates::LAYOUT_VERSION.to_string();
         let done: Option<String> = self
             .lock()
             .query_row("SELECT v FROM kv WHERE k = ?1", params![DONE], |row| {
@@ -186,19 +187,26 @@ impl SqliteStore {
             })
             .optional()
             .map_err(|e| DomainError::Storage(e.to_string()))?;
-        if done.is_some() {
+        if done.as_ref() == Some(&version) {
             return Ok(());
         }
-        if self.list_compositions()?.is_empty() {
-            let now = crate::domain::time::utc_now_rfc3339();
-            for doc in crate::domain::starter_templates::starter_templates(&now) {
+        let saved = self.list_compositions()?;
+        let first_run = done.is_none() && saved.is_empty();
+        let now = crate::domain::time::utc_now_rfc3339();
+        for doc in crate::domain::starter_templates::starter_templates(&now) {
+            // A starter the user never edited still carries its first revision.
+            let untouched = saved.iter().any(|old| {
+                old.template_id == doc.template_id
+                    && old.revision_id == format!("{}-1", doc.template_id)
+            });
+            if first_run || untouched {
                 self.save_composition_revision(&doc)?;
             }
         }
         self.lock()
             .execute(
-                "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, '1')",
-                params![DONE],
+                "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)",
+                params![DONE, version],
             )
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(())

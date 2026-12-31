@@ -9,6 +9,7 @@ enum Back {
     Color(&'static str),
 }
 
+/// "contain" boxes are tall enough that a portrait source is not shrunk to a strip.
 /// name, canvas, background, video (width, height, centre y), fit, corner radius
 type Starter = (
     &'static str,
@@ -19,12 +20,15 @@ type Starter = (
     f32,
 );
 
+/// Bump when a layout below changes, so untouched copies are refreshed.
+pub const LAYOUT_VERSION: u32 = 2;
+
 const STARTERS: [Starter; 6] = [
     (
         "طولي بخلفية مموهة",
         (1080, 1920),
         Back::Blur,
-        (1.0, 0.32, 0.5),
+        (1.0, 0.75, 0.5),
         "contain",
         0.0,
     ),
@@ -48,7 +52,7 @@ const STARTERS: [Starter; 6] = [
         "مربع بخلفية مموهة",
         (1080, 1080),
         Back::Blur,
-        (1.0, 0.57, 0.5),
+        (1.0, 0.92, 0.5),
         "contain",
         0.0,
     ),
@@ -57,7 +61,7 @@ const STARTERS: [Starter; 6] = [
         (1920, 1080),
         Back::Color("#101018"),
         (0.92, 0.92, 0.5),
-        "cover",
+        "contain",
         0.04,
     ),
     (
@@ -65,7 +69,7 @@ const STARTERS: [Starter; 6] = [
         (1920, 1080),
         Back::Blur,
         (0.85, 0.85, 0.5),
-        "cover",
+        "contain",
         0.03,
     ),
 ];
@@ -78,7 +82,7 @@ pub fn starter_templates(created_at: &str) -> Vec<CompositionDocument> {
             |(i, (name, (width, height), back, (w, h, y), fit, radius))| {
                 let mut doc = CompositionDocument::neutral();
                 doc.template_id = format!("starter-{}", i + 1);
-                doc.revision_id = format!("starter-{}-1", i + 1);
+                doc.revision_id = format!("starter-{}-{LAYOUT_VERSION}", i + 1);
                 doc.name = (*name).into();
                 doc.created_at = created_at.into();
                 doc.canvas.width = *width;
