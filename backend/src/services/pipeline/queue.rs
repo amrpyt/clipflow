@@ -136,6 +136,11 @@ impl PipelineService {
                     job.stage,
                     JobStage::Done | JobStage::Failed | JobStage::Cancelled
                 )
+                // A finished file still on disk stays listed in the library.
+                && !job
+                    .output_file_path
+                    .as_deref()
+                    .is_some_and(|path| std::path::Path::new(path).is_file())
             {
                 self.store.delete_job(&job.id)?;
                 removed += 1;
