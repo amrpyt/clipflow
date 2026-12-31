@@ -6,6 +6,7 @@ use super::probe::probe_has_audio;
 use super::probe::probe_main_video;
 use super::silence::detect_silence_spans;
 use super::silence::kept_segments_from_silence_spans;
+use super::sounds;
 use crate::adapters::process;
 use crate::adapters::speech_detector::analyze_speech;
 use crate::adapters::tool_locator::bg_command;
@@ -267,39 +268,16 @@ pub fn render_hook_sections_with_audio(
             mix_inputs.push("[h_voice]".into());
 
             let fade_out_st = (dur_s - 0.45).max(0.0);
-            match bg_preset {
-                HookBackgroundAudioPreset::ClockTick => {
-                    // Crisp mechanical clock tick-tock every 0.5s (alternating pitch) + subtle room echo
-                    filters.push(format!(
-                        "aevalsrc='(sin(2*PI*(2400-550*mod(floor(t*2),2))*t)*exp(-55*mod(t,0.5))+0.35*sin(2*PI*180*t)*exp(-28*mod(t,0.5)))*(0.85+0.25*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},highpass=f=120,lowpass=f=6500,aecho=0.8:0.7:65:0.22,volume={bg_vol:.3},afade=t=in:d=0.2,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]"
-                    ));
-                }
-                HookBackgroundAudioPreset::Heartbeat => {
-                    // Realistic low-frequency lub-dub heartbeat every 0.85s (sits cleanly below human voice!)
-                    filters.push(format!(
-                        "aevalsrc='(sin(2*PI*56*t)*exp(-22*mod(t,0.85))+0.72*sin(2*PI*44*t)*exp(-26*mod(t+0.63,0.85)))*(0.9+0.2*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},lowpass=f=160,volume={vol:.3},afade=t=in:d=0.25,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]",
-                        vol = (bg_vol * 1.45).min(0.65)
-                    ));
-                }
-                HookBackgroundAudioPreset::SuspenseDrone => {
-                    // Dark cinematic sub-bass drone with slow beating + gentle tension swell
-                    filters.push(format!(
-                        "aevalsrc='(0.45*sin(2*PI*55*t)+0.30*sin(2*PI*82.41*t)+0.20*sin(2*PI*110.35*t))*(0.72+0.28*sin(2*PI*0.35*t))*(0.80+0.35*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},lowpass=f=420,volume={bg_vol:.3},afade=t=in:d=0.35,afade=t=out:st={fade_out_st:.3}:d=0.50[bg_raw]"
-                    ));
-                }
-                HookBackgroundAudioPreset::TensionPulse => {
-                    // Hybrid clock tick + low cinematic pulse every 0.5s
-                    filters.push(format!(
-                        "aevalsrc='(0.65*sin(2*PI*(2200-450*mod(floor(t*2),2))*t)*exp(-52*mod(t,0.5))+0.55*sin(2*PI*58*t)*exp(-14*mod(t,0.5)))*(0.85+0.25*min(1,t/{dur_s:.3}))':s=48000:c=stereo:d={dur_s:.3},lowpass=f=5500,aecho=0.8:0.65:55:0.18,volume={bg_vol:.3},afade=t=in:d=0.25,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]"
-                    ));
-                }
-                HookBackgroundAudioPreset::Custom => {
-                    filters.push(format!(
-                        "[{custom_audio_input}:a]atrim=0:{dur_s:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={bg_vol:.3},afade=t=in:d=0.25,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]"
-                    ));
-                }
-                HookBackgroundAudioPreset::None => {}
-            }
+            let (source, volume) = match sounds::bed(bg_preset) {
+                Some(bed) => (
+                    format!("{},", bed.looped_source(tmp_dir)?),
+                    (bg_vol * bed.gain()).min(0.65),
+                ),
+                None => (format!("[{custom_audio_input}:a]"), bg_vol),
+            };
+            filters.push(format!(
+                "{source}atrim=0:{dur_s:.3},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={volume:.3},afade=t=in:d=0.25,afade=t=out:st={fade_out_st:.3}:d=0.45[bg_raw]"
+            ));
             // Sidechain auto-ducking: tension bed dips smoothly whenever the speaker talks!
             filters.push(
                 "[bg_raw][h_sc]sidechaincompress=threshold=0.04:ratio=3.5:attack=25:release=260:makeup=1[bg_duck]"
@@ -311,17 +289,21 @@ pub fn render_hook_sections_with_audio(
         }
 
         if cfg.opening_impact {
-            filters.push("aevalsrc='(0.27*sin(2*PI*(68*t+6*(1-exp(-30*t))))+0.11*sin(2*PI*146*t))*exp(-13*t)+0.085*sin(2*PI*(410*t+43*(1-exp(-34*t))))*exp(-24*t)':s=48000:c=stereo:d=0.55[hit]".into());
-            filters.push("anoisesrc=color=white:amplitude=0.31:duration=0.24:sample_rate=48000:seed=73,highpass=f=900,lowpass=f=6800,afade=t=in:d=0.004,afade=t=out:st=0.012:d=0.22:curve=qua,volume=volume=0.15:enable=between(t\\,0.043\\,0.071),aformat=channel_layouts=stereo[air]".into());
+            filters.push(format!(
+                "{},aformat=channel_layouts=stereo,volume={}[hit]",
+                sounds::HIT.source(tmp_dir)?,
+                sounds::HIT.gain()
+            ));
             mix_inputs.push("[hit]".into());
-            mix_inputs.push("[air]".into());
         }
 
         // Synchronized transition Whoosh SFX right as the hook transitions into the main video
         if cfg.transition != HookTransition::Crossfade && dur_s >= 0.45 {
             let whoosh_delay_ms = ((offset - 0.12).max(0.0) * 1000.0).round() as u64;
             filters.push(format!(
-                "anoisesrc=color=pink:amplitude=0.24:duration=0.32:sample_rate=48000:seed=19,bandpass=f=1200:w=900,afade=t=in:d=0.14:curve=qsin,afade=t=out:st=0.14:d=0.18:curve=exp,aformat=channel_layouts=stereo,adelay={whoosh_delay_ms}|{whoosh_delay_ms}[whoosh]"
+                "{},aformat=channel_layouts=stereo,volume={},adelay={whoosh_delay_ms}|{whoosh_delay_ms}[whoosh]",
+                sounds::WHOOSH.source(tmp_dir)?,
+                sounds::WHOOSH.gain()
             ));
             mix_inputs.push("[whoosh]".into());
         }

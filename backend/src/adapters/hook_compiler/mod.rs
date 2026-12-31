@@ -4,6 +4,7 @@ mod badge;
 mod probe;
 mod render;
 mod silence;
+mod sounds;
 #[cfg(test)]
 mod tests;
 
