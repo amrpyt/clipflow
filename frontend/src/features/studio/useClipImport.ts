@@ -1,12 +1,7 @@
-import { api } from "@/shared/api";
 import { parseSmartClipLines } from "./discoverModel";
 import {
-  fmtClipTime,
   type AutomationProfile,
-  type ParsedClipRange,
   type PublicYoutubeAccount,
-  type TranscriptSegment,
-  type VideoMetadata,
 } from "@/shared/types";
 import React, { useState } from "react";
 import { makeRow, type ClipRow } from "./clipRow";
@@ -18,16 +13,13 @@ export function useClipImport({
   accounts,
   profiles,
   onNotify,
-  setError,
 }: {
   cards: ClipRows;
   accounts: PublicYoutubeAccount[];
   profiles: AutomationProfile[];
   onNotify: (msg: string) => void;
-  setError: (error: string | null) => void;
 }) {
   const {
-    rows,
     setRows,
     selectedProfileId,
     defaultProfile,
@@ -35,59 +27,6 @@ export function useClipImport({
     countChannelScheduledRows,
   } = cards;
   const [dragOverStudio, setDragOverStudio] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
-  const [importText, setImportText] = useState("");
-
-  function applyImportedClips(
-    parsed: ParsedClipRange[],
-    fallbackUrl: string,
-    sharedMeta?: VideoMetadata | null,
-    sharedSegments?: TranscriptSegment[],
-  ) {
-    const nowMs = Date.now();
-    const activeProfile = profiles.find((p) => p.id === selectedProfileId) ?? defaultProfile;
-    const channelKey = activeProfile?.accountId || accounts[0]?.id || "";
-    const withHooks = parsed.filter((c) => (c.hooks?.length ?? 0) > 0).length;
-
-    setRows((prev) => {
-      const hasOnlyEmptyFirst =
-        prev.length === 1 && !prev[0].url.trim() && !prev[0].localFilePath.trim();
-      const baseOffset = hasOnlyEmptyFirst ? 0 : countChannelScheduledRows(prev, channelKey);
-      const importedRows: ClipRow[] = parsed.map((c, idx) => {
-        const base = makeDefaultRow(c.url || fallbackUrl, baseOffset + idx, nowMs);
-        const hooks = c.hooks ?? [];
-        const tags = c.tags ?? [];
-        return {
-          ...base,
-          mode: c.startSec === 0 && c.endSec === 0 ? "full" : "range",
-          fromText: c.endSec > c.startSec ? fmtClipTime(c.startSec) : "",
-          toText: c.endSec > c.startSec ? fmtClipTime(c.endSec) : "",
-          title: c.title,
-          meta: !c.url && sharedMeta ? sharedMeta : base.meta,
-          segments: !c.url && sharedSegments ? sharedSegments : base.segments,
-          hookIntro:
-            hooks.length > 0
-              ? { ...base.hookIntro, enabled: true, moments: hooks }
-              : base.hookIntro,
-          autoPublish:
-            c.description || tags.length > 0
-              ? {
-                  ...base.autoPublish,
-                  description: c.description || base.autoPublish.description,
-                  tagsRaw: tags.length > 0 ? tags.join(", ") : base.autoPublish.tagsRaw,
-                }
-              : base.autoPublish,
-        };
-      });
-      return hasOnlyEmptyFirst ? importedRows : [...prev, ...importedRows];
-    });
-
-    onNotify(
-      withHooks > 0
-        ? `تم إنشاء ${parsed.length} بطاقة جاهزة (${withHooks} بالهوكس).`
-        : `تم استيراد ${parsed.length} مقطع كبطاقات جاهزة.`,
-    );
-  }
 
   function handleSmartPasteIntoRow(row: ClipRow, e: React.ClipboardEvent<HTMLInputElement>) {
     const pasted = e.clipboardData.getData("text");
@@ -181,36 +120,11 @@ export function useClipImport({
     }
   }
 
-  async function handleImportBulkText() {
-    if (!importText.trim()) return;
-    try {
-      const { clips: parsed } = await api.parseBulk(importText.trim());
-      if (parsed.length === 0) {
-        setError("لم يُعثر على توقيتات أو روابط صالحة في النص الملصوق.");
-        return;
-      }
-      const fallbackUrl =
-        rows.find((r) => r.sourceKind === "youtube" && r.url.trim())?.url.trim() ?? "";
-      applyImportedClips(parsed, fallbackUrl);
-      setImportText("");
-      setImportOpen(false);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذر تحليل النص الملصوق");
-    }
-  }
-
   return {
     dragOverStudio,
     setDragOverStudio,
-    importOpen,
-    setImportOpen,
-    importText,
-    setImportText,
-    applyImportedClips,
     handleSmartPasteIntoRow,
     handleStudioDrop,
-    handleImportBulkText,
   };
 }
 

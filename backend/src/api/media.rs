@@ -11,10 +11,7 @@ use serde_json::{Value, json};
 use crate::adapters::speech_detector::{LOOK_AHEAD_SEC, LOOK_BEHIND_SEC, snap_range};
 use crate::api::AppState;
 use crate::domain::captions::{CaptionCue, format_srt};
-use crate::domain::clip::{
-    ClipPromptOptions, QualityPreset, TranscriptSegment, build_clip_finder_prompt,
-    build_seo_ab_prompt, parse_bulk_timestamps,
-};
+use crate::domain::clip::{QualityPreset, TranscriptSegment, build_seo_ab_prompt};
 use crate::domain::error::DomainError;
 use crate::domain::hook_intro::{
     build_hook_finder_prompt, parse_hook_response_in_range, suggest_hook_moments,
@@ -147,22 +144,6 @@ pub(super) async fn fetch_transcript(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ClipPromptBody {
-    video_title: String,
-    goal: String,
-    segments: Vec<TranscriptSegment>,
-    #[serde(default)]
-    options: ClipPromptOptions,
-}
-
-pub(super) async fn build_clip_prompt(Json(body): Json<ClipPromptBody>) -> Json<Value> {
-    let prompt =
-        build_clip_finder_prompt(&body.video_title, &body.goal, &body.segments, &body.options);
-    Json(json!({ "prompt": prompt }))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct SeoPromptBody {
     clip_title: String,
     clip_transcript: String,
@@ -171,16 +152,6 @@ pub(super) struct SeoPromptBody {
 pub(super) async fn build_seo_prompt(Json(body): Json<SeoPromptBody>) -> Json<Value> {
     let prompt = build_seo_ab_prompt(&body.clip_title, &body.clip_transcript);
     Json(json!({ "prompt": prompt }))
-}
-
-#[derive(Deserialize)]
-pub(super) struct ParseBulkBody {
-    text: String,
-}
-
-pub(super) async fn parse_bulk(Json(body): Json<ParseBulkBody>) -> Json<Value> {
-    let clips = parse_bulk_timestamps(&body.text);
-    Json(json!({ "clips": clips }))
 }
 
 #[derive(Deserialize)]

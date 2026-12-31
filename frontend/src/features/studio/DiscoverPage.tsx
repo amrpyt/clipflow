@@ -17,7 +17,8 @@ import { useEnqueue } from "./useEnqueue";
 import { ClipCard } from "@/features/studio/clip/ClipCard";
 import type { ClipContext } from "@/features/studio/clip/clipContext";
 import { ProfileStrip } from "./ProfileStrip";
-import { BulkImportPanel } from "./BulkImportPanel";
+import { RiAddLine } from "@remixicon/react";
+import { Button } from "@/shared/ui/base/buttons/button";
 import { StartBar } from "./StartBar";
 
 interface Props {
@@ -59,7 +60,7 @@ export const DiscoverPage: React.FC<Props> = ({
     onNotify,
     setError,
   });
-  const imports = useClipImport({ cards, accounts, profiles, onNotify, setError });
+  const imports = useClipImport({ cards, accounts, profiles, onNotify });
   const media = useRowMedia({ cards, onNotify, setError, setSuccessMsg });
   const { rows, quality, setQuality, silenceModeId, setSilenceModeId } = cards;
   const { enqueuing, handleStartAll } = useEnqueue({
@@ -81,7 +82,6 @@ export const DiscoverPage: React.FC<Props> = ({
     addClipFromSameVideo: cards.addClipFromSameVideo,
     handleSelectRowChannel: cards.handleSelectRowChannel,
     handleSmartPasteIntoRow: imports.handleSmartPasteIntoRow,
-    applyImportedClips: imports.applyImportedClips,
     accounts,
     compositions,
     rowCount: rows.length,
@@ -168,7 +168,17 @@ export const DiscoverPage: React.FC<Props> = ({
         ))}
       </div>
 
-      <BulkImportPanel addNewVideoRow={cards.addNewVideoRow} imports={imports} />
+      <Button
+        type="button"
+        variant="secondary"
+        size="medium"
+        leadingIcon={RiAddLine}
+        data-testid="add-another-row-btn"
+        onClick={cards.addNewVideoRow}
+        className="h-11 w-full"
+      >
+        إضافة فيديو أو مقطع آخر
+      </Button>
 
       <StartBar
         quality={quality}

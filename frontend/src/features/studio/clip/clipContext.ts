@@ -10,7 +10,7 @@ export type ClipContext = Pick<
   "updateRow" | "removeRow" | "addClipFromSameVideo" | "handleSelectRowChannel"
 > &
   RowMedia &
-  Pick<ClipImport, "handleSmartPasteIntoRow" | "applyImportedClips"> & {
+  Pick<ClipImport, "handleSmartPasteIntoRow"> & {
     accounts: PublicYoutubeAccount[];
     compositions: CompositionDocument[];
     rowCount: number;

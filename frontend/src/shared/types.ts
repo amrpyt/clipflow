@@ -44,28 +44,6 @@ export interface VideoMetadata {
   streamUrl: string | null;
 }
 
-export interface ParsedClipRange {
-  url?: string | null;
-  title: string;
-  startSec: number;
-  endSec: number;
-  hooks?: HookMoment[];
-  description?: string | null;
-  tags?: string[];
-}
-
-export type PromptVideoFormat = "long" | "shorts" | "mixed";
-
-export interface ClipPromptOptions {
-  videoFormat: PromptVideoFormat;
-  durationHint: string;
-  clipCount: number;
-  includeHooks: boolean;
-  hookCountPerClip: number;
-  includeSeo: boolean;
-  extraNotes: string;
-}
-
 export interface SilenceConfig {
   enabled: boolean;
   thresholdDb: number;

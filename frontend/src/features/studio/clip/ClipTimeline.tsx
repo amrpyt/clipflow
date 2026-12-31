@@ -1,5 +1,4 @@
 import { RiCloseLine } from "@remixicon/react";
-import { AiPromptStudio } from "@/features/studio/AiPromptStudio";
 import { Button } from "@/shared/ui/base/buttons/button";
 import { MediaTimeline } from "@/features/studio/MediaTimeline";
 import { fmtClipTime } from "@/shared/types";
@@ -8,7 +7,7 @@ import { TranscriptPanel } from "./TranscriptPanel";
 
 /** Waveform for local files; player, transcript and AI prompts for YouTube. */
 export function ClipTimeline({ row, idx, parsedFrom, parsedTo, studio }: ClipPartProps) {
-  const { updateRow, handlePickLocalFile, applyImportedClips, onNotify } = studio;
+  const { updateRow, handlePickLocalFile } = studio;
   return (
     <>
       {/* Local Audio Waveform Timeline */}
@@ -32,7 +31,7 @@ export function ClipTimeline({ row, idx, parsedFrom, parsedTo, studio }: ClipPar
         </div>
       )}
 
-      {/* YouTube Timeline, Transcript & All-in-One AI Prompt Studio */}
+      {/* YouTube Timeline and transcript */}
       {row.sourceKind === "youtube" && row.timelineOpen && row.meta && (
         <div className="space-y-3.5 rounded-2xl border border-separator-border bg-background-secondary-default p-4">
           <div className="flex items-center justify-between gap-3">
@@ -96,16 +95,6 @@ export function ClipTimeline({ row, idx, parsedFrom, parsedTo, studio }: ClipPar
             parsedFrom={parsedFrom}
             parsedTo={parsedTo}
             studio={studio}
-          />
-
-          {/* All-in-One Dynamic AI Prompt Studio */}
-          <AiPromptStudio
-            videoTitle={row.meta.title}
-            segments={row.segments ?? []}
-            onNotify={onNotify}
-            onImportClips={(clips) =>
-              applyImportedClips(clips, row.url.trim(), row.meta, row.segments)
-            }
           />
         </div>
       )}

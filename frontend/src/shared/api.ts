@@ -3,14 +3,12 @@ import type {
   AutomationProfile,
   BulkJob,
   ChannelBinding,
-  ClipPromptOptions,
   CompositionDocument,
   HealthResponse,
   HookIntroConfig,
   HookMoment,
   JobProgressEvent,
   MediaAsset,
-  ParsedClipRange,
   PublicYoutubeAccount,
   PublishRequest,
   QualityPreset,
@@ -116,17 +114,6 @@ export const api = {
       body: JSON.stringify({ url }),
     }),
 
-  buildClipPrompt: (
-    videoTitle: string,
-    goal: string,
-    segments: TranscriptSegment[],
-    options?: Partial<ClipPromptOptions>,
-  ) =>
-    request<{ prompt: string }>("/api/videos/prompt/clips", {
-      method: "POST",
-      body: JSON.stringify({ videoTitle, goal, segments, options }),
-    }),
-
   buildSeoPrompt: (clipTitle: string, clipTranscript: string) =>
     request<{ prompt: string }>("/api/videos/prompt/seo", {
       method: "POST",
@@ -171,12 +158,6 @@ export const api = {
     request<{ moments: HookMoment[] }>("/api/videos/suggest-hooks", {
       method: "POST",
       body: JSON.stringify({ segments, clipStartSec, clipEndSec, count }),
-    }),
-
-  parseBulk: (text: string) =>
-    request<{ clips: ParsedClipRange[] }>("/api/videos/parse-bulk", {
-      method: "POST",
-      body: JSON.stringify({ text }),
     }),
 
   exportSrt: (segments: TranscriptSegment[], startSec?: number, endSec?: number) =>

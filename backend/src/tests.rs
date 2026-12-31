@@ -4,10 +4,7 @@ use std::path::PathBuf;
 use crate::adapters::auto_editor::parse_v3_segments;
 use crate::adapters::ffmpeg_compositor::generate_rounded_mask_png;
 use crate::adapters::yt_dlp::{parse_json3_transcript, parse_vtt_transcript};
-use crate::domain::clip::{
-    ClipPromptOptions, PromptVideoFormat, build_clip_finder_prompt, build_seo_ab_prompt,
-    parse_bulk_timestamps,
-};
+use crate::domain::clip::build_seo_ab_prompt;
 use crate::domain::template::{
     BackgroundSpec, FrameStyle, LogoOverlay, SilenceConfig, VideoTemplate,
 };
@@ -32,37 +29,6 @@ fn run_ffmpeg_fixture(command: &mut std::process::Command, description: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-}
-
-#[test]
-fn parses_bulk_timestamps_in_arabic_and_english_formats() {
-    let raw = r#"
-    1. 10:15 - 30:22 | مكالمة قوية جداً
-    2. [01:02:10 → 01:15:00] رد مفحم
-    05:00 to 08:30
-    https://youtu.be/abc123 01:00 - 02:30 | كليب من رابط مختلف
-    https://www.youtube.com/watch?v=xyz789 | فيديو كامل
-    invalid line
-    "#;
-    let parsed = parse_bulk_timestamps(raw);
-    assert_eq!(parsed.len(), 5);
-    assert_eq!(parsed[0].start_sec, 615.0);
-    assert_eq!(parsed[0].end_sec, 1822.0);
-    assert_eq!(parsed[0].title, "مكالمة قوية جداً");
-    assert_eq!(parsed[1].start_sec, 3730.0);
-    assert_eq!(parsed[1].end_sec, 4500.0);
-    assert_eq!(parsed[2].start_sec, 300.0);
-    assert_eq!(parsed[2].end_sec, 510.0);
-    assert_eq!(parsed[3].url.as_deref(), Some("https://youtu.be/abc123"));
-    assert_eq!(parsed[3].start_sec, 60.0);
-    assert_eq!(parsed[3].end_sec, 150.0);
-    assert_eq!(
-        parsed[4].url.as_deref(),
-        Some("https://www.youtube.com/watch?v=xyz789")
-    );
-    assert_eq!(parsed[4].start_sec, 0.0);
-    assert_eq!(parsed[4].end_sec, 0.0);
-    assert_eq!(parsed[4].title, "فيديو كامل");
 }
 
 #[test]
@@ -165,92 +131,6 @@ fn generates_rounded_corner_mask_png() {
         "center pixel must be opaque"
     );
     let _ = std::fs::remove_file(&mask_path);
-}
-
-#[test]
-fn parses_json3_and_vtt_transcripts_and_builds_prompts() {
-    let json3 =
-        r#"{"events":[{"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"مرحبا بكم"}]}]}"#;
-    let segs = parse_json3_transcript(json3);
-    assert_eq!(segs.len(), 1);
-    assert_eq!(segs[0].text, "مرحبا بكم");
-
-    assert!(segs[0].words.is_empty(), "no offsets means no word timing");
-    let timed = parse_json3_transcript(
-        r#"{"events":[{"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"مرحبا"},{"utf8":" بكم","tOffsetMs":400}]}]}"#,
-    );
-    let words: Vec<(f64, &str)> = timed[0]
-        .words
-        .iter()
-        .map(|w| (w.start_sec, w.text.as_str()))
-        .collect();
-    assert_eq!(words, [(1.5, "مرحبا"), (1.9, "بكم")]);
-
-    let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n<c>أهلاً</c> بالجميع\n";
-    let segs2 = parse_vtt_transcript(vtt);
-    assert_eq!(segs2.len(), 1);
-    assert_eq!(segs2[0].text, "أهلاً بالجميع");
-
-    let clip_prompt =
-        build_clip_finder_prompt("مناظرة", "مكالمات", &segs, &ClipPromptOptions::default());
-    assert!(clip_prompt.contains("HH:MM:SS - HH:MM:SS"));
-    assert!(clip_prompt.contains("CLIP:"));
-    assert!(clip_prompt.contains("HOOK:"));
-
-    let shorts_prompt = build_clip_finder_prompt(
-        "مناظرة",
-        "أقوى الردود",
-        &segs,
-        &ClipPromptOptions {
-            video_format: PromptVideoFormat::Shorts,
-            duration_hint: "30-45 ثانية".into(),
-            clip_count: 4,
-            include_hooks: true,
-            hook_count_per_clip: 2,
-            include_seo: true,
-            extra_notes: "ركز على الجمل الحاسمة".into(),
-        },
-    );
-    assert!(shorts_prompt.contains("Shorts"));
-    assert!(shorts_prompt.contains("30-45 ثانية"));
-    assert!(shorts_prompt.contains("DESC:"));
-
-    let structured = "\
-=== CLIP 1 ===
-CLIP: 01:10:00 - 01:25:00 | أقوى مواجهة في البث
-HOOK: 01:12:10 - 01:12:16 | سؤال صادم
-HOOK: 01:20:00 - 01:20:06 | الرد القاطع
-HOOK: 02:30:00 - 02:30:05 | خارج نطاق المقطع
-DESC: حوار قوي يناقش الفكرة كاملة باختصار.
-TAGS: مناظرة، حوار، يوتيوب
-";
-    let parsed = parse_bulk_timestamps(structured);
-    assert_eq!(parsed.len(), 1);
-    assert_eq!(parsed[0].start_sec, 4200.0);
-    assert_eq!(parsed[0].end_sec, 5100.0);
-    assert_eq!(parsed[0].hooks.len(), 2);
-    assert_eq!(parsed[0].hooks[0].label, "سؤال صادم");
-    assert_eq!(
-        parsed[0].description.as_deref(),
-        Some("حوار قوي يناقش الفكرة كاملة باختصار.")
-    );
-    assert_eq!(parsed[0].tags, vec!["مناظرة", "حوار", "يوتيوب"]);
-
-    let seo_prompt = build_seo_ab_prompt("كليب 1", "مرحبا بكم");
-    assert!(seo_prompt.contains("A/B Testing"));
-    let _ = KeptSegment {
-        start_sec: 0.0,
-        end_sec: 1.0,
-    };
-
-    let (pct, msg) = crate::adapters::yt_dlp::parse_ffmpeg_dl_progress(
-        "frame= 420 fps=90 time=00:05:00.00 bitrate=1200kbits/s speed=4.2x",
-        600.0,
-    )
-    .unwrap();
-    assert!((pct - 0.5).abs() < 1e-4);
-    assert!(msg.contains("05:00 / 10:00"));
-    assert!(msg.contains("4.2x"));
 }
 
 #[test]
@@ -4140,4 +4020,45 @@ async fn looping_video_background_renders_exact_main_duration_without_bg_audio()
         (duration - 3.0).abs() < 0.2,
         "looping video background output duration should match 3.0s main clip, got {duration}"
     );
+}
+
+#[test]
+fn parses_json3_and_vtt_transcripts_and_builds_the_seo_prompt() {
+    let json3 =
+        r#"{"events":[{"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"مرحبا بكم"}]}]}"#;
+    let segs = parse_json3_transcript(json3);
+    assert_eq!(segs.len(), 1);
+    assert_eq!(segs[0].text, "مرحبا بكم");
+
+    assert!(segs[0].words.is_empty(), "no offsets means no word timing");
+    let timed = parse_json3_transcript(
+        r#"{"events":[{"tStartMs":1500,"dDurationMs":2000,"segs":[{"utf8":"مرحبا"},{"utf8":" بكم","tOffsetMs":400}]}]}"#,
+    );
+    let words: Vec<(f64, &str)> = timed[0]
+        .words
+        .iter()
+        .map(|w| (w.start_sec, w.text.as_str()))
+        .collect();
+    assert_eq!(words, [(1.5, "مرحبا"), (1.9, "بكم")]);
+
+    let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n<c>أهلاً</c> بالجميع\n";
+    let segs2 = parse_vtt_transcript(vtt);
+    assert_eq!(segs2.len(), 1);
+    assert_eq!(segs2[0].text, "أهلاً بالجميع");
+
+    let seo_prompt = build_seo_ab_prompt("كليب 1", "مرحبا بكم");
+    assert!(seo_prompt.contains("A/B Testing"));
+    let _ = KeptSegment {
+        start_sec: 0.0,
+        end_sec: 1.0,
+    };
+
+    let (pct, msg) = crate::adapters::yt_dlp::parse_ffmpeg_dl_progress(
+        "frame= 420 fps=90 time=00:05:00.00 bitrate=1200kbits/s speed=4.2x",
+        600.0,
+    )
+    .unwrap();
+    assert!((pct - 0.5).abs() < 1e-4);
+    assert!(msg.contains("05:00 / 10:00"));
+    assert!(msg.contains("4.2x"));
 }
