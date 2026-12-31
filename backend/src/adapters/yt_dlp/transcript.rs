@@ -143,7 +143,7 @@ pub fn parse_json3_transcript(raw: &str) -> Vec<TranscriptSegment> {
             .filter_map(|s| s["utf8"].as_str())
             .collect::<String>()
             .replace('\n', " ");
-        let shown = without_sound_tags(&text.replace(">>", " "));
+        let shown = without_sound_tags(&text);
         if shown.is_empty() {
             continue;
         }
@@ -180,11 +180,7 @@ fn without_sound_tags(text: &str) -> String {
 /// Auto captions give each word an offset from its event. Manual captions put the
 /// whole line in one piece with no offsets, which tells us nothing about words.
 fn json3_words(event_start_ms: f64, segs: &[serde_json::Value]) -> Vec<TranscriptWord> {
-    // `>>` marks a new speaker; the words keep it even when the line shows without it.
-    let marked = segs
-        .iter()
-        .any(|s| s["utf8"].as_str().is_some_and(|t| t.contains(">>")));
-    if !marked && !segs.iter().any(|s| s["tOffsetMs"].is_number()) {
+    if !segs.iter().any(|s| s["tOffsetMs"].is_number()) {
         return Vec::new();
     }
     segs.iter()

@@ -7,6 +7,8 @@ pub struct Sentence {
     pub start_sec: f64,
     pub end_sec: f64,
     pub text: String,
+    /// YouTube marked this with `>>`: someone else starts talking here.
+    pub new_speaker: bool,
 }
 
 /// A gap this long between two words ends the sentence (auto captions rarely punctuate).
@@ -46,6 +48,7 @@ fn units(segments: &[TranscriptSegment]) -> Vec<Sentence> {
                 start_sec,
                 end_sec: spoken.min(next).max(start_sec),
                 text: text.trim().to_string(),
+                new_speaker: false,
             }
         })
         .collect()
@@ -58,8 +61,7 @@ fn join(into: &mut Sentence, next: &Sentence) {
 }
 
 pub fn split_sentences(segments: &[TranscriptSegment]) -> Vec<Sentence> {
-    // Each sentence remembers whether a new speaker starts it.
-    let mut sentences: Vec<(Sentence, bool)> = Vec::new();
+    let mut sentences: Vec<Sentence> = Vec::new();
     let mut open = false;
     let mut new_speaker = false;
     for mut unit in units(segments) {
@@ -73,23 +75,26 @@ pub fn split_sentences(segments: &[TranscriptSegment]) -> Vec<Sentence> {
         }
         let ended = unit.text.ends_with(['.', '!', '?', '؟', '…']);
         match sentences.last_mut() {
-            Some((current, _))
+            Some(current)
                 if open
                     && unit.start_sec - current.end_sec < PAUSE
                     && unit.end_sec - current.start_sec <= MAX_LEN =>
             {
                 join(current, &unit);
             }
-            _ => sentences.push((unit, std::mem::take(&mut new_speaker))),
+            _ => {
+                unit.new_speaker = std::mem::take(&mut new_speaker);
+                sentences.push(unit);
+            }
         }
         open = !ended;
     }
 
     let mut merged: Vec<Sentence> = Vec::with_capacity(sentences.len());
-    for (sentence, other_speaker) in sentences {
+    for sentence in sentences {
         match merged.last_mut() {
             Some(last)
-                if !other_speaker
+                if !sentence.new_speaker
                     && last.end_sec - last.start_sec < MIN_LEN
                     && sentence.start_sec - last.end_sec < ATTACHED
                     && sentence.end_sec - last.start_sec <= MAX_LEN =>
@@ -171,6 +176,7 @@ mod tests {
         let out = split_sentences(&segments);
         let texts: Vec<_> = out.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["اتفضل", "عندي سؤال"]);
+        assert!(!out[0].new_speaker && out[1].new_speaker);
     }
 
     #[test]

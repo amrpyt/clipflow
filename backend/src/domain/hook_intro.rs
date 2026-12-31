@@ -213,7 +213,11 @@ pub fn build_hook_finder_prompt(
             clip_end_sec <= clip_start_sec
                 || (s.end_sec > clip_start_sec && s.start_sec < clip_end_sec)
         })
-        .map(|(i, s)| format!("[{}] ({}) {}\n", i + 1, fmt_time(s.start_sec), s.text))
+        .map(|(i, s)| {
+            let speaker = if s.new_speaker { ">> " } else { "" };
+            let time = fmt_time(s.start_sec);
+            format!("[{}] ({time}) {speaker}{}\n", i + 1, s.text)
+        })
         .collect();
     let range_note = if clip_end_sec > clip_start_sec {
         format!(
@@ -236,6 +240,7 @@ pub fn build_hook_finder_prompt(
         4. اكتب أرقام الجمل مش التوقيتات، بهذا الشكل القياسي فقط:\n\
         HOOK: 12 | وصف قصير للقطة\n\
         (أو لجملتين ورا بعض: HOOK: 12-13 | وصف قصير)\n\n\
+        علامة >> قبل الجملة معناها إن متكلم تاني بدأ. السؤال ورد المتكلم التاني عليه لقطة قوية.\n\n\
         --- الجمل المرقمة ---\n\
         {transcript}"
     )
