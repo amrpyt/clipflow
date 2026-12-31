@@ -238,3 +238,26 @@ pub(super) async fn job_events_sse(
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::tool_locator::{bg_command, find_tool};
+
+    #[test]
+    fn a_finished_video_gives_a_small_jpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let ffmpeg = find_tool("ffmpeg").expect("ffmpeg");
+        let video = dir.path().join("v.mp4");
+        let made = bg_command(&ffmpeg)
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=size=640x360:rate=30:duration=1")
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let jpeg = small_frame(&ffmpeg, &video).unwrap();
+        assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
+    }
+}
