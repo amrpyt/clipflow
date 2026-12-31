@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { BulkJob, CompositionDocument } from "@/shared/types";
-import { buildVersions } from "./buildVersions";
+import { buildVersions } from "../buildVersions";
 
 test("one request per template, each reading the finished file", () => {
   const job = { title: "clip", outputFilePath: "C:/out/clip.mp4" } as BulkJob;
