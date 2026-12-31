@@ -58,6 +58,9 @@ export function HookStyleFields({ config, onChange }: Props) {
         onChange={(val) => onChange({ ...config, transition: val as HookTransition })}
         options={[
           { value: "whiteFlash", label: "فلاش أبيض + ووش" },
+          { value: "zoomIn", label: "زووم للداخل + ووش" },
+          { value: "blur", label: "تمويه سريع + ووش" },
+          { value: "slideUp", label: "سحب لفوق + ووش" },
           { value: "glitch", label: "جليتش RGB سريع + ووش" },
           { value: "smoothLeft", label: "سحب جانبي + ووش" },
           { value: "lightPulse", label: "ومضة ضوئية + ووش" },

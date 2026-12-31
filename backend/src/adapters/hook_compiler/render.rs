@@ -169,8 +169,14 @@ pub fn render_hook_sections_with_audio(
     for (i, &(s, e, input)) in valid_moments.iter().enumerate() {
         let seek = if independent { sections[input].1 } else { seek };
         let (s, e) = (s - seek, e - seek);
+        // Punch in on every other moment so a jump cut reads as an editing choice.
+        let punch_in = if i % 2 == 1 {
+            format!(",crop=iw/1.08:ih/1.08,scale={cw}:{ch},setsar=1")
+        } else {
+            ",setsar=1".to_string()
+        };
         filters.push(format!(
-            "[{input}:v]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS,fps={fps},scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black[hv{i}]"
+            "[{input}:v]trim=start={s:.3}:end={e:.3},setpts=PTS-STARTPTS,fps={fps},scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2:black{punch_in}[hv{i}]"
         ));
         if has_audio {
             filters.push(format!(
@@ -237,6 +243,9 @@ pub fn render_hook_sections_with_audio(
         HookTransition::FastDipToBlack => ("fadeblack", 0.25),
         HookTransition::Crossfade => ("fade", 0.32),
         HookTransition::SmoothLeft => ("smoothleft", 0.32),
+        HookTransition::ZoomIn => ("zoomin", 0.35),
+        HookTransition::Blur => ("hblur", 0.32),
+        HookTransition::SlideUp => ("smoothup", 0.32),
         HookTransition::Glitch => ("fade", 0.085),
         HookTransition::LightPulse => ("fadewhite", 0.18),
     };

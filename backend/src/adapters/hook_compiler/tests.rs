@@ -62,6 +62,9 @@ fn renders_hook_effects() {
             HookBackgroundAudioPreset::TensionPulse,
         ),
         (HookTransition::WhiteFlash, HookBackgroundAudioPreset::None),
+        (HookTransition::ZoomIn, HookBackgroundAudioPreset::None),
+        (HookTransition::Blur, HookBackgroundAudioPreset::None),
+        (HookTransition::SlideUp, HookBackgroundAudioPreset::None),
         (
             HookTransition::FastDipToBlack,
             HookBackgroundAudioPreset::ClockTick,

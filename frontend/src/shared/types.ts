@@ -206,7 +206,7 @@ export interface HookMoment {
 
 export type CornerPosition = "topRight" | "topLeft" | "bottomRight" | "bottomLeft";
 export type HookVisualFilter = "cinematicContrast" | "monochrome" | "dramaticNoir" | "warmHighlight" | "none";
-export type HookTransition = "whiteFlash" | "fastDipToBlack" | "crossfade" | "glitch" | "lightPulse" | "smoothLeft";
+export type HookTransition = "whiteFlash" | "fastDipToBlack" | "crossfade" | "glitch" | "lightPulse" | "smoothLeft" | "zoomIn" | "blur" | "slideUp";
 export type HookBackgroundAudioPreset = "none" | "clockTick" | "heartbeat" | "suspenseDrone" | "tensionPulse" | "custom";
 
 export interface HookBackgroundAudioConfig {

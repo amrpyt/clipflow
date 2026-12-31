@@ -56,21 +56,21 @@ impl HookVisualFilter {
     /// Fast native filters (curves/colorbalance/unsharp/vignette) — zero slow per-pixel `geq`.
     pub fn ffmpeg_filter(self) -> Option<&'static str> {
         match self {
-            // Cinematic Teal/Orange grade: cool deep shadows, warm skin highlights, subtle crispness & vignette
+            // Gentle teal/orange: cool shadows, natural skin, shadow detail kept
             Self::CinematicContrast => Some(
-                "curves=r='0/0 0.25/0.22 0.75/0.80 1/1':g='0/0 0.5/0.50 1/1':b='0/0.03 0.25/0.27 0.75/0.71 1/0.96',colorbalance=rs=-0.03:bs=0.06:rh=0.05:bh=-0.04,eq=contrast=1.08:saturation=1.14,unsharp=5:5:0.45:5:5:0.0,vignette=PI/5.2",
+                "curves=all='0/0.015 0.25/0.23 0.5/0.52 0.75/0.79 1/0.99',colorbalance=rs=-0.04:bs=0.05:rm=0.015:bm=-0.02:rh=0.02:bh=-0.03,eq=contrast=1.03:saturation=1.02,unsharp=5:5:0.6:5:5:0.0,vignette=PI/7",
             ),
-            // Documentary B&W: punchy S-curve monochrome + subtle film grain + vignette
+            // Documentary B&W with a little film grain
             Self::Monochrome => Some(
-                "hue=s=0,curves=all='0/0 0.22/0.16 0.5/0.50 0.78/0.85 1/1',unsharp=5:5:0.4:5:5:0.0,noise=alls=5:allf=t+u,vignette=PI/4.6",
+                "hue=s=0,curves=all='0/0.01 0.25/0.21 0.5/0.52 0.75/0.81 1/0.98',unsharp=5:5:0.6:5:5:0.0,noise=alls=4:allf=t+u,vignette=PI/6",
             ),
-            // Dramatic Tension: moody low-key exposure, cool desaturated shadows, deep contrast
+            // Dramatic tension: desaturated, cool, low-key without crushing blacks
             Self::DramaticNoir => Some(
-                "hue=s=0.52,curves=all='0/0 0.25/0.17 0.55/0.50 0.85/0.86 1/0.96',colorbalance=rs=-0.04:gs=-0.01:bs=0.07,unsharp=5:5:0.35:5:5:0.0,vignette=PI/4.0",
+                "hue=s=0.62,curves=all='0/0.01 0.25/0.21 0.5/0.49 0.75/0.77 1/0.96',colorbalance=rs=-0.03:bs=0.06:bm=0.02,unsharp=5:5:0.5:5:5:0.0,vignette=PI/5.5",
             ),
-            // Warm Cinema: balanced golden warmth without blowing out skin tones
+            // Warm cinema: soft golden midtones
             Self::WarmHighlight => Some(
-                "colorbalance=rm=0.05:gm=0.01:bm=-0.05:rh=0.06:bh=-0.05,eq=contrast=1.07:saturation=1.10,unsharp=5:5:0.35:5:5:0.0,vignette=PI/5.5",
+                "curves=all='0/0.015 0.5/0.53 1/0.99',colorbalance=rm=0.035:bm=-0.035:rh=0.035:bh=-0.035,eq=contrast=1.03:saturation=1.04,unsharp=5:5:0.5:5:5:0.0,vignette=PI/7",
             ),
             Self::None => None,
         }
@@ -124,6 +124,9 @@ pub enum HookTransition {
     Glitch,
     LightPulse,
     SmoothLeft,
+    ZoomIn,
+    Blur,
+    SlideUp,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
