@@ -188,7 +188,7 @@ mod tests {
     use crate::domain::job::BulkJob;
     use crate::ports::repository::StorePort;
 
-    /// A landscape clip kept without a template must stay landscape.
+    /// Download-only keeps the source size; the neutral layout would scale it to 1920x1080.
     #[tokio::test]
     async fn download_only_keeps_the_source_size() {
         let dir = tempfile::tempdir().unwrap();
