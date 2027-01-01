@@ -301,7 +301,12 @@ impl StorePort for SqliteStore {
                 .or_insert_with(|| CompositionDocument::from_v1(&v1));
         }
         let mut out: Vec<CompositionDocument> = latest_by_id.into_values().collect();
-        out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        // The ready templates share one creation time; without the second key their
+        // order, and with it the template the editor opens, changed on every call.
+        out.sort_by(|a, b| {
+            let newest = b.created_at.cmp(&a.created_at);
+            newest.then_with(|| a.template_id.cmp(&b.template_id))
+        });
         Ok(out)
     }
 
@@ -884,5 +889,25 @@ mod seed_tests {
         store.delete_composition("starter-1").unwrap();
         store.seed_starter_templates().unwrap();
         assert_eq!(store.list_compositions().unwrap().len(), 5);
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    #[test]
+    fn templates_made_at_the_same_moment_keep_one_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(&dir.path().join("t.db")).unwrap();
+        store.seed_starter_templates().unwrap();
+        let ids = || -> Vec<String> {
+            let docs = store.list_compositions().unwrap();
+            docs.into_iter().map(|d| d.template_id).collect()
+        };
+        let first = ids();
+        for _ in 0..8 {
+            assert_eq!(ids(), first);
+        }
     }
 }
