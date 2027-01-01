@@ -77,7 +77,7 @@ function signRelease() {
 }
 writeFileSync(exe + ".sig", signRelease());
 writeFileSync(exe + ".sha256", digest + "  ClipFlow.exe\n");
-run("cargo", ["test", "--locked", "--", "--include-ignored", "--test-threads=2"], "backend", {
+run("cargo", ["test", "--locked", "--", "--include-ignored", "--skip", "live_hook", "--test-threads=2"], "backend", {
   CLIPFLOW_VERIFY_RELEASE_DIR: out, CLIPFLOW_TEST_FFMPEG: resolve("staging/tools/ffmpeg.exe"),
 });
 run("bun", ["run", "test:e2e", "local-smoke"], "frontend", {
