@@ -47,6 +47,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
+; Earlier versions bundled auto-editor; nothing uses it now.
+Type: files; Name: "{app}\tools\auto-editor.exe"
 ; Libraries of an older yt-dlp must not mix with the new ones.
 Type: filesandordirs; Name: "{app}\tools\_internal"
 Type: files; Name: "{app}\ClipFlow.exe.old"

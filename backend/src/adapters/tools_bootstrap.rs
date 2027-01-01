@@ -14,7 +14,7 @@ use crate::adapters::process::BoundedCommand;
 use crate::adapters::release_integrity::{
     MAX_RELEASE_DOWNLOAD, ReleaseSelector, resolve_github_asset,
 };
-use crate::adapters::tool_locator::{ToolPaths, bg_command, managed_tools_dir};
+use crate::adapters::tool_locator::{ToolPaths, bg_command, find_tool, managed_tools_dir};
 
 // Only mirrors with independently fetched GitHub Release SHA-256 digests can be used.
 // Gyan's plain ZIP endpoint is intentionally excluded until a trusted checksum is available.
@@ -332,16 +332,24 @@ pub async fn update_ytdlp_now() -> Result<PathBuf, String> {
     install_latest_ytdlp(&client, &tools_dir, &state, 0.0, 1.0).await
 }
 
-/// Earlier versions installed the single-file `yt-dlp`, which unpacks itself on every run.
+/// Earlier versions shipped the single-file `yt-dlp`, which unpacks itself on every run.
 /// Swap it for the folder build; the old one keeps working until that succeeds.
 pub async fn upgrade_single_file_ytdlp() {
-    let tools_dir = managed_tools_dir();
-    if tools_dir.join("yt-dlp.exe").is_file()
-        && !tools_dir.join("_internal").is_dir()
+    let app_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let mut ours = vec![managed_tools_dir()];
+    ours.extend(app_dir);
+    if find_tool("yt-dlp").is_some_and(|exe| is_own_single_file(&exe, &ours))
         && let Err(e) = update_ytdlp_now().await
     {
         tracing::warn!("could not switch to the faster yt-dlp build: {e}");
     }
+}
+
+/// A `yt-dlp` the user installed themselves (on `PATH`) is left alone.
+fn is_own_single_file(exe: &Path, ours: &[PathBuf]) -> bool {
+    ours.iter().any(|dir| exe.starts_with(dir)) && !exe.with_file_name("_internal").is_dir()
 }
 
 /// Download, verify and install the folder build of `yt-dlp` (about 3 s faster per call
@@ -417,8 +425,17 @@ fn install_ytdlp_folder(unpacked: &Path, tools_dir: &Path) -> Result<(), String>
         if had_libs {
             let _ = std::fs::rename(&backup, &libs);
         }
-    } else if had_libs {
-        let _ = std::fs::remove_dir_all(&backup);
+    } else {
+        if had_libs {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        // The archive carries the release date, which could lose to an older bundled copy.
+        if let Ok(exe) = std::fs::File::options()
+            .write(true)
+            .open(tools_dir.join("yt-dlp.exe"))
+        {
+            let _ = exe.set_modified(std::time::SystemTime::now());
+        }
     }
     result
 }
@@ -743,6 +760,18 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::install_ytdlp_folder;
+    use super::is_own_single_file;
+
+    #[test]
+    fn only_our_single_file_yt_dlp_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("yt-dlp.exe");
+        let ours = [dir.path().to_path_buf()];
+        assert!(is_own_single_file(&exe, &ours));
+        assert!(!is_own_single_file(&exe, &[dir.path().join("elsewhere")]));
+        std::fs::create_dir(dir.path().join("_internal")).unwrap();
+        assert!(!is_own_single_file(&exe, &ours));
+    }
 
     #[test]
     fn folder_build_replaces_program_and_libraries_together() {
