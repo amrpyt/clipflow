@@ -35,6 +35,8 @@ fn layers_only_import_inwards() {
         assert!(!files.is_empty(), "{folder} has no source files");
         for file in files {
             let text = std::fs::read_to_string(&file).expect("source file");
+            // A Windows checkout may end lines with CRLF.
+            let text = text.replace("\r\n", "\n");
             // Tests may wire real adapters into domain code.
             let production = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
             // A grouped import would slip past the check below.
