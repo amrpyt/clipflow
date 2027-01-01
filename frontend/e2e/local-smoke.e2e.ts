@@ -26,14 +26,14 @@ test("unsaved editor draft survives tab navigation; isolated local job renders, 
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto("/");
-  await page.getByTestId("open-template-studio-btn").click();
+  await page.getByTestId("nav-templates").click();
   const name = page.getByTestId("template-name-input");
   await name.fill("مسودة اختبار التصفح الآمن");
-  await page.getByTestId("back-to-studio-btn").click();
-  await page.getByTestId("open-template-studio-btn").click();
+  await page.getByTestId("nav-studio").click();
+  await page.getByTestId("nav-templates").click();
   await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");
   await page.reload();
-  await page.getByTestId("open-template-studio-btn").click();
+  await page.getByTestId("nav-templates").click();
   await expect(page.getByText("توجد مسودة محفوظة تلقائياً لهذا القالب. هل تريد استعادتها؟")).toBeVisible();
   await page.getByRole("button", { name: "استعادة" }).click();
   await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");
@@ -58,7 +58,7 @@ test("unsaved editor draft survives tab navigation; isolated local job renders, 
   expect(saved.layers.find((layer: any) => layer.kind === "image")?.opacity).toBe(0.5);
   expect(saved.captions.cues).toEqual([{ startUs: 500000, endUs: 1500000, text: "مرحبا بالعالم" }]);
   await page.reload();
-  await page.getByTestId("open-template-studio-btn").click();
+  await page.getByTestId("nav-templates").click();
   await expect(name).toHaveValue("مسودة اختبار التصفح الآمن");
   await page.getByTestId("inspector-tab-captions").click();
   await expect(page.getByTestId("caption-cue-text-0")).toHaveValue("مرحبا بالعالم");
@@ -135,8 +135,8 @@ test("unsaved editor draft survives tab navigation; isolated local job renders, 
   await expect(page.getByRole("button", { name: "تسجيل الدخول بحساب جوجل" })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "حذف", exact: true }).click();
+  await page.getByRole("button", { name: "احذف" }).click();
   await expect.poll(async () => {
     const jobs = await (await request.get("/api/jobs")).json();
     return jobs.some((job: { id: string }) => job.id === id);
